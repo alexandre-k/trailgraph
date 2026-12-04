@@ -13,6 +13,12 @@
 - [ ] UNTESTED: browser UI (GPS paste, split calibration, Quick Subway buttons, offline fallback via `npx serve web/`), real Qwen3-VL yha output, APK build (Capacitor 7 needs Node 20+, JDK 21, Android SDK; see BUILD_APK.md)
 - Pin 1 px in on-site mode comes from 現在地 auto-pin or first photo tap (GPS locks only Pin 1's coordinate)
 
+## [x] Round 3 (SmolVLM2 + photo overlay)
+- [x] src/main.rs: VLM model smolvlm2-500m-instruct (env VLM_MODEL, VLM_ENDPOINT), 60s timeout, `[VLM error]` logged before fallback, concise prompt {landmarks[{name,type,px}],you_are_here_px}; edges generated in Rust (nearest-connected spanning tree)
+- [x] web: photo downscaled to max 800px wide (JPEG 0.82); calibrated photo placed via L.imageOverlay.rotated (CDN plugin; falls back to axis-aligned imageOverlay); [Photo]|[Satellite]|[Map] switcher + opacity slider
+- [x] `toolbox run -c toolbox-network cargo check --message-format=short`: PASS (needed to run outside the agent sandbox)
+- [ ] UNTESTED: live smolvlm2 output, browser UI of overlay/switcher (app.js not syntax-checked: no node installed)
+
 ## [ ] NOT yet verified
 - [ ] relate 1.2.0 crate API (Database::open/connect/begin/commit/query_with_params/checkpoint) assumed from crate source; seed Cypher untested on 1.2.0
 

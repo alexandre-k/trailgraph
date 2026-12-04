@@ -8,8 +8,28 @@ let SAMPLE = null, lastScan = null, goalPref = null;
 const API = window.TG_API || localStorage.tg_api || '';
 
 const map = L.map('map', { zoomControl: false }).setView(pos, 17);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' }).addTo(map);
-L.tileLayer('https://tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, opacity: 0.3, attribution: 'OpenTopoMap' }).addTo(map);
+const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' });
+const streetLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO' });
+map.createPane('photo'); map.getPane('photo').style.zIndex = 250;
+let photoOverlay = null, viewMode = 'photo', photoOpacity = 0.85;
+function applyView() {
+  [[satLayer, 'sat'], [streetLayer, 'map']].forEach(([l, m]) => (viewMode === m ? l.addTo(map) : l.remove()));
+  document.querySelectorAll('#view-switch button').forEach((b) => b.classList.toggle('on', b.dataset.view === viewMode));
+  if (photoOverlay) photoOverlay.setOpacity(photoOpacity);
+}
+document.querySelectorAll('#view-switch button').forEach((b) => (b.onclick = () => { viewMode = b.dataset.view; applyView(); }));
+$('photo-opacity').oninput = (e) => { photoOpacity = e.target.value / 100; $('photo-opacity-val').textContent = e.target.value + '%'; applyView(); };
+// place the calibrated photo: affine maps px->GPS; corners (0,0),(w,0),(0,h) give a rotated/scaled image
+const loadedLayers = [];
+function showPhoto(dataUrl, w, h, p1, g1, p2, g2) {
+  if (photoOverlay) { photoOverlay.remove(); photoOverlay = null; }
+  const f = affine(p1, g1, p2, g2);
+  const tl = f([0, 0]), tr = f([w, 0]), bl = f([0, h]);
+  if (L.ImageOverlay.Rotated) photoOverlay = L.imageOverlay.rotated(dataUrl, L.latLng(tl), L.latLng(tr), L.latLng(bl), { opacity: photoOpacity, pane: 'photo' });
+  else photoOverlay = L.imageOverlay(dataUrl, L.latLngBounds(bl, tr), { opacity: photoOpacity, pane: 'photo' });
+  photoOverlay.addTo(map);
+  applyView();
+}
 const puck = L.marker(pos, { icon: L.divIcon({ className: '', html: '<div class="puck" title="You Are Here"></div>', iconSize: [16, 16] }), zIndexOffset: 1000 }).addTo(map);
 
 // ---- API with offline fallback ----
@@ -192,14 +212,14 @@ $('file-in').onchange = (e) => { const f = e.target.files[0]; if (!f) return; sa
 const msg = (t) => ($('scan-msg').textContent = t);
 async function runScan(quick) {
   if (!img.src || !img.naturalWidth) { msg('pick or snap an image first'); return; }
-  const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+  const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 800 / img.naturalWidth);
   const sc = (p) => p && [p[0] * S, p[1] * S];
   if (!g1) { msg('Pin 1 GPS missing'); return; }
   if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2 (or a m/px scale)'); return; }
   const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * S); c.height = Math.round(img.naturalHeight * S);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   const body = {
-    image_base64: c.toDataURL('image/jpeg', 0.85), anchor1_px: sc(pins[0]) || undefined, anchor1_gps: g1,
+    image_base64: c.toDataURL('image/jpeg', 0.82), anchor1_px: sc(pins[0]) || undefined, anchor1_gps: g1,
     anchor2_px: pins[1] && g2 ? sc(pins[1]) : undefined, anchor2_gps: pins[1] && g2 ? g2 : undefined,
     scale_m_per_px: mpp > 0 ? mpp / S : undefined, goal: goalPref || undefined,
     api_key: $('api-key').value, img_w: c.width, img_h: c.height, sample: sampleId,
@@ -216,6 +236,12 @@ async function runScan(quick) {
   $('cypher-code').textContent = j.cypher_diff.join('\n');
   credits();
   START.scan = body.anchor1_gps; $('tab-scan').style.display = ''; selectScn('scan');
+  placePhoto(body, j.anchor1_px || body.anchor1_px);
+}
+function placePhoto(body, p1) {
+  let p2 = body.anchor2_px, g2 = body.anchor2_gps;
+  if (!p2) { p2 = [p1[0] + 100, p1[1]]; g2 = [body.anchor1_gps[0], body.anchor1_gps[1] + (100 * body.scale_m_per_px) / (111320 * Math.cos(body.anchor1_gps[0] * Math.PI / 180))]; }
+  showPhoto(body.image_base64, body.img_w, body.img_h, p1, body.anchor1_gps, p2, g2);
 }
 async function scanOffline(body, S) {
   const ex = sampleId && (await sample()).samples[sampleId];
@@ -231,6 +257,7 @@ async function scanOffline(body, S) {
   if (!lastScan) { msg('offline: no route found'); return; }
   msg(`engine=client (offline) · ${e2.landmarks.length} landmarks · ${e2.paths.length} paths`);
   START.scan = body.anchor1_gps; $('tab-scan').style.display = ''; selectScn('scan');
+  placePhoto(body, p1);
 }
 $('btn-scan-board').onclick = () => runScan(false);
 
@@ -252,3 +279,5 @@ $('cam-in').onchange = (e) => {
 
 ['a1lat', 'a1lon'].forEach((id) => ($(id).disabled = true)); // on-site default: Pin 1 locked to GPS
 loadRoute().then(credits);
+
+applyView();

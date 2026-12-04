@@ -28,7 +28,7 @@
 - GET /api/billing/credits -> {credits}
 - POST /api/billing/topup {credits?=10} -> {credits,added,stub:true}
 - VLM prompt asks for 現在地/"You Are Here" as top-level you_are_here_px:[x,y]|null (parsed leniently, out-of-bounds/malformed -> None, never fails extraction)
-- VLM: POST http://127.0.0.1:8080/v1/chat/completions model Qwen3-VL-8B-Instruct; extraction JSON {landmarks[{id,name,type,x,y}],paths[{from,to,kind,difficulty,step_free,points[[x,y]]}]}
+- VLM: POST http://127.0.0.1:8080/v1/chat/completions model smolvlm2-500m-instruct (env VLM_MODEL/VLM_ENDPOINT, 60s); VLM JSON {landmarks[{name,type station|toilet|shelter|checkpoint|exit,px}],you_are_here_px}; Rust builds ids + paths deterministically
 - `/` and other paths -> web/ files
 - Static/offline: web/app.js api() treats network error or non-JSON (static host 404) as offline -> bundled sample-graph.json routes + JS affine (mirror of graph::pixel_to_gps) + sample-only client scan (no VLM). API base override: window.TG_API or localStorage.tg_api
 

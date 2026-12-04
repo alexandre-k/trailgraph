@@ -20,6 +20,9 @@ header h1{font-size:16px;margin:0 8px 0 0}
 #map{position:absolute;inset:0;background:var(--deep)}
 #map-chip{position:absolute;z-index:500;left:10px;top:10px;background:var(--panel);border:1px solid var(--border2);padding:4px 8px;border-radius:3px;font-size:12px}
 #btn-map-photo{position:absolute;z-index:500;right:10px;top:10px;background:var(--orange);border-color:var(--orange);color:#fff}
+#view-switch{position:absolute;z-index:500;left:10px;bottom:10px;display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--border2);padding:4px;border-radius:3px;font-size:11px}
+#view-switch .seg{display:flex}#view-switch .seg button{padding:3px 8px;border-radius:0}
+#view-switch input{width:90px;padding:0}
 #btn-mobile-recenter{position:absolute;z-index:500;right:10px;top:48px}
 .puck{width:16px;height:16px;border-radius:50%;background:var(--cobalt);border:3px solid #fff;box-shadow:0 0 0 8px rgba(59,130,246,.3)}
 .pin{width:12px;height:12px;border-radius:50%;border:2px solid #fff}
@@ -63,6 +66,8 @@ input[type=text],input[type=number]{background:var(--deep);border:1px solid var(
   <div id="map-chip"><span id="map-chip-text">Park</span></div>
   <button id="btn-map-photo">Scan Map Photo</button>
   <button id="btn-mobile-recenter">Recenter</button>
+  <div id="view-switch"><div class="seg"><button data-view="photo" class="on">Photo</button><button data-view="sat">Satellite</button><button data-view="map">Map</button></div>
+    <label>Photo Opacity <input type="range" id="photo-opacity" min="0" max="100" value="85"> <span id="photo-opacity-val">85%</span></label></div>
 </div>
 <div id="bottom-sheet">
   <div class="row"><b id="route-title">Route</b><span class="stat" id="route-stat"></span>
@@ -102,6 +107,7 @@ input[type=text],input[type=number]{background:var(--deep);border:1px solid var(
   <pre id="scan-diff" style="margin:8px 0 0;padding:8px;background:var(--deep);border:1px solid var(--border);color:var(--emerald);font:11px/14px 'JetBrains Mono',monospace;max-height:160px;overflow:auto;display:none"></pre>
 </div></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.0/Leaflet.ImageOverlay.Rotated.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
