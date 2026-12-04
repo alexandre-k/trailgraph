@@ -5,9 +5,7 @@ use serde_json::{json, Value as J};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub type R<T> = Result<T, String>;
-fn s<E: ToString>(e: E) -> String {
-    e.to_string()
-}
+fn s<E: ToString>(e: E) -> String { e.to_string() }
 
 #[derive(Clone)]
 pub struct N {
@@ -19,6 +17,7 @@ pub struct N {
     pub lon: f64,
     pub goal: bool,
     pub scn: String,
+    pub hidden: bool,
 }
 #[derive(Clone)]
 pub struct E {
@@ -30,9 +29,10 @@ pub struct E {
     pub sf: bool,
     pub src: String,
     pub scn: String,
+    pub color: Option<String>,
+    pub bidirectional: bool,
 }
 
-// ---------- JSON <-> relate::Value ----------
 pub fn jv(v: &J) -> Value {
     match v {
         J::Null => Value::Null,
@@ -56,7 +56,6 @@ pub fn vj(v: &Value) -> J {
     }
 }
 
-// ---------- geo ----------
 pub fn haversine(a: (f64, f64), b: (f64, f64)) -> f64 {
     let (r, p1, p2) = (6_371_000.0_f64, a.0.to_radians(), b.0.to_radians());
     let (dp, dl) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
@@ -64,27 +63,17 @@ pub fn haversine(a: (f64, f64), b: (f64, f64)) -> f64 {
     2.0 * r * h.sqrt().asin()
 }
 
-/// 2-anchor similarity/affine transform (scale + rotation + translation) pixel -> (lat, lon).
-pub struct Affine {
-    a: (f64, f64),
-    b: (f64, f64),
-    k: f64,
-}
-fn cm(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
-    (x.0 * y.0 - x.1 * y.1, x.0 * y.1 + x.1 * y.0)
-}
+pub struct Affine { a: (f64, f64), b: (f64, f64), k: f64 }
+fn cm(x: (f64, f64), y: (f64, f64)) -> (f64, f64) { (x.0 * y.0 - x.1 * y.1, x.0 * y.1 + x.1 * y.0) }
 fn cd(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
     let d = y.0 * y.0 + y.1 * y.1;
     ((x.0 * y.0 + x.1 * y.1) / d, (x.1 * y.0 - x.0 * y.1) / d)
 }
-/// px = (x, y_down); gps = (lat, lon).
 pub fn pixel_to_gps(p1: (f64, f64), g1: (f64, f64), p2: (f64, f64), g2: (f64, f64)) -> R<Affine> {
     let k = (((g1.0 + g2.0) / 2.0).to_radians()).cos();
     let (z1, z2) = ((p1.0, -p1.1), (p2.0, -p2.1));
     let (w1, w2) = ((g1.1 * k, g1.0), (g2.1 * k, g2.0));
-    if (z2.0 - z1.0).abs() + (z2.1 - z1.1).abs() < 1e-6 {
-        return Err("anchors must be distinct pixels".into());
-    }
+    if (z2.0 - z1.0).abs() + (z2.1 - z1.1).abs() < 1e-6 { return Err("anchors must be distinct pixels".into()); }
     let a = cd((w2.0 - w1.0, w2.1 - w1.1), (z2.0 - z1.0, z2.1 - z1.1));
     let az1 = cm(a, z1);
     Ok(Affine { a, b: (w1.0 - az1.0, w1.1 - az1.1), k })
@@ -96,7 +85,6 @@ impl Affine {
     }
 }
 
-// ---------- commit (shared by seed + scan) ----------
 fn lit(v: &J) -> String {
     match v {
         J::String(t) => format!("'{}'", t.replace('\\', "\\\\").replace('\'', "\\'")),
@@ -113,30 +101,20 @@ fn poly(nodes: &[N], e: &E) -> R<Vec<(f64, f64)>> {
     Ok(p)
 }
 
-/// Writes nodes+edges inside ONE transaction. Returns the Cypher diff (display lines).
 fn commit(conn: &mut Connection, pre: &[&str], nodes: &[N], edges: &[E]) -> R<Vec<String>> {
     let mut diff: Vec<String> = pre.iter().map(|x| x.to_string()).collect();
     conn.begin().map_err(s)?;
     let r = (|| -> R<()> {
-        for q in pre {
-            conn.query(q).map_err(s)?;
-        }
+        for q in pre { conn.query(q).map_err(s)?; }
         for label in ["Waypoint", "Amenity", "TransitDoor", "UserLocation"] {
-            let rows: Vec<J> = nodes
-                .iter()
-                .filter(|n| n.label == label)
-                .map(|n| json!({"id":n.id,"name":n.name,"kind":n.kind,"lat":n.lat,"lon":n.lon,"goal":n.goal,"scn":n.scn}))
-                .collect();
-            if rows.is_empty() {
-                continue;
-            }
-            let q = format!("UNWIND $rows AS r CREATE (:{label} {{id: r.id, name: r.name, kind: r.kind, lat: r.lat, lon: r.lon, goal: r.goal, scn: r.scn}})");
+            let rows: Vec<J> = nodes.iter().filter(|n| n.label == label)
+                .map(|n| json!({"id":n.id,"name":n.name,"kind":n.kind,"lat":n.lat,"lon":n.lon,"goal":n.goal,"scn":n.scn,"hidden":n.hidden})).collect();
+            if rows.is_empty() { continue; }
+            let q = format!("UNWIND $rows AS r CREATE (:{label} {{id: r.id, name: r.name, kind: r.kind, lat: r.lat, lon: r.lon, goal: r.goal, scn: r.scn, hidden: r.hidden}})");
             let mut p = BTreeMap::new();
             p.insert("rows".to_string(), jv(&J::Array(rows.clone())));
             conn.query_with_params(&q, p).map_err(s)?;
-            for r in &rows {
-                diff.push(format!("CREATE (:{label} {})", lit(r)));
-            }
+            for r in &rows { diff.push(format!("CREATE (:{label} {})", lit(r))); }
         }
         for typ in ["PATH_TO", "LIFT_TO", "SKI_RUN", "EXIT_TO"] {
             let mut rows = vec![];
@@ -144,12 +122,10 @@ fn commit(conn: &mut Connection, pre: &[&str], nodes: &[N], edges: &[E]) -> R<Ve
                 let pl = poly(nodes, e)?;
                 let d: f64 = pl.windows(2).map(|w| haversine(w[0], w[1])).sum();
                 rows.push(json!({"from":e.from,"to":e.to,"scn":e.scn,"dist_m":d.round() as i64,"difficulty":e.diff,
-                    "step_free":e.sf,"source":e.src,"polyline":serde_json::to_string(&pl.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()).unwrap()}));
+                    "step_free":e.sf,"source":e.src,"color":e.color,"polyline":serde_json::to_string(&pl.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()).unwrap()}));
             }
-            if rows.is_empty() {
-                continue;
-            }
-            let q = format!("UNWIND $rows AS e MATCH (a {{id: e.from, scn: e.scn}}) MATCH (b {{id: e.to, scn: e.scn}}) CREATE (a)-[:{typ} {{dist_m: e.dist_m, difficulty: e.difficulty, step_free: e.step_free, source: e.source, polyline: e.polyline, scn: e.scn}}]->(b)");
+            if rows.is_empty() { continue; }
+            let q = format!("UNWIND $rows AS e MATCH (a {{id: e.from, scn: e.scn}}) MATCH (b {{id: e.to, scn: e.scn}}) CREATE (a)-[:{typ} {{dist_m: e.dist_m, difficulty: e.difficulty, step_free: e.step_free, source: e.source, color: e.color, polyline: e.polyline, scn: e.scn}}]->(b)");
             let mut p = BTreeMap::new();
             p.insert("rows".to_string(), jv(&J::Array(rows.clone())));
             conn.query_with_params(&q, p).map_err(s)?;
@@ -157,43 +133,57 @@ fn commit(conn: &mut Connection, pre: &[&str], nodes: &[N], edges: &[E]) -> R<Ve
                 let mut m = r.clone();
                 let (f, t) = (m["from"].as_str().unwrap().to_string(), m["to"].as_str().unwrap().to_string());
                 let n = serde_json::from_str::<Vec<J>>(m["polyline"].as_str().unwrap()).map(|v| v.len()).unwrap_or(0);
-                for k in ["from", "to"] {
-                    m.as_object_mut().unwrap().remove(k);
-                }
+                for k in ["from", "to"] { m.as_object_mut().unwrap().remove(k); }
                 m["polyline"] = json!(format!("<{n} pts>"));
                 diff.push(format!("MATCH (a {{id:'{f}'}}), (b {{id:'{t}'}}) CREATE (a)-[:{typ} {}]->(b)", lit(&m)));
             }
         }
+        // Bidirectional for PATH_TO
+        for e in edges.iter().filter(|e| e.bidirectional) {
+            let typ = e.typ;
+            let pl = poly(nodes, e)?;
+            let rev_pl: Vec<_> = pl.iter().rev().copied().collect();
+            let d: f64 = rev_pl.windows(2).map(|w| haversine(w[0], w[1])).sum();
+            let poly_s = serde_json::to_string(&rev_pl.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>()).unwrap();
+            let q = format!("MATCH (a {{id: $from, scn: $scn}}) MATCH (b {{id: $to, scn: $scn}}) CREATE (a)-[:{typ} {{dist_m: $dist_m, difficulty: $difficulty, step_free: $step_free, source: $source, color: $color, polyline: $polyline, scn: $scn}}]->(b)");
+            let mut p = BTreeMap::new();
+            p.insert("from".into(), Value::String(Arc::from(e.to.as_str())));
+            p.insert("to".into(), Value::String(Arc::from(e.from.as_str())));
+            p.insert("scn".into(), Value::String(Arc::from(e.scn.as_str())));
+            p.insert("dist_m".into(), Value::Int(d.round() as i64));
+            p.insert("difficulty".into(), Value::String(Arc::from(e.diff.as_str())));
+            p.insert("step_free".into(), Value::Bool(e.sf));
+            p.insert("source".into(), Value::String(Arc::from(e.src.as_str())));
+            p.insert("color".into(), e.color.as_ref().map(|c| Value::String(Arc::from(c.as_str()))).unwrap_or(Value::Null));
+            p.insert("polyline".into(), Value::String(Arc::from(poly_s.as_str())));
+            let _ = conn.query_with_params(&q, p);
+        }
         Ok(())
     })();
     match r {
-        Ok(()) => {
-            conn.commit().map_err(s)?;
-            Ok(diff)
-        }
-        Err(e) => {
-            let _ = conn.rollback();
-            Err(e)
-        }
+        Ok(()) => { conn.commit().map_err(s)?; Ok(diff) }
+        Err(e) => { let _ = conn.rollback(); Err(e) }
     }
 }
 
-// ---------- seed ----------
 fn n(scn: &str, label: &'static str, id: &str, name: &str, kind: &str, lat: f64, lon: f64, goal: bool) -> N {
-    N { label, id: id.into(), name: name.into(), kind: kind.into(), lat, lon, goal, scn: scn.into() }
+    N { label, id: id.into(), name: name.into(), kind: kind.into(), lat, lon, goal, scn: scn.into(), hidden: false }
+}
+fn nh(scn: &str, label: &'static str, id: &str, name: &str, kind: &str, lat: f64, lon: f64, goal: bool, hidden: bool) -> N {
+    N { label, id: id.into(), name: name.into(), kind: kind.into(), lat, lon, goal, scn: scn.into(), hidden }
 }
 fn e(scn: &str, typ: &'static str, from: &str, to: &str, mid: &[(f64, f64)], diff: &str, sf: bool, src: &str) -> E {
-    E { typ, from: from.into(), to: to.into(), mid: mid.to_vec(), diff: diff.into(), sf, src: src.into(), scn: scn.into() }
+    E { typ, from: from.into(), to: to.into(), mid: mid.to_vec(), diff: diff.into(), sf, src: src.into(), scn: scn.into(), color: None, bidirectional: typ == "PATH_TO" }
+}
+fn eb(scn: &str, typ: &'static str, from: &str, to: &str, mid: &[(f64, f64)], diff: &str, sf: bool, src: &str, bi: bool) -> E {
+    E { typ, from: from.into(), to: to.into(), mid: mid.to_vec(), diff: diff.into(), sf, src: src.into(), scn: scn.into(), color: None, bidirectional: bi }
 }
 
-pub fn open(path: &str) -> R<Arc<Database>> {
-    Database::open(path).map(Arc::new).map_err(s)
-}
+pub fn open(path: &str) -> R<Arc<Database>> { Database::open(path).map(Arc::new).map_err(s) }
 
 pub fn seed_demo(db: &Database) -> R<Vec<String>> {
     let mut nodes = vec![];
     let mut edges = vec![];
-    // 1) Yoyogi Park: South Gate -> step-free path to nearest toilet (stairs shortcut is NOT step-free)
     let p = "park";
     nodes.extend([
         n(p, "UserLocation", "park-gate", "You: South Gate", "gps", 35.66905, 139.69850, false),
@@ -209,7 +199,6 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
         e(p, "PATH_TO", "park-plaza", "park-stairs", &[], "moderate", false, "survey"),
         e(p, "PATH_TO", "park-stairs", "park-wc", &[], "moderate", false, "survey"),
     ]);
-    // 2) Happo-One: Base Gondola -> lift -> green run loop back to base
     let k = "ski";
     nodes.extend([
         n(k, "UserLocation", "ski-base", "You: Base Gondola (Adam)", "gps", 36.69800, 137.83300, false),
@@ -219,13 +208,12 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
         n(k, "Amenity", "ski-lodge", "Base Lodge Cafe", "cafe", 36.69830, 137.83250, false),
     ]);
     edges.extend([
-        e(k, "LIFT_TO", "ski-base", "ski-top", &[(36.70200, 137.82820)], "easy", false, "survey"),
-        e(k, "SKI_RUN", "ski-top", "ski-mid", &[(36.70500, 137.82550), (36.70380, 137.82740)], "easy", false, "survey"),
-        e(k, "SKI_RUN", "ski-mid", "ski-return", &[(36.70050, 137.83080)], "easy", false, "survey"),
-        e(k, "SKI_RUN", "ski-top", "ski-return", &[(36.70300, 137.82800)], "hard", false, "survey"),
+        eb(k, "LIFT_TO", "ski-base", "ski-top", &[(36.70200, 137.82820)], "easy", false, "survey", false),
+        eb(k, "SKI_RUN", "ski-top", "ski-mid", &[(36.70500, 137.82550), (36.70380, 137.82740)], "easy", false, "survey", false),
+        eb(k, "SKI_RUN", "ski-mid", "ski-return", &[(36.70050, 137.83080)], "easy", false, "survey", false),
+        eb(k, "SKI_RUN", "ski-top", "ski-return", &[(36.70300, 137.82800)], "hard", false, "survey", false),
         e(k, "EXIT_TO", "ski-return", "ski-lodge", &[], "easy", true, "osm"),
     ]);
-    // 3) Okutama Forest: trailhead loop
     let f = "forest";
     nodes.extend([
         n(f, "UserLocation", "for-head", "You: Trailhead", "gps", 35.78700, 139.02950, false),
@@ -241,7 +229,6 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
         e(f, "PATH_TO", "for-spring", "for-end", &[(35.78830, 139.02860)], "easy", false, "osm"),
         e(f, "PATH_TO", "for-head", "for-view", &[], "hard", false, "survey"),
     ]);
-    // 4) Shinjuku Subway: Car #4 -> elevator -> Exit B2
     let w = "subway";
     nodes.extend([
         n(w, "UserLocation", "sub-car", "You: Car #4 Platform", "gps", 35.68925, 139.70010, false),
@@ -253,7 +240,7 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
     edges.extend([
         e(w, "PATH_TO", "sub-car", "sub-door", &[], "easy", true, "survey"),
         e(w, "PATH_TO", "sub-door", "sub-elev", &[(35.68934, 139.70028)], "easy", true, "survey"),
-        e(w, "LIFT_TO", "sub-elev", "sub-conc", &[], "easy", true, "survey"),
+        eb(w, "LIFT_TO", "sub-elev", "sub-conc", &[], "easy", true, "survey", false),
         e(w, "EXIT_TO", "sub-conc", "sub-exit", &[(35.68975, 139.70080)], "easy", true, "survey"),
         e(w, "PATH_TO", "sub-door", "sub-conc", &[], "moderate", false, "survey"),
     ]);
@@ -263,18 +250,11 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
     Ok(d)
 }
 
-// ---------- route ----------
-pub const ROUTE_CYPHER: &str = "MATCH (u:UserLocation {scn: $scn})
-WITH u, point.distance(point({latitude: u.lat, longitude: u.lon}), point({latitude: $lat, longitude: $lon})) AS snap_m
-ORDER BY snap_m LIMIT 1
-MATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..12]-(g {scn: $scn})
-WHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)
-WITH p, snap_m, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m
-ORDER BY total_m LIMIT 1
-RETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,
-       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, snap_m";
+pub const ROUTE_CYPHER: &str = "MATCH (u {scn: $scn, id: $from_id})\nWITH u\nMATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..20]-(g {scn: $scn})\nWHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)\nWITH p, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m\nORDER BY total_m LIMIT 1\nRETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,\n       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, 0.0 AS snap_m";
 
-pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goal_id: Option<&str>) -> R<J> {
+pub const ROUTE_CYPHER_GPS: &str = "MATCH (u:UserLocation {scn: $scn})\nWITH u, point.distance(point({latitude: u.lat, longitude: u.lon}), point({latitude: $lat, longitude: $lon})) AS snap_m\nORDER BY snap_m LIMIT 1\nMATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..20]-(g {scn: $scn})\nWHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)\nWITH p, snap_m, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m\nORDER BY total_m LIMIT 1\nRETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,\n       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, snap_m";
+
+pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goal_id: Option<&str>, from_id: Option<&str>) -> R<J> {
     let step_free = sf.unwrap_or(matches!(scn, "park" | "subway"));
     let gid = goal_id.unwrap_or("");
     let mut conn = db.connect().map_err(s)?;
@@ -283,50 +263,42 @@ pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goa
     p.insert("lat".into(), Value::Float(lat));
     p.insert("lon".into(), Value::Float(lon));
     p.insert("goal_id".into(), Value::String(Arc::from(gid)));
-    let res = conn.query_with_params(ROUTE_CYPHER, p).map_err(s)?;
+    let (cypher, executed) = if let Some(fid) = from_id.filter(|s| !s.is_empty()) {
+        p.insert("from_id".into(), Value::String(Arc::from(fid)));
+        (ROUTE_CYPHER, ROUTE_CYPHER.replace("$scn", &format!("'{scn}'")).replace("$from_id", &format!("'{fid}'")).replace("$goal_id", &format!("'{gid}'")))
+    } else {
+        (ROUTE_CYPHER_GPS, ROUTE_CYPHER_GPS.replace("$scn", &format!("'{scn}'")).replace("$lat", &lat.to_string()).replace("$lon", &lon.to_string()).replace("$goal_id", &format!("'{gid}'")))
+    };
+    let res = conn.query_with_params(cypher, p).map_err(s)?;
     let row = res.rows.first().ok_or("no route found for scenario")?;
     let c: Vec<J> = row.iter().map(vj).collect();
     let (ns, ls, es, ts) = (c[0].as_array().unwrap(), c[1].as_array().unwrap(), c[2].as_array().unwrap(), c[3].as_array().unwrap());
     let nodes: Vec<J> = ns.iter().zip(ls).map(|(n, l)| { let mut n = n.clone(); n["label"] = l.clone(); n }).collect();
     let mut full: Vec<J> = vec![];
-    let edges: Vec<J> = es
-        .iter()
-        .zip(ts)
-        .enumerate()
-        .map(|(i, (e, t))| {
-            let pl: J = serde_json::from_str(e["polyline"].as_str().unwrap_or("[]")).unwrap_or(json!([]));
-            full.extend(pl.as_array().cloned().unwrap_or_default());
-            json!({"type":t,"from":nodes[i]["id"],"to":nodes[i+1]["id"],"dist_m":e["dist_m"],"difficulty":e["difficulty"],
-                   "step_free":e["step_free"],"source":e["source"],"polyline":pl})
-        })
-        .collect();
+    let edges: Vec<J> = es.iter().zip(ts).enumerate().map(|(i, (e, t))| {
+        let pl: J = serde_json::from_str(e["polyline"].as_str().unwrap_or("[]")).unwrap_or(json!([]));
+        full.extend(pl.as_array().cloned().unwrap_or_default());
+        json!({"type":t,"from":nodes[i]["id"],"to":nodes[i+1]["id"],"dist_m":e["dist_m"],"difficulty":e["difficulty"],
+               "step_free":e["step_free"],"source":e["source"],"color":e.get("color").cloned().unwrap_or(J::Null),"polyline":pl})
+    }).collect();
 
-    // Fetch all landmarks in this scenario so the UI can render every POI & let the user tap any destination
     let mut ap = BTreeMap::new();
     ap.insert("scn".into(), Value::String(Arc::from(scn)));
-    let all_res = conn
-        .query_with_params("MATCH (n {scn: $scn}) WHERE NOT n:UserLocation RETURN properties(n) AS props, labels(n)[0] AS lbl", ap)
-        .map_err(s)?;
-    let all_nodes: Vec<J> = all_res
-        .rows
-        .iter()
-        .map(|r| {
-            let mut obj = vj(&r[0]);
-            obj["label"] = vj(&r[1]);
-            obj
-        })
-        .collect();
+    let all_res = conn.query_with_params("MATCH (n {scn: $scn}) WHERE NOT n:UserLocation RETURN properties(n) AS props, labels(n)[0] AS lbl", ap.clone()).map_err(s)?;
+    let all_nodes: Vec<J> = all_res.rows.iter().map(|r| { let mut obj = vj(&r[0]); obj["label"] = vj(&r[1]); obj }).collect();
 
-    let executed = ROUTE_CYPHER
-        .replace("$scn", &format!("'{scn}'"))
-        .replace("$lat", &lat.to_string())
-        .replace("$lon", &lon.to_string())
-        .replace("$goal_id", &format!("'{gid}'"));
-    Ok(json!({"scenario":scn,"nodes":nodes,"all_nodes":all_nodes,"edges":edges,"polyline":full,"total_m":c[4],"snap_m":c[5],
-              "cypher":ROUTE_CYPHER,"cypher_executed":executed,"step_free":step_free}))
+    let net_res = conn.query_with_params("MATCH (a {scn: $scn})-[r:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO]->(b {scn: $scn}) RETURN properties(a).id AS from, properties(b).id AS to, type(r) AS typ, properties(r) AS props", ap).map_err(s)?;
+    let network: Vec<J> = net_res.rows.iter().map(|r| {
+        let props = vj(&r[3]);
+        let pl: J = serde_json::from_str(props["polyline"].as_str().unwrap_or("[]")).unwrap_or(json!([]));
+        json!({"from": vj(&r[0]), "to": vj(&r[1]), "type": vj(&r[2]), "dist_m": props["dist_m"], "difficulty": props["difficulty"],
+               "color": props.get("color").cloned().unwrap_or(J::Null), "polyline": pl})
+    }).collect();
+
+    Ok(json!({"scenario":scn,"nodes":nodes,"all_nodes":all_nodes,"edges":edges,"network":network,"polyline":full,"total_m":c[4],"snap_m":c[5],
+              "cypher":cypher,"cypher_executed":executed,"step_free":step_free}))
 }
 
-// ---------- scan insert ----------
 #[derive(Deserialize, Clone, Debug)]
 pub struct Lm {
     pub id: String,
@@ -337,17 +309,26 @@ pub struct Lm {
     pub y: f64,
 }
 #[derive(Deserialize, Clone, Debug)]
+pub struct Jn {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+}
+#[derive(Deserialize, Clone, Debug)]
 pub struct Pa {
     pub from: String,
     pub to: String,
     pub kind: Option<String>,
     pub difficulty: Option<String>,
     pub step_free: Option<bool>,
+    pub color: Option<String>,
     pub points: Option<Vec<[f64; 2]>>,
 }
 #[derive(Deserialize, Clone, Debug)]
 pub struct Extraction {
     pub landmarks: Vec<Lm>,
+    #[serde(default)]
+    pub junctions: Vec<Jn>,
     pub paths: Vec<Pa>,
     #[serde(skip)]
     pub you_are_here_px: Option<[f64; 2]>,
@@ -366,17 +347,17 @@ pub fn insert_scanned_graph(db: &Database, ex: &Extraction, aff: &Affine, a1_gps
         };
         nodes.push(n(sc, label, &format!("scan-{}", l.id), l.name.as_deref().unwrap_or(&l.id), l.kind.as_deref().unwrap_or("waypoint"), lat, lon, false));
     }
-    if nodes.len() < 2 {
-        return Err("need at least 2 landmarks".into());
+    for j in &ex.junctions {
+        let (lat, lon) = g(j.x, j.y);
+        nodes.push(nh(sc, "Waypoint", &format!("scan-{}", j.id), &j.id, "junction", lat, lon, false, true));
     }
+    if nodes.len() < 2 { return Err("need at least 2 nodes".into()); }
     let d1 = |x: &N| haversine((x.lat, x.lon), a1_gps);
     let nearest = |k: &str| nodes.iter().enumerate().filter(|(_, x)| x.kind == k).min_by(|a, b| d1(a.1).total_cmp(&d1(b.1))).map(|(i, _)| i);
-    let gi = goal
-        .and_then(|g| nodes.iter().position(|x| x.id == g || x.name == g).or_else(|| nearest(g)))
-        .or_else(|| nodes.iter().position(|x| x.label == "Amenity"))
-        .unwrap_or(0);
+    let gi = goal.and_then(|g| nodes.iter().position(|x| x.id == g || x.name == g).or_else(|| nearest(g)))
+        .or_else(|| nodes.iter().position(|x| x.label == "Amenity")).unwrap_or(0);
     nodes[gi].goal = true;
-    let first = nodes.iter().min_by(|a, b| d1(a).total_cmp(&d1(b))).map(|x| x.id.clone()).unwrap();
+    let first = nodes.iter().filter(|n| !n.hidden).min_by(|a, b| d1(a).total_cmp(&d1(b))).map(|x| x.id.clone()).unwrap();
     nodes.push(n(sc, "UserLocation", "scan-you", "You (GPS)", "gps", a1_gps.0, a1_gps.1, false));
     let mut edges = vec![e(sc, "PATH_TO", "scan-you", &first, &[], "easy", true, source)];
     for p in &ex.paths {
@@ -387,15 +368,14 @@ pub fn insert_scanned_graph(db: &Database, ex: &Extraction, aff: &Affine, a1_gps
             _ => "PATH_TO",
         };
         let (f, t) = (format!("scan-{}", p.from), format!("scan-{}", p.to));
-        if !nodes.iter().any(|x| x.id == f) || !nodes.iter().any(|x| x.id == t) {
-            continue;
-        }
+        if !nodes.iter().any(|x| x.id == f) || !nodes.iter().any(|x| x.id == t) { continue; }
         let mid: Vec<(f64, f64)> = p.points.clone().unwrap_or_default().iter().map(|q| g(q[0], q[1])).collect();
-        edges.push(e(sc, typ, &f, &t, &mid, p.difficulty.as_deref().unwrap_or("easy"), p.step_free.unwrap_or(true), source));
+        let mut edge = e(sc, typ, &f, &t, &mid, p.difficulty.as_deref().unwrap_or("easy"), p.step_free.unwrap_or(true), source);
+        edge.bidirectional = matches!(typ, "PATH_TO");
+        edge.color = p.color.clone();
+        edges.push(edge);
     }
-    if edges.len() < 2 {
-        return Err("no valid paths extracted".into());
-    }
+    if edges.len() < 2 { return Err("no valid paths extracted".into()); }
     let mut conn = db.connect().map_err(s)?;
     let d = commit(&mut conn, &["MATCH (x {scn: 'scan'}) DETACH DELETE x"], &nodes, &edges)?;
     db.checkpoint().map_err(s)?;
