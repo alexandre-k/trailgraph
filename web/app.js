@@ -19,7 +19,7 @@ function applyView() {
   if (photoOverlay) photoOverlay.setOpacity(photoOpacity);
 }
 document.querySelectorAll('#view-switch button').forEach((b) => (b.onclick = () => { viewMode = b.dataset.view; applyView(); }));
-$('photo-opacity').oninput = (e) => { photoOpacity = e.target.value / 100; $('photo-opacity-val').textContent = e.target.value + '%'; applyView(); };
+if ($('photo-opacity')) $('photo-opacity').oninput = (e) => { photoOpacity = e.target.value / 100; if ($('photo-opacity-val')) $('photo-opacity-val').textContent = e.target.value + '%'; applyView(); };
 function showPhoto(dataUrl, w, h, p1, g1, p2, g2) {
   window._lastPhoto = { dataUrl, w, h, p1, g1, p2, g2 };
   if (photoOverlay) { photoOverlay.remove(); photoOverlay = null; }
@@ -33,7 +33,7 @@ function showPhoto(dataUrl, w, h, p1, g1, p2, g2) {
 }
 const SAVED_SCAN_KEY = 'tg_saved_scan_v1';
 function saveCalibState(state) {
-  try { localStorage.setItem(SAVED_SCAN_KEY, JSON.stringify(state)); } catch (e) { console.warn('Could not persist scan state:', e); }
+  try { localStorage.setItem(SAVED_SCAN_KEY, JSON.stringify(state)); } catch (e) {}
 }
 function loadCalibState() {
   try { return JSON.parse(localStorage.getItem(SAVED_SCAN_KEY) || 'null'); } catch { return null; }
@@ -41,12 +41,13 @@ function loadCalibState() {
 function restoreCalibState() {
   const s = loadCalibState();
   if (!s || !s.dataUrl) return;
-  window._savedBody = s.body;
-  if (s.a1) { $('a1lat').value = s.a1[0]; $('a1lon').value = s.a1[1]; }
-  if (s.a2) { $('a2lat').value = s.a2[0]; $('a2lon').value = s.a2[1]; }
-  if (s.mpp) $('mpp').value = s.mpp;
-  img.onload = () => { if (s.rawPins) { pins[0] = s.rawPins[0]; pins[1] = s.rawPins[1]; drawPins(); } };
-  img.src = s.dataUrl;
+  if (s.a1 && $('a1lat')) { $('a1lat').value = s.a1[0]; $('a1lon').value = s.a1[1]; }
+  if (s.a2 && $('a2lat')) { $('a2lat').value = s.a2[0]; $('a2lon').value = s.a2[1]; }
+  if (s.mpp && $('mpp')) $('mpp').value = s.mpp;
+  if (img) {
+    img.onload = () => { if (s.rawPins) { pins[0] = s.rawPins[0]; pins[1] = s.rawPins[1]; drawPins(); } };
+    img.src = s.dataUrl;
+  }
   if (s.p1 && s.g1 && s.p2 && s.g2) {
     showPhoto(s.dataUrl, s.w, s.h, s.p1, s.g1, s.p2, s.g2);
     START.scan = s.g1;
@@ -57,7 +58,7 @@ function restoreCalibState() {
 }
 const puck = L.marker(pos, { icon: L.divIcon({ className: '', html: '<div class="puck" title="You Are Here"></div>', iconSize: [16, 16] }), zIndexOffset: 1000 }).addTo(map);
 
-async function api(path,, opts = {}) {
+async function api(path, opts = {}) {
   try {
     const r = await fetch(API + path, { ...opts, signal: AbortSignal.timeout(opts.timeout || 15000) });
     if (!(r.headers.get('content-type') || '').includes('json')) return null;
@@ -76,42 +77,36 @@ function affine(p1, g1, p2, g2) {
   const a = cd([w2[0] - w1[0], w2[1] - w1[1]], [z2[0] - z1[0], z2[1] - z1[1]]), az = cm(a, z1), b = [w1[0] - az[0], w1[1] - az[1]];
   return (p) => { const w = cm(a, [p[0], -p[1]]); return [w[1] + b[1], (w[0] + b[0]) / k]; };
 }
-const plen = (pl) => Math.round(pl.slice(1).reduce((s, p, i) => s + hav(pl[i], p), 0));
 
 let selectedGoalId = '';
 let selectedStartId = '';
 
 async function loadRoute() {
   const startLabel = selectedStartId || 'You (GPS)';
-  $('map-chip-text').textContent = scn.toUpperCase() + ' · Start: ' + startLabel + ' · ' + pos[0].toFixed(5) + ', ' + pos[1].toFixed(5) + (offline ? ' · OFFLINE' : '');
+  if ($('map-chip-text')) $('map-chip-text').textContent = scn.toUpperCase() + ' · Start: ' + startLabel + ' · ' + pos[0].toFixed(5) + ', ' + pos[1].toFixed(5) + (offline ? ' · OFFLINE' : '');
   const fromParam = selectedStartId ? `&from=${encodeURIComponent(selectedStartId)}` : '';
   const toParam = selectedGoalId ? `&to=${encodeURIComponent(selectedGoalId)}` : '';
-  // Always try live API (graph is on server after scan)
   let r = await api(`/api/route?scenario=${scn}&lat=${pos[0]}&lon=${pos[1]}${scn === 'scan' && goalPref === 'elevator' ? '&step_free=1' : ''}${fromParam}${toParam}`, { timeout: 20000 });
   if (!r) {
     offline = true;
-    $('map-chip-text').textContent += ' · OFFLINE';
-    let j = scn === 'scan' ? lastScan : null;
-    if (!j && scn !== 'scan') {
-      try { j = (await sample()).routes[scn]; if (j) { j = structuredClone(j); j.snap_m = hav(pos, [j.nodes[0].lat, j.nodes[0].lon]); } } catch (_) {}
-    }
-    r = j ? { ok: true, j } : { ok: false, j: { error: 'offline: scan a map first (server unreachable)' } };
+    if ($('map-chip-text')) $('map-chip-text').textContent += ' · OFFLINE';
+    r = { ok: false, j: { error: 'server unreachable — is cargo run active?' } };
   }
   const j = r.j;
   if (layer) layer.remove();
-  if (!r.ok) { $('route-list').textContent = j.error || 'route failed'; return; }
+  if (!r.ok) { if ($('route-list')) $('route-list').textContent = j.error || 'route failed'; return; }
   layer = L.layerGroup().addTo(map);
 
   if (j.network && j.network.length) {
     j.network.forEach((e) => {
       const col = (e.color && e.color !== 'null') ? e.color : (COLORS[e.type] || KIND_COLORS[e.type] || '#64748b');
       const dash = (e.type === 'SKI_RUN' || e.type === 'LIFT_TO') ? null : '5 4';
-      if (e.polyline && e.polyline.length) L.polyline(e.polyline, { color: col, weight: 2.5, opacity: 0.45, dashArray: dash }).addTo(layer);
+      if (e.polyline && e.polyline.length >= 2) L.polyline(e.polyline, { color: col, weight: 2.5, opacity: 0.45, dashArray: dash }).addTo(layer);
     });
   }
   (j.edges || []).forEach((e) => {
     const col = (e.color && e.color !== 'null') ? e.color : (COLORS[e.type] || '#fff');
-    if (e.polyline && e.polyline.length) L.polyline(e.polyline, { color: col, weight: 6, opacity: 0.95 }).addTo(layer);
+    if (e.polyline && e.polyline.length >= 2) L.polyline(e.polyline, { color: col, weight: 6, opacity: 0.95 }).addTo(layer);
   });
 
   const activeGoalId = j.nodes?.[j.nodes.length - 1]?.id;
@@ -127,46 +122,42 @@ async function loadRoute() {
       radius: isDest || isStart ? 9 : 7, color: '#fff', weight: 2,
       fillColor: isDest ? '#10B981' : (isStart ? '#3B82F6' : '#EF4444'), fillOpacity: 0.95,
     }).addTo(layer);
-    const tip = isDest ? ' [DESTINATION]' : (isStart ? ' [START]' : '');
-    m.bindTooltip(`${n.name}${tip}`, { permanent: true, direction: 'top', offset: [0, -6] });
+    m.bindTooltip(`${n.name}${isDest ? ' [DESTINATION]' : isStart ? ' [START]' : ''}`, { permanent: true, direction: 'top', offset: [0, -6] });
     m.bindPopup(`<b>${n.name}</b><br><span class="muted">${n.kind || ''}</span><br>` +
       `<button style="margin:4px 4px 0 0" onclick="window._setStart('${n.id}')">Set as Start</button>` +
       `<button style="margin:4px 0 0 0" onclick="window._setGoal('${n.id}')">Route here</button>`);
   });
 
-  if (!photoOverlay && j.polyline && j.polyline.length) {
-    map.fitBounds(L.latLngBounds(j.polyline.concat([pos])), { padding: [50, 50], maxZoom: 18 });
-  } else if (!photoOverlay && poiList.length) {
+  if (!photoOverlay && poiList.length) {
     map.fitBounds(L.latLngBounds(poiList.map(n => [n.lat, n.lon]).concat([pos])), { padding: [50, 50], maxZoom: 18 });
   }
 
   if (j.nodes && j.nodes.length >= 2 && j.edges && j.edges.length) {
-    $('route-title').textContent = `${j.nodes[0].name} → ${j.nodes[j.nodes.length - 1].name}`;
-    $('route-stat').textContent = `${j.total_m} m · snapped ${Math.round(j.snap_m || 0)} m`;
-    $('route-list').innerHTML = j.edges.map((e, i) => `<div><span class="tag" style="color:${COLORS[e.type] || '#fff'}">${e.type}</span> ${j.nodes[i]?.name || '?'} → ${j.nodes[i + 1]?.name || '?'}
+    if ($('route-title')) $('route-title').textContent = `${j.nodes[0].name} → ${j.nodes[j.nodes.length - 1].name}`;
+    if ($('route-stat')) $('route-stat').textContent = `${j.total_m} m · snapped ${Math.round(j.snap_m || 0)} m`;
+    if ($('route-list')) $('route-list').innerHTML = j.edges.map((e, i) => `<div><span class="tag" style="color:${COLORS[e.type] || '#fff'}">${e.type}</span> ${j.nodes[i]?.name || '?'} → ${j.nodes[i + 1]?.name || '?'}
       <span class="stat">${e.dist_m} m · ${e.difficulty} · ${e.source}</span></div>`).join('');
   } else {
     const nCount = poiList.length;
     const eCount = (j.network || []).length;
-    $('route-title').textContent = nCount ? 'Network loaded (pick Start / Destination)' : 'No nodes yet';
-    $('route-stat').textContent = `${nCount} POIs · ${eCount} edges`;
-    $('route-list').innerHTML = nCount ? '<div class="muted">Tap a POI → Route here, or Set as Start</div>' : '<div class="muted">Scan a map photo first</div>';
+    if ($('route-title')) $('route-title').textContent = nCount ? 'Network loaded (pick Start / Destination)' : 'No nodes yet';
+    if ($('route-stat')) $('route-stat').textContent = `${nCount} POIs · ${eCount} edges`;
+    if ($('route-list')) $('route-list').innerHTML = nCount ? '<div class="muted">Tap a POI → Route here</div>' : '<div class="muted">Scan a map photo first</div>';
   }
-  $('cypher-code').textContent = j.cypher_executed || j.cypher || '';
+  if ($('cypher-code')) $('cypher-code').textContent = j.cypher_executed || j.cypher || '';
 }
 window._setStart = (id) => { selectedStartId = id; loadRoute(); };
 window._setGoal = (id) => { selectedGoalId = id; loadRoute(); };
 function setPos(p) { pos = p; puck.setLatLng(p); syncPin1(); }
 function selectScn(s) {
-  scn = s; selectedStartId = ''; selectedGoalId = '';
+  scn = s; selectedStartId = ''; selectedGoalId = ''; offline = false;
   document.querySelectorAll('#scenario-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.scn === s));
   if (START[s] && !manual && !live) setPos(START[s].slice());
-  offline = false;
   loadRoute();
 }
 document.querySelectorAll('#scenario-tabs button').forEach((b) => (b.onclick = () => selectScn(b.dataset.scn)));
 if ($('btn-mobile-recenter')) $('btn-mobile-recenter').onclick = () => { if (START[scn] && !live) { manual = false; setPos(START[scn].slice()); } map.setView(pos, 17); loadRoute(); };
-if ($('btn-toggle-cypher')) $('btn-toggle-cypher').onclick = () => { const b = $('cypher-body'); b.hidden = !b.hidden; $('cypher-chevron').textContent = b.hidden ? '▸' : '▾'; };
+if ($('btn-toggle-cypher')) $('btn-toggle-cypher').onclick = () => { const b = $('cypher-body'); if (b) { b.hidden = !b.hidden; if ($('cypher-chevron')) $('cypher-chevron').textContent = b.hidden ? '▸' : '▾'; } };
 
 function parseGps(t) {
   if (!t || typeof t !== 'string') return null;
@@ -195,7 +186,7 @@ function setDevice(on) {
   if ($('btn-device-gps')) { $('btn-device-gps').textContent = 'Use Device GPS: ' + (on ? 'on' : 'off'); $('btn-device-gps').classList.toggle('on', on); }
   if (on && navigator.geolocation) {
     manual = false; selectedStartId = '';
-    watch = navigator.geolocation.watchPosition((g) => { setPos([g.coords.latitude, g.coords.longitude]); loadRoute(); }, (e) => { if ($('gps-in')) $('gps-in').placeholder = 'GPS error: ' + e.message; }, { enableHighAccuracy: true });
+    watch = navigator.geolocation.watchPosition((g) => { setPos([g.coords.latitude, g.coords.longitude]); loadRoute(); }, () => {}, { enableHighAccuracy: true });
   } else if (watch !== null) { navigator.geolocation.clearWatch(watch); watch = null; }
 }
 if ($('btn-live')) $('btn-live').onclick = () => setDevice(!live);
@@ -218,10 +209,10 @@ if ($('btn-top-up')) $('btn-top-up').onclick = async () => { await post('/api/bi
 
 const pins = [null, null]; let sampleId = null, free = false, pk = 0, mk = 0, calMap = null, calLayer = null;
 const img = $('calib-photo-img');
-const gv = (id) => parseFloat($(id).value);
+const gv = (id) => { const el = $(id); return el ? parseFloat(el.value) : NaN; };
 const gpsPin = (i) => { const a = [gv(`a${i}lat`), gv(`a${i}lon`)]; return a.every(isFinite) ? a : null; };
 function syncPin1() { if (!free && $('a1lat')) { $('a1lat').value = pos[0].toFixed(6); $('a1lon').value = pos[1].toFixed(6); drawCalMap(); } }
-function hint() { if ($('calib-hint')) $('calib-hint').textContent = free ? 'Free-Pick: tap photo and satellite for Pin 1 then Pin 2.' : 'On-site: Pin 1 = GPS. Tap photo for 現在地 / Pin 2.'; }
+function hint() { if ($('calib-hint')) $('calib-hint').textContent = free ? 'Free-Pick: tap photo + satellite for pins.' : 'On-site: Pin 1 = GPS. Tap photo for Pin 2.'; }
 function drawCalMap() {
   if (!calMap) return;
   if (calLayer) calLayer.remove();
@@ -229,38 +220,38 @@ function drawCalMap() {
   [1, 2].forEach((i) => { const g = gpsPin(i); if (g) L.circleMarker(g, { radius: 8, color: '#fff', weight: 2, fillColor: i === 1 ? '#D9531E' : '#3B82F6', fillOpacity: 1 }).bindTooltip(i === 1 ? '[YOU]' : '[TARGET]', { permanent: true }).addTo(calLayer); });
 }
 function openModal() {
+  if (!$('modal')) return;
   $('modal').classList.add('open');
-  if (!isFinite(gv('a2lat'))) { $('a2lat').value = (pos[0] + 0.0012).toFixed(6); $('a2lon').value = (pos[1] + 0.0015).toFixed(6); }
-  if (!free) syncPin1(); else if (!isFinite(gv('a1lat'))) { $('a1lat').value = pos[0].toFixed(6); $('a1lon').value = pos[1].toFixed(6); }
-  if (!calMap) {
+  if (!isFinite(gv('a2lat')) && $('a2lat')) { $('a2lat').value = (pos[0] + 0.0012).toFixed(6); $('a2lon').value = (pos[1] + 0.0015).toFixed(6); }
+  if (!free) syncPin1();
+  if (!calMap && $('calib-map')) {
     calMap = L.map('calib-map').setView(pos, 18);
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri' }).addTo(calMap);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }).addTo(calMap);
     calMap.on('click', (e) => {
       const i = free ? (!gpsPin(1) ? 1 : mk++ % 2 ? 1 : 2) : 2;
-      $(`a${i}lat`).value = e.latlng.lat.toFixed(6); $(`a${i}lon`).value = e.latlng.lng.toFixed(6); drawCalMap();
+      if ($(`a${i}lat`)) { $(`a${i}lat`).value = e.latlng.lat.toFixed(6); $(`a${i}lon`).value = e.latlng.lng.toFixed(6); drawCalMap(); }
     });
   }
-  setTimeout(() => { calMap.invalidateSize(); calMap.setView(pos, 18); drawCalMap(); }, 50);
+  setTimeout(() => { if (calMap) { calMap.invalidateSize(); calMap.setView(pos, 18); drawCalMap(); } }, 50);
   hint();
 }
 if ($('btn-map-photo')) $('btn-map-photo').onclick = openModal;
 if ($('btn-close-modal')) $('btn-close-modal').onclick = () => $('modal').classList.remove('open');
 if ($('btn-free-pick')) $('btn-free-pick').onclick = () => {
-  free = !free; $('btn-free-pick').textContent = 'Free-Pick Both Pins: ' + (free ? 'on' : 'off'); $('btn-free-pick').classList.toggle('on', free);
+  free = !free; $('btn-free-pick').textContent = 'Free-Pick Both Pins: ' + (free ? 'on' : 'off');
   ['a1lat', 'a1lon'].forEach((id) => { if ($(id)) $(id).disabled = !free; }); if (!free) syncPin1(); hint();
 };
-['a1lat', 'a1lon', 'a2lat', 'a2lon'].forEach((id) => { if ($(id)) $(id).addEventListener('input', drawCalMap); });
 function drawPins() {
   document.querySelectorAll('.cpin').forEach((e) => e.remove());
   if (!img || !img.naturalWidth) return;
   pins.forEach((p, i) => {
     if (!p) return;
-    const d = document.createElement('div'); d.className = 'cpin'; d.textContent = i + 1; d.title = i ? '[TARGET]' : '[YOU]';
+    const d = document.createElement('div'); d.className = 'cpin'; d.textContent = i + 1;
     d.style.background = i ? '#3B82F6' : '#D9531E';
-    d.style.left = (p[0] / img.naturalWidth) * img.clientWidth + 'px'; d.style.top = (p[1] / img.naturalHeight) * img.clientHeight + 'px';
+    d.style.left = (p[0] / img.naturalWidth) * img.clientWidth + 'px';
+    d.style.top = (p[1] / img.naturalHeight) * img.clientHeight + 'px';
     if ($('calib-wrap')) $('calib-wrap').appendChild(d);
   });
-  pins.forEach((p, i) => { const el = $(i ? 'photo-pin2-text' : 'photo-pin1-text'); if (el) el.textContent = p ? `${i ? '[TARGET]' : '[YOU]'} ${Math.round(p[0])}, ${Math.round(p[1])} px` : 'not set'; });
 }
 if (img) img.addEventListener('click', (ev) => {
   const r = img.getBoundingClientRect();
@@ -268,52 +259,39 @@ if (img) img.addEventListener('click', (ev) => {
   const i = !pins[0] ? 0 : !pins[1] ? 1 : free ? pk++ % 2 : 1;
   pins[i] = p; drawPins();
 });
-function loadSample(name, id, p1, p2) {
-  sampleId = id; img.onload = () => { pins[0] = [p1[0] * img.naturalWidth, p1[1] * img.naturalHeight]; pins[1] = [p2[0] * img.naturalWidth, p2[1] * img.naturalHeight]; drawPins(); };
-  img.src = 'samples/' + name;
-}
-if ($('sample-park')) $('sample-park').onclick = () => loadSample('park-map.svg', 'park', [0.12, 0.82], [0.86, 0.7]);
-if ($('sample-trail')) $('sample-trail').onclick = () => loadSample('trail-map.svg', 'trail', [0.15, 0.85], [0.78, 0.2]);
-if ($('file-in')) $('file-in').onchange = (e) => { const f = e.target.files[0]; if (!f) return; sampleId = null; pins[0] = pins[1] = null; drawPins(); img.src = URL.createObjectURL(f); };
+if ($('file-in')) $('file-in').onchange = (e) => { const f = e.target.files[0]; if (!f || !img) return; sampleId = null; pins[0] = pins[1] = null; drawPins(); img.src = URL.createObjectURL(f); };
 
 const msg = (t) => { if ($('scan-msg')) $('scan-msg').textContent = t; };
 async function runScan(quick) {
-  if (!img || !img.src || !img.naturalWidth) { msg('pick or snap an image first'); return; }
+  if (!img || !img.src || !img.naturalWidth) { msg('pick an image first'); return; }
   const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 1024 / img.naturalWidth);
   const sc = (p) => p && [p[0] * S, p[1] * S];
   if (!g1) { msg('Pin 1 GPS missing'); return; }
-  if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2 (or a m/px scale)'); return; }
+  if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2'); return; }
   const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * S); c.height = Math.round(img.naturalHeight * S);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   const body = {
     image_base64: c.toDataURL('image/jpeg', 0.85), anchor1_px: sc(pins[0]) || undefined, anchor1_gps: g1,
     anchor2_px: pins[1] && g2 ? sc(pins[1]) : undefined, anchor2_gps: pins[1] && g2 ? g2 : undefined,
     scale_m_per_px: mpp > 0 ? mpp / S : undefined, goal: goalPref || undefined,
-    api_key: $('api-key') ? $('api-key').value : undefined, img_w: c.width, img_h: c.height, sample: sampleId,
+    api_key: $('api-key')?.value, img_w: c.width, img_h: c.height, sample: sampleId,
   };
-  msg('scanning… sending image to VLM (may take 30–120s)');
+  msg('scanning… VLM may take 30–120s');
   const t0 = Date.now();
-  const tick = setInterval(() => {
-    const s = Math.round((Date.now() - t0) / 1000);
-    msg(`scanning… VLM working (${s}s) — extracting roads & POIs`);
-  }, 1000);
+  const tick = setInterval(() => msg(`scanning… VLM working (${Math.round((Date.now() - t0) / 1000)}s)`), 1000);
   let r;
   try { r = await post('/api/scan-map', body, 180000); }
   finally { clearInterval(tick); }
-  if (!r) { msg('server unreachable — is cargo run active?'); offline = true; return; }
+  if (!r) { msg('server unreachable'); return; }
   offline = false;
   const j = r.j;
   if (!r.ok) { msg(j.error || 'scan failed'); credits(); return; }
-  if (j.you_are_here_px) { pins[0] = [j.you_are_here_px[0] / S, j.you_are_here_px[1] / S]; drawPins(); }
-  if (j.needs_pin2) { msg(`現在地 found → Pin 1 snapped. Tap Pin 2, then Scan.`); credits(); return; }
+  if (j.needs_pin2) { msg('現在地 found — set Pin 2, then Scan'); credits(); return; }
   msg(`engine=${j.engine} · ${j.landmarks} landmarks · ${j.junctions || 0} junctions · ${j.paths} paths`);
-  if ($('scan-diff')) { $('scan-diff').style.display = 'block'; $('scan-diff').textContent = (j.cypher_diff || []).join('\n'); }
   if ($('cypher-code')) $('cypher-code').textContent = (j.cypher_diff || []).join('\n');
   credits();
-  selectedGoalId = ''; selectedStartId = '';
-  offline = false; lastScan = null;
-  const p1Used = j.anchor1_px || body.anchor1_px;
-  placePhoto(body, p1Used);
+  selectedGoalId = ''; selectedStartId = ''; offline = false; lastScan = null;
+  placePhoto(body, j.anchor1_px || body.anchor1_px);
   pins[0] = pins[1] = null; drawPins();
   if (calLayer) calLayer.clearLayers();
   $('modal').classList.remove('open');
@@ -321,8 +299,7 @@ async function runScan(quick) {
   if ($('tab-scan')) $('tab-scan').style.display = '';
   scn = 'scan';
   document.querySelectorAll('#scenario-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.scn === 'scan'));
-  // Force live route load from server graph
-  setTimeout(() => { offline = false; loadRoute(); }, 150);
+  setTimeout(() => { offline = false; loadRoute(); }, 200);
 }
 function placePhoto(body, p1) {
   let p2 = body.anchor2_px, g2 = body.anchor2_gps;
@@ -331,38 +308,18 @@ function placePhoto(body, p1) {
     g2 = [body.anchor1_gps[0], body.anchor1_gps[1] + (100 * (body.scale_m_per_px || 1)) / (111320 * Math.cos(body.anchor1_gps[0] * Math.PI / 180))];
   }
   showPhoto(body.image_base64, body.img_w, body.img_h, p1, body.anchor1_gps, p2, g2);
-  saveCalibState({ dataUrl: body.image_base64, w: body.img_w, h: body.img_h, p1, g1: body.anchor1_gps, p2, g2,
-    a1: [$('a1lat')?.value, $('a1lon')?.value], a2: [$('a2lat')?.value, $('a2lon')?.value], mpp: $('mpp')?.value, rawPins: [pins[0], pins[1]], body });
+  saveCalibState({ dataUrl: body.image_base64, w: body.img_w, h: body.img_h, p1, g1: body.anchor1_gps, p2, g2, body });
 }
 if ($('btn-scan-board')) $('btn-scan-board').onclick = () => runScan(false);
 if ($('btn-snap')) $('btn-snap').onclick = () => $('cam-in')?.click();
 if ($('cam-in')) $('cam-in').onchange = (e) => {
-  const f = e.target.files[0]; if (!f) return;
-  sampleId = null; pins[0] = pins[1] = null; drawPins();
+  const f = e.target.files[0]; if (!f || !img) return;
+  sampleId = null; pins[0] = pins[1] = null;
   img.onload = () => runScan(true);
   img.src = URL.createObjectURL(f);
   e.target.value = '';
 };
-['btn-elevator', 'btn-car-exit'].forEach((id) => { if ($(id)) $(id).onclick = () => {
-  const g = $(id).dataset.goal; goalPref = goalPref === g ? null : g;
-  ['btn-elevator', 'btn-car-exit'].forEach((x) => $(x)?.classList.toggle('on', $(x)?.dataset.goal === goalPref));
-  msg(goalPref ? `goal: nearest ${goalPref}` : 'goal: default');
-}; });
 ['a1lat', 'a1lon'].forEach((id) => { if ($(id)) $(id).disabled = true; });
-
-['gps-in', 'a1lat', 'a1lon', 'a2lat', 'a2lon'].forEach((id) => {
-  const el = $(id);
-  if (!el) return;
-  el.addEventListener('paste', (ev) => {
-    const text = (ev.clipboardData || window.clipboardData).getData('text');
-    const p = parseGps(text);
-    if (!p) return;
-    ev.preventDefault();
-    if (id === 'gps-in') { el.value = p[0].toFixed(6) + ', ' + p[1].toFixed(6); applyGps(); }
-    else if (id.startsWith('a1')) { $('a1lat').value = p[0].toFixed(6); $('a1lon').value = p[1].toFixed(6); drawCalMap(); }
-    else { $('a2lat').value = p[0].toFixed(6); $('a2lon').value = p[1].toFixed(6); drawCalMap(); }
-  });
-});
 
 loadRoute().then(() => { credits(); restoreCalibState(); });
 applyView();
