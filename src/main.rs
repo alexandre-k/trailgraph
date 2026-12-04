@@ -19,7 +19,7 @@ use std::{
 
 const DB_PATH: &str = "trailgraph.rl";
 const CREDITS_FILE: &str = "credits.txt";
-const LLAMA_URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
+const LLAMA_URL: &str = "https://llama.packetwraith.site/v1/chat/completions";
 
 #[derive(Clone)]
 struct App {
