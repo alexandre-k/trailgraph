@@ -242,7 +242,7 @@ async fn call_vlm(r: &Scan, w: f64, h: f64) -> Result<Extraction, String> {
         format!("data:image/jpeg;base64,{}", r.image_base64)
     };
 
-    let prompt = r#"Analyze this map image (town/area map, ski piste map, hiking trail board, or transit/station diagram).
+    let prompt = r##"Analyze this map image (town/area map, ski piste map, hiking trail board, or transit/station diagram).
 Extract a COMPLETE navigable topological network — not just isolated POIs with crow-flies lines.
 
 Use normalized coordinates 0..1000 (x left→right, y top→bottom).
@@ -267,7 +267,7 @@ Rules:
 3. paths = every visible road segment, footpath, hiking trail, transit line, ski lift, or color-coded ski run connecting two node IDs (landmark or junction). Include dense intermediate points that trace the actual drawn curve (at least every 30–50 units of the 0–1000 scale along curves).
 4. kind & color: map color-coded lines (green/blue/red/black ski runs, colored bus/train routes, highlighted walking courses) to difficulty and a hex/name color so the client can render them accurately.
 5. Prefer many short segments that follow the ink over long diagonal shortcuts. The resulting graph must be a single connected component covering the main network.
-6. Do not invent nodes far from any drawn line. Prefer junctions on the drawn network over floating landmarks."#;
+6. Do not invent nodes far from any drawn line. Prefer junctions on the drawn network over floating landmarks."##;
 
     let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "qwen2.5-vl-3b".into());
     let endpoint = std::env::var("VLM_ENDPOINT").unwrap_or_else(|_| LLAMA_URL.into());
