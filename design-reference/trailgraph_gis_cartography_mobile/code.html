@@ -1,0 +1,415 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph GIS — Mobile Field Explorer</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'stone-deep': '#121214',
+            'stone-panel': '#18181B',
+            'stone-elevated': '#202024',
+            'stone-border': '#27272A',
+            'stone-border-strong': '#3F3F46',
+            'ink-primary': '#F4F4F5',
+            'ink-secondary': '#D4D4D8',
+            'ink-muted': '#A1A1AA',
+            'safety-orange': '#D9531E',
+            'safety-orange-text': '#F27D52',
+            'cobalt-transit': '#3B82F6',
+            'cobalt-transit-text': '#60A5FA',
+            'survey-emerald': '#10B981',
+            'alpine-red': '#EF4444',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '2px',
+            'DEFAULT': '3px',
+            'md': '4px',
+            'lg': '4px',
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '12px',
+            'gutter-lg': '16px',
+          },
+          fontFamily: {
+            'headline': ['"IBM Plex Sans"', 'sans-serif'],
+            'title': ['"IBM Plex Sans"', 'sans-serif'],
+            'body': ['"IBM Plex Sans"', 'sans-serif'],
+            'label': ['"IBM Plex Sans"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '20px', letterSpacing: '-0.2px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+            'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+            'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-stone-deep text-ink-primary font-body antialiased selection:bg-safety-orange selection:text-ink-primary">
+
+  <div class="min-h-[884px] flex flex-col bg-stone-deep max-w-[390px] mx-auto border-x border-stone-border" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Upper 65%: Full-Bleed Satellite Map -->
+    <section id="mobile-map-pane" class="relative flex-1 min-h-[540px] bg-stone-deep overflow-hidden" aria-label="Nagano Satellite Map">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrBCw7YePwnAWQMd_qc_LSTFAhh1VsN8SWbHjwjcNvyGiDzw2ImpHAcXLcHNbYGhPx5lKldi-cuLVYQZpF4w-H9dtEy4O95agdOYaRxoYf6n54X1PIjyGpg9O4M9Q8ofSmVyzvR-_UCDyHlVSBlZudAQMsohiaxbki081sHXLhKg5Fgl8kn7T6hLTC2QR75SzbPiV_hFIqinsK3zIlUnnpLL56XRm-QztNJ9hBtbnCSgGCsjwiY9RyytbLRj_Kau" alt="Snow-covered satellite orthophoto of Hakuba Happo-One ski resort in Nagano" class="absolute inset-0 w-full h-full object-cover select-none">
+      <div class="absolute inset-0 bg-stone-deep/10 pointer-events-none" aria-hidden="true"></div>
+
+      <!-- Compact Top Floating Bar (Ski Mode + GPS Locked + Map Photo) -->
+      <header class="absolute top-3 left-3 right-3 z-20 px-2.5 py-1.5 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center justify-between gap-1.5">
+        <div class="flex flex-col gap-0.5 min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span data-design-text-token="label-lg" class="font-headline text-label-lg text-ink-primary truncate">TrailGraph • Ski Mode</span>
+          </div>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-1.5 h-1.5 bg-survey-emerald inline-block shrink-0" aria-hidden="true"></span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald truncate">GPS Locked • Happo-One</span>
+          </span>
+        </div>
+
+        <button id="btn-map-photo" type="button" class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm bg-stone-elevated border border-safety-orange text-ink-primary font-label text-label-sm hover:bg-stone-deep transition-colors">
+          <span class="material-symbols-outlined text-[15px] text-safety-orange-text" aria-hidden="true">add_a_photo</span>
+          <span data-design-text-token="label-sm" class="font-label text-label-sm">+ Map Photo</span>
+        </button>
+      </header>
+
+      <!-- Bottom-Left Active Course Chip on Map -->
+      <div class="absolute bottom-3 left-3 z-10 px-2 py-1 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center gap-1.5 max-w-[235px]">
+        <span id="map-chip-icon" class="material-symbols-outlined text-[14px] text-survey-emerald shrink-0" aria-hidden="true">downhill_skiing</span>
+        <span id="map-chip-text" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary truncate">Panorama Beginner • 1.8 km</span>
+      </div>
+
+      <!-- Bottom-Right Scale & Recenter on Map -->
+      <div class="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+        <div class="px-2 py-1 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center gap-1.5">
+          <span class="w-8 h-1 border-b-2 border-l-2 border-r-2 border-ink-primary inline-block" aria-hidden="true"></span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary">500m</span>
+        </div>
+        <button id="btn-mobile-recenter" type="button" aria-label="Recenter on GPS location" class="w-7 h-7 rounded-sm bg-stone-panel/95 border border-stone-border-strong text-cobalt-transit-text flex items-center justify-center">
+          <span class="material-symbols-outlined text-[15px]">my_location</span>
+        </button>
+      </div>
+
+      <!-- Portrait-Tuned Ski Resort Vector Overlay -->
+      <svg id="mobile-map-svg" viewBox="0 0 390 540" class="relative z-[2] w-full h-full min-h-[540px] select-none" preserveAspectRatio="xMidYMid slice">
+        <g id="mobile-paths-layer"></g>
+        <g id="mobile-pins-layer"></g>
+      </svg>
+    </section>
+
+    <!-- Lower 35%: Draggable Bottom Sheet -->
+    <section id="bottom-sheet" class="bg-stone-panel border-t border-stone-border-strong flex flex-col z-30" aria-label="Trail Controls Drawer">
+      <!-- Drag Handle -->
+      <button id="sheet-drag-btn" type="button" aria-label="Expand or collapse drawer" class="w-full py-2 flex items-center justify-center hover:bg-stone-elevated transition-colors">
+        <span class="w-10 h-1 bg-stone-border-strong rounded-sm inline-block"></span>
+      </button>
+
+      <!-- 3 Segmented Tabs: [Routes] | [Graph Schematic] | [Bailout] -->
+      <div class="px-gutter-md pb-gutter-sm border-b border-stone-border">
+        <div class="grid grid-cols-3 gap-1 p-0.5 rounded-sm bg-stone-deep border border-stone-border" role="tablist" aria-label="Mobile explorer views">
+          <button type="button" role="tab" data-tab="routes" aria-selected="true" class="sheet-tab py-1.5 px-2 rounded-sm bg-stone-elevated border border-stone-border-strong text-ink-primary font-label text-label-sm text-center">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Routes</span>
+          </button>
+          <button type="button" role="tab" data-tab="graph" aria-selected="false" class="sheet-tab py-1.5 px-1 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center whitespace-nowrap">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Graph Schematic</span>
+          </button>
+          <button type="button" role="tab" data-tab="bailout" aria-selected="false" class="sheet-tab py-1.5 px-2 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Bailout</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 1: [Routes] (Import Trail Map / Beginner Route Split Card) -->
+      <div id="tab-panel-routes" role="tabpanel" class="p-gutter-md flex flex-col gap-gutter-sm">
+        <!-- Split Card: Wooden Ski Map Thumbnail -> GPS Anchored -> Extracted Route -->
+        <div class="p-2.5 rounded-sm bg-stone-elevated border border-stone-border-strong flex items-stretch gap-2.5">
+          <!-- Left: Photographed Wooden Ski Map Thumbnail -->
+          <div class="w-[96px] shrink-0 flex flex-col gap-1">
+            <div class="relative h-[68px] rounded-sm overflow-hidden border border-stone-border-strong bg-stone-deep">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrA1fxb7STq7a0GFyP0AXM-mBW0CNTwPhzzOLviSoggizV7YGip7JwjHqKL1IK9wdSKOQ8WNqNrqX-pGNWrpzay5W_WQVaE3Y5G5c1gPLWKOqyAIMqrk09kfU7l0eoXbbH__8-Mj6Rq4XRJxTZ1gQEQHM6pb9-irwFZ4ArEdNPkegjznHXjcHBqnmGIyaixN9n5eWCYtS1PjEdGe64ZxKwHgy7HztojK5jb1efQgua82lgBPw7S7XvV6eYVlsew" alt="Photographed wooden ski resort trail map" class="w-full h-full object-cover">
+            </div>
+            <span class="inline-flex items-center justify-center gap-1 px-1.5 py-0.5 rounded-sm bg-stone-deep border border-survey-emerald text-survey-emerald">
+              <span class="material-symbols-outlined text-[11px]" aria-hidden="true">gps_fixed</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">GPS Anchored</span>
+            </span>
+          </div>
+
+          <!-- Center Arrow Connector -->
+          <div class="flex items-center text-ink-muted shrink-0" aria-hidden="true">
+            <span class="material-symbols-outlined text-[16px] text-survey-emerald">arrow_forward</span>
+          </div>
+
+          <!-- Right: Live Extracted Beginner Route -->
+          <div class="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+            <div class="flex flex-col gap-0.5">
+              <div class="flex items-center gap-1.5">
+                <span class="w-2 h-2 bg-survey-emerald inline-block shrink-0" aria-hidden="true"></span>
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald">GREEN (EASY)</span>
+              </div>
+              <h2 data-design-text-token="title-md" class="font-title text-title-md text-ink-primary leading-tight">Panorama Beginner Course</h2>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-secondary tabular-nums">1.8 km • Via Gondola #1</span>
+            </div>
+
+            <button id="btn-save-nagano-rl" type="button" class="w-full min-h-[36px] px-2.5 py-1.5 rounded-sm bg-survey-emerald text-stone-deep font-label text-label-sm flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">save</span>
+              <span id="save-btn-label" data-design-text-token="label-sm" class="font-label text-label-sm">Save to nagano.rl</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Secondary Course Selector Row -->
+        <div class="flex items-center justify-between gap-2 pt-0.5">
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">Gondola #1 • 770m → 1,400m</span>
+          <button id="btn-toggle-interm" type="button" class="px-2 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-mono text-mono-sm hover:border-alpine-red flex items-center gap-1">
+            <span class="w-2 h-2 bg-alpine-red inline-block" aria-hidden="true"></span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">Red Run: X</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 2: [Graph Schematic] -->
+      <div id="tab-panel-graph" role="tabpanel" class="hidden p-gutter-md bg-stone-deep flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <span id="m-graph-title" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-safety-orange-text">Togakushi Five-Shrine Traverse</span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">TAP NODE TO SYNC</span>
+        </div>
+        <div class="overflow-x-auto pb-1">
+          <svg id="mobile-graph-svg" viewBox="0 0 640 130" class="w-[640px] h-[130px] select-none" role="img" aria-label="Mobile route schematic">
+            <g id="mobile-graph-edges"></g>
+            <g id="mobile-graph-nodes"></g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- TAB 3: [Bailout] -->
+      <div id="tab-panel-bailout" role="tabpanel" class="hidden p-gutter-md flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between gap-2">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-ink-muted">Nearest Safe Exits</span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald">Storm Mode • 19m fastest</span>
+        </div>
+        <div id="mobile-bailout-list" class="flex flex-col gap-1.5">
+          <!-- Populated by inline script -->
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const SKI_DATA = {
+      name: 'Panorama Beginner Course',
+      paths: {
+        gondola: 'M 185 425 L 205 195',
+        beginner: 'M 205 195 C 265 205, 315 245, 342 300 C 362 342, 325 382, 265 402 C 228 414, 202 420, 185 425',
+        intermediate: 'M 205 195 C 160 212, 118 242, 102 282 C 90 315, 128 365, 185 425'
+      },
+      nodes: [
+        { id: 'base', label: 'Base Lodge (GPS)', sub: '770m', type: 'gps', mx: 185, my: 425, elev: '770m' },
+        { id: 'top', label: 'Gondola #1 Top', sub: '1,400m', type: 'lift', mx: 205, my: 195, elev: '1,400m' },
+        { id: 'green', label: 'Panorama Green', sub: '1.8 km Easy', type: 'beginner', mx: 335, my: 315, elev: '1,090m' },
+        { id: 'red', label: 'Usagidaira Red', sub: 'Steep • X', type: 'intermediate', mx: 105, my: 282, elev: '1,180m' }
+      ],
+      bailouts: [
+        { id: 'base', name: 'Happo Base Patrol', kind: 'PATROL / LODGE', eta: '6 min', stats: '0.6 km • -140m' },
+        { id: 'top', name: 'Usagi Cafe Shelter', kind: 'MID-STATION', eta: '9 min', stats: '0.4 km • +30m' }
+      ]
+    };
+
+    let activeNodeId = 'green';
+    let showRedRun = true;
+
+    const pathsLayer = document.getElementById('mobile-paths-layer');
+    const pinsLayer = document.getElementById('mobile-pins-layer');
+    const mapChipIcon = document.getElementById('map-chip-icon');
+    const mapChipText = document.getElementById('map-chip-text');
+
+    function getNodeColor(type) {
+      if (type === 'gps') return '#3B82F6';
+      if (type === 'lift') return '#18181B';
+      if (type === 'intermediate') return '#EF4444';
+      return '#10B981';
+    }
+
+    function renderSkiMap() {
+      let html = '';
+      // 1. Steeper intermediate run in red (#EF4444) with white halo
+      if (showRedRun) {
+        html += `<path d="${SKI_DATA.paths.intermediate}" fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round"/>`;
+        html += `<path d="${SKI_DATA.paths.intermediate}" fill="none" stroke="#EF4444" stroke-width="2.8" stroke-linecap="round"/>`;
+      }
+      // 2. Winding Beginner Ski Run in emerald green (#10B981) with white halo
+      html += `<path d="${SKI_DATA.paths.beginner}" fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round"/>`;
+      html += `<path d="${SKI_DATA.paths.beginner}" fill="none" stroke="#10B981" stroke-width="3.6" stroke-linecap="round"/>`;
+
+      // 3. Black-and-white dashed Chairlift/Gondola line going uphill
+      html += `<path d="${SKI_DATA.paths.gondola}" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-dasharray="7 5"/>`;
+      html += `<path d="${SKI_DATA.paths.gondola}" fill="none" stroke="#18181B" stroke-width="2.6" stroke-dasharray="7 5"/>`;
+
+      pathsLayer.innerHTML = html;
+
+      pinsLayer.innerHTML = '';
+      SKI_DATA.nodes.forEach(node => {
+        if (node.type === 'intermediate' && !showRedRun) return;
+        const color = getNodeColor(node.type);
+        const isSelected = node.id === activeNodeId;
+        const labelOnLeft = node.mx > 250;
+        const lx = labelOnLeft ? -(node.label.length * 6.6 + 18) : 11;
+
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        g.setAttribute('class', 'cursor-pointer');
+        g.setAttribute('transform', `translate(${node.mx}, ${node.my})`);
+
+        let markerSvg = '';
+        if (node.type === 'gps') {
+          markerSvg = `<circle r="11" fill="#3B82F6" opacity="0.25"></circle><circle r="6" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2"></circle>`;
+        } else if (node.type === 'intermediate') {
+          markerSvg = `<rect x="-7" y="-7" width="14" height="14" rx="2" fill="#EF4444" stroke="#FFFFFF" stroke-width="1.5"></rect><path d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5" stroke="#FFFFFF" stroke-width="1.8"/>`;
+        } else {
+          markerSvg = `<rect x="-5.5" y="-5.5" width="11" height="11" fill="${color}" stroke="#FFFFFF" stroke-width="1.6"></rect>`;
+        }
+
+        g.innerHTML = `
+          ${isSelected && node.type !== 'gps' ? `<rect x="-9" y="-9" width="18" height="18" fill="none" stroke="#FFFFFF" stroke-width="2"></rect>` : ''}
+          ${markerSvg}
+          <rect x="${lx}" y="-9.5" width="${node.label.length * 6.6 + 10}" height="19" rx="2" fill="#18181B" stroke="${isSelected ? color : '#3F3F46'}" stroke-width="1"></rect>
+          <text x="${lx + 5}" y="3.5" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="10.5" font-weight="600">${node.label}</text>
+        `;
+        g.addEventListener('click', () => {
+          activeNodeId = node.id;
+          renderAllSki();
+        });
+        pinsLayer.appendChild(g);
+      });
+
+      const activeNode = SKI_DATA.nodes.find(n => n.id === activeNodeId) || SKI_DATA.nodes[2];
+      mapChipText.textContent = `${activeNode.label} • ${activeNode.elev}`;
+    }
+
+    function renderSkiSheet() {
+      document.getElementById('m-graph-title').textContent = SKI_DATA.name;
+      const edgesEl = document.getElementById('mobile-graph-edges');
+      const nodesEl = document.getElementById('mobile-graph-nodes');
+      edgesEl.innerHTML = '';
+      nodesEl.innerHTML = '';
+
+      SKI_DATA.nodes.slice(0, 3).forEach((node, idx) => {
+        const gx = 85 + idx * 170;
+        const gy = 65;
+        const color = getNodeColor(node.type);
+        const isSelected = node.id === activeNodeId;
+
+        if (idx < 2) {
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          line.setAttribute('x1', gx + 65);
+          line.setAttribute('y1', gy);
+          line.setAttribute('x2', gx + 105);
+          line.setAttribute('y2', gy);
+          line.setAttribute('stroke', idx === 0 ? '#A1A1AA' : '#10B981');
+          line.setAttribute('stroke-width', '2');
+          edgesEl.appendChild(line);
+        }
+
+        const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        g.setAttribute('class', 'cursor-pointer');
+        g.setAttribute('transform', `translate(${gx}, ${gy})`);
+        g.innerHTML = `
+          <rect x="-65" y="-22" width="130" height="44" rx="2" fill="${isSelected ? '#202024' : '#18181B'}" stroke="${isSelected ? color : '#27272A'}" stroke-width="${isSelected ? '2' : '1'}"/>
+          <rect x="-65" y="-22" width="4" height="44" fill="${color}"/>
+          <text x="-53" y="-3" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="11" font-weight="600">${node.label}</text>
+          <text x="-53" y="13" fill="#A1A1AA" font-family="JetBrains Mono, monospace" font-size="9.5">${node.elev}</text>
+        `;
+        g.addEventListener('click', () => {
+          activeNodeId = node.id;
+          renderAllSki();
+        });
+        nodesEl.appendChild(g);
+      });
+
+      const bailoutList = document.getElementById('mobile-bailout-list');
+      bailoutList.innerHTML = '';
+      SKI_DATA.bailouts.forEach(b => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'w-full min-h-[44px] p-2.5 rounded-sm bg-stone-elevated border border-stone-border hover:border-survey-emerald flex items-center justify-between gap-2 text-left';
+        btn.innerHTML = `
+          <div class="flex flex-col">
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald">${b.kind}</span>
+            <span data-design-text-token="title-md" class="font-title text-title-md text-ink-primary">${b.name}</span>
+          </div>
+          <div class="text-right">
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary block">${b.eta}</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">${b.stats}</span>
+          </div>
+        `;
+        btn.addEventListener('click', () => {
+          activeNodeId = b.id;
+          renderAllSki();
+        });
+        bailoutList.appendChild(btn);
+      });
+    }
+
+    function setTab(tab) {
+      document.querySelectorAll('.sheet-tab').forEach(btn => {
+        const isAct = btn.getAttribute('data-tab') === tab;
+        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+        btn.classList.toggle('bg-stone-elevated', isAct);
+        btn.classList.toggle('border-stone-border-strong', isAct);
+        btn.classList.toggle('text-ink-primary', isAct);
+        btn.classList.toggle('border-transparent', !isAct);
+        btn.classList.toggle('text-ink-muted', !isAct);
+      });
+      document.getElementById('tab-panel-routes').classList.toggle('hidden', tab !== 'routes');
+      document.getElementById('tab-panel-graph').classList.toggle('hidden', tab !== 'graph');
+      document.getElementById('tab-panel-bailout').classList.toggle('hidden', tab !== 'bailout');
+    }
+
+    document.querySelectorAll('.sheet-tab').forEach(btn => {
+      btn.addEventListener('click', () => setTab(btn.getAttribute('data-tab')));
+    });
+
+    document.getElementById('btn-save-nagano-rl').addEventListener('click', () => {
+      document.getElementById('save-btn-label').textContent = 'Saved to nagano.rl';
+    });
+
+    document.getElementById('btn-toggle-interm').addEventListener('click', () => {
+      showRedRun = !showRedRun;
+      renderAllSki();
+    });
+
+    document.getElementById('btn-mobile-recenter').addEventListener('click', () => {
+      activeNodeId = 'base';
+      renderAllSki();
+    });
+
+    function renderAllSki() {
+      renderSkiMap();
+      renderSkiSheet();
+    }
+
+    renderAllSki();
+  </script>
+
+
+</body></html>

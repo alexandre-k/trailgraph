@@ -1,0 +1,254 @@
+const $ = (id) => document.getElementById(id);
+const START = { park: [35.66905, 139.6985], ski: [36.698, 137.833], forest: [35.787, 139.0295], subway: [35.68925, 139.7001], scan: null };
+const COLORS = { PATH_TO: '#D9531E', LIFT_TO: '#3B82F6', SKI_RUN: '#10B981', EXIT_TO: '#F27D52' };
+let scn = 'park', pos = START.park.slice(), live = false, watch = null, layer = null;
+let manual = false;            // GPS override active (pasted coordinate)
+let offline = false;           // /api/* unreachable -> client-side JS + bundled sample graph
+let SAMPLE = null, lastScan = null, goalPref = null;
+const API = window.TG_API || localStorage.tg_api || '';
+
+const map = L.map('map', { zoomControl: false }).setView(pos, 17);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' }).addTo(map);
+L.tileLayer('https://tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, opacity: 0.3, attribution: 'OpenTopoMap' }).addTo(map);
+const puck = L.marker(pos, { icon: L.divIcon({ className: '', html: '<div class="puck" title="You Are Here"></div>', iconSize: [16, 16] }), zIndexOffset: 1000 }).addTo(map);
+
+// ---- API with offline fallback ----
+async function api(path, opts = {}) {
+  try {
+    const r = await fetch(API + path, { ...opts, signal: AbortSignal.timeout(opts.timeout || 4000) });
+    if (!(r.headers.get('content-type') || '').includes('json')) return null; // static host 404 page etc.
+    return { ok: r.ok, j: await r.json() };
+  } catch (e) { return null; }
+}
+const post = (path, body, timeout) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), timeout });
+async function sample() { return SAMPLE || (SAMPLE = await (await fetch('sample-graph.json')).json()); }
+
+// ---- client-side geo math (mirrors graph.rs) ----
+const hav = (a, b) => { const r = Math.PI / 180, dp = (b[0] - a[0]) * r, dl = (b[1] - a[1]) * r; const h = Math.sin(dp / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(dl / 2) ** 2; return 12742000 * Math.asin(Math.sqrt(h)); };
+const cm = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+const cd = (x, y) => { const d = y[0] * y[0] + y[1] * y[1]; return [(x[0] * y[0] + x[1] * y[1]) / d, (x[1] * y[0] - x[0] * y[1]) / d]; };
+function affine(p1, g1, p2, g2) {
+  const k = Math.cos(((g1[0] + g2[0]) / 2) * Math.PI / 180), z1 = [p1[0], -p1[1]], z2 = [p2[0], -p2[1]], w1 = [g1[1] * k, g1[0]], w2 = [g2[1] * k, g2[0]];
+  const a = cd([w2[0] - w1[0], w2[1] - w1[1]], [z2[0] - z1[0], z2[1] - z1[1]]), az = cm(a, z1), b = [w1[0] - az[0], w1[1] - az[1]];
+  return (p) => { const w = cm(a, [p[0], -p[1]]); return [w[1] + b[1], (w[0] + b[0]) / k]; };
+}
+const plen = (pl) => Math.round(pl.slice(1).reduce((s, p, i) => s + hav(pl[i], p), 0));
+function offlineScan(ex, p1, g1, p2, g2, goal) {
+  const f = affine(p1, g1, p2, g2);
+  const nodes = ex.landmarks.map((l) => ({ id: 'scan-' + l.id, name: l.name, kind: l.kind, lat: 0, lon: 0, goal: false, label: l.kind === 'amenity' ? 'Amenity' : 'Waypoint', ...(([lat, lon]) => ({ lat, lon }))(f([l.x, l.y])) }));
+  const d1 = (n) => hav([n.lat, n.lon], g1);
+  const gi = (goal && nodes.filter((n) => n.kind === goal).sort((a, b) => d1(a) - d1(b))[0]) || nodes.find((n) => n.label === 'Amenity') || nodes[nodes.length - 1];
+  gi.goal = true;
+  const first = nodes.slice().sort((a, b) => d1(a) - d1(b))[0];
+  const you = { id: 'scan-you', name: 'You: Anchor 1', kind: 'gps', lat: g1[0], lon: g1[1], goal: false, label: 'UserLocation' };
+  const byId = Object.fromEntries(nodes.concat(you).map((n) => [n.id, n]));
+  const E = (type, a, b, mid) => { const pl = [[byId[a].lat, byId[a].lon], ...mid, [byId[b].lat, byId[b].lon]]; return { type, from: a, to: b, dist_m: plen(pl), difficulty: 'easy', step_free: true, source: 'client-scan', polyline: pl }; };
+  const edges = [E('PATH_TO', 'scan-you', first.id, [])].concat(ex.paths.map((p) => E('PATH_TO', 'scan-' + p.from, 'scan-' + p.to, [f(p.points[0])])));
+  const prev = { 'scan-you': null }, q = ['scan-you'];
+  while (q.length) { const u = q.shift(); edges.filter((e) => e.from === u && !(e.to in prev)).forEach((e) => { prev[e.to] = e; q.push(e.to); }); }
+  const chain = []; for (let c = prev[gi.id]; c; c = prev[c.from]) chain.unshift(c);
+  if (!chain.length) return null;
+  const ids = ['scan-you', ...chain.map((e) => e.to)];
+  return { scenario: 'scan', nodes: ids.map((i) => byId[i]), edges: chain, polyline: chain.flatMap((e) => e.polyline), total_m: chain.reduce((s, e) => s + e.dist_m, 0), snap_m: 0, cypher_executed: '-- offline: computed client-side (JS affine), no Relate query' };
+}
+
+// ---- routing ----
+async function loadRoute() {
+  $('map-chip-text').textContent = scn.toUpperCase() + ' · You Are Here ' + pos[0].toFixed(5) + ', ' + pos[1].toFixed(5) + (offline ? ' · OFFLINE' : '');
+  let r = offline ? null : await api(`/api/route?scenario=${scn}&lat=${pos[0]}&lon=${pos[1]}${scn === 'scan' && goalPref === 'elevator' ? '&step_free=1' : ''}`);
+  if (!r) {
+    offline = true;
+    $('map-chip-text').textContent += ' · OFFLINE';
+    let j = scn === 'scan' ? lastScan : (await sample()).routes[scn];
+    if (j && scn !== 'scan') { j = structuredClone(j); j.snap_m = hav(pos, [j.nodes[0].lat, j.nodes[0].lon]); j.cypher_executed = '-- offline: bundled sample-graph.json'; }
+    r = j ? { ok: true, j } : { ok: false, j: { error: 'offline: scan a sample map first' } };
+  }
+  const j = r.j;
+  if (layer) layer.remove();
+  if (!r.ok) { $('route-list').textContent = j.error; return; }
+  layer = L.layerGroup().addTo(map);
+  j.edges.forEach((e) => L.polyline(e.polyline, { color: COLORS[e.type] || '#fff', weight: 5, opacity: 0.95 }).addTo(layer));
+  j.nodes.forEach((n) => L.circleMarker([n.lat, n.lon], { radius: 6, color: '#fff', weight: 2, fillColor: n.goal ? '#10B981' : '#18181B', fillOpacity: 1 }).bindTooltip(`${n.name} (${n.label})`).addTo(layer));
+  map.fitBounds(L.latLngBounds(j.polyline.concat([pos])), { padding: [50, 50], maxZoom: 18 });
+  $('route-title').textContent = `${j.nodes[0].name} → ${j.nodes[j.nodes.length - 1].name}`;
+  $('route-stat').textContent = `${j.total_m} m · snapped ${Math.round(j.snap_m)} m`;
+  $('route-list').innerHTML = j.edges.map((e, i) => `<div><span class="tag" style="color:${COLORS[e.type]}">${e.type}</span> ${j.nodes[i].name} → ${j.nodes[i + 1].name}
+    <span class="stat">${e.dist_m} m · ${e.difficulty} · step_free=${e.step_free} · ${e.source}</span></div>`).join('');
+  $('cypher-code').textContent = j.cypher_executed;
+}
+function setPos(p) { pos = p; puck.setLatLng(p); syncPin1(); }
+function selectScn(s) {
+  scn = s;
+  document.querySelectorAll('#scenario-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.scn === s));
+  if (START[s] && !manual && !live) setPos(START[s].slice());
+  loadRoute();
+}
+document.querySelectorAll('#scenario-tabs button').forEach((b) => (b.onclick = () => selectScn(b.dataset.scn)));
+$('btn-mobile-recenter').onclick = () => { if (START[scn] && !live) { manual = false; setPos(START[scn].slice()); } map.setView(pos, 17); loadRoute(); };
+$('btn-toggle-cypher').onclick = () => {
+  const b = $('cypher-body'); b.hidden = !b.hidden; $('cypher-chevron').textContent = b.hidden ? '▸' : '▾';
+};
+
+// ---- GPS: paste override + device toggle ----
+function parseGps(t) {
+  const m = [...t.matchAll(/(-?\d+(?:\.\d+)?)\s*°?\s*([NSEWnsew])?/g)];
+  if (m.length < 2) return null;
+  let v = m.slice(0, 2).map((x) => ({ n: parseFloat(x[1]), h: (x[2] || '').toUpperCase() }));
+  if (v[0].h === 'E' || v[0].h === 'W' || v[1].h === 'N' || v[1].h === 'S') v.reverse(); // "139.7° E, 35.6° N"
+  const f = (x) => (x.h === 'S' || x.h === 'W' ? -Math.abs(x.n) : x.n);
+  const p = [f(v[0]), f(v[1])];
+  return Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180 ? p : null;
+}
+function setDevice(on) {
+  live = on;
+  $('btn-live').textContent = 'Live GPS: ' + (on ? 'on' : 'off');
+  $('btn-device-gps').textContent = 'Use Device GPS: ' + (on ? 'on' : 'off');
+  $('btn-device-gps').classList.toggle('on', on);
+  if (on && navigator.geolocation) {
+    manual = false;
+    watch = navigator.geolocation.watchPosition((g) => { setPos([g.coords.latitude, g.coords.longitude]); loadRoute(); }, (e) => { $('gps-in').placeholder = 'GPS error: ' + e.message; }, { enableHighAccuracy: true });
+  } else if (watch !== null) { navigator.geolocation.clearWatch(watch); watch = null; }
+}
+$('btn-live').onclick = () => setDevice(!live);
+$('btn-device-gps').onclick = () => setDevice(!live);
+function applyGps() {
+  const p = parseGps($('gps-in').value);
+  $('gps-in').style.borderColor = p ? '' : 'var(--red)';
+  if (!p) return;
+  setDevice(false); manual = true; setPos(p); map.setView(p, 18); loadRoute();
+}
+$('btn-gps-apply').onclick = applyGps;
+$('gps-in').onkeydown = (e) => { if (e.key === 'Enter') applyGps(); };
+// simulated GPS jitter (~1 m) so the puck is visibly live
+setInterval(() => { if (!live && !manual) puck.setLatLng([pos[0] + (Math.random() - 0.5) * 2e-5, pos[1] + (Math.random() - 0.5) * 2e-5]); }, 1500);
+
+async function credits() {
+  const r = offline ? null : await api('/api/billing/credits');
+  $('scans-left').textContent = r ? r.j.credits : '∞';
+}
+$('btn-top-up').onclick = async () => { await post('/api/billing/topup', { credits: 5 }); credits(); };
+
+// ---- Scan Map Photo modal: photo (left) + satellite (right) ----
+const pins = [null, null]; let sampleId = null, free = false, pk = 0, mk = 0, calMap = null, calLayer = null;
+const img = $('calib-photo-img');
+const gv = (id) => parseFloat($(id).value);
+const gpsPin = (i) => { const a = [gv(`a${i}lat`), gv(`a${i}lon`)]; return a.every(isFinite) ? a : null; };
+function syncPin1() { if (!free && $('a1lat')) { $('a1lat').value = pos[0].toFixed(6); $('a1lon').value = pos[1].toFixed(6); drawCalMap(); } }
+function hint() { $('calib-hint').textContent = free ? 'Free-Pick: tap photo and satellite to place Pin 1 [YOU] then Pin 2 [TARGET] (tap again to replace).' : 'On-site: Pin 1 [YOU] = active GPS. Tap the photo where you are (or 現在地 auto-pins it), then tap Pin 2 [TARGET] on photo + satellite.'; }
+function drawCalMap() {
+  if (!calMap) return;
+  if (calLayer) calLayer.remove();
+  calLayer = L.layerGroup().addTo(calMap);
+  [1, 2].forEach((i) => { const g = gpsPin(i); if (g) L.circleMarker(g, { radius: 8, color: '#fff', weight: 2, fillColor: i === 1 ? '#D9531E' : '#3B82F6', fillOpacity: 1 }).bindTooltip(i === 1 ? '[YOU]' : '[TARGET]', { permanent: true }).addTo(calLayer); });
+}
+function openModal() {
+  $('modal').classList.add('open');
+  if (!isFinite(gv('a2lat'))) { $('a2lat').value = (pos[0] + 0.0012).toFixed(6); $('a2lon').value = (pos[1] + 0.0015).toFixed(6); }
+  if (!free) syncPin1(); else if (!isFinite(gv('a1lat'))) { $('a1lat').value = pos[0].toFixed(6); $('a1lon').value = pos[1].toFixed(6); }
+  if (!calMap) {
+    calMap = L.map('calib-map').setView(pos, 18);
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri' }).addTo(calMap);
+    calMap.on('click', (e) => {
+      const i = free ? (!gpsPin(1) ? 1 : mk++ % 2 ? 1 : 2) : 2;
+      $(`a${i}lat`).value = e.latlng.lat.toFixed(6); $(`a${i}lon`).value = e.latlng.lng.toFixed(6); drawCalMap();
+    });
+  }
+  setTimeout(() => { calMap.invalidateSize(); calMap.setView(pos, 18); drawCalMap(); }, 50);
+  hint();
+}
+$('btn-map-photo').onclick = openModal;
+$('btn-close-modal').onclick = () => $('modal').classList.remove('open');
+$('btn-free-pick').onclick = () => {
+  free = !free; $('btn-free-pick').textContent = 'Free-Pick Both Pins: ' + (free ? 'on' : 'off'); $('btn-free-pick').classList.toggle('on', free);
+  ['a1lat', 'a1lon'].forEach((id) => ($(id).disabled = !free)); if (!free) syncPin1(); hint();
+};
+['a1lat', 'a1lon', 'a2lat', 'a2lon'].forEach((id) => $(id).addEventListener('input', drawCalMap));
+function drawPins() {
+  document.querySelectorAll('.cpin').forEach((e) => e.remove());
+  pins.forEach((p, i) => {
+    if (!p) return;
+    const d = document.createElement('div'); d.className = 'cpin'; d.textContent = i + 1; d.title = i ? '[TARGET]' : '[YOU]';
+    d.style.background = i ? '#3B82F6' : '#D9531E';
+    d.style.left = (p[0] / img.naturalWidth) * img.clientWidth + 'px'; d.style.top = (p[1] / img.naturalHeight) * img.clientHeight + 'px';
+    $('calib-wrap').appendChild(d);
+  });
+  pins.forEach((p, i) => ($(i ? 'photo-pin2-text' : 'photo-pin1-text').textContent = p ? `${i ? '[TARGET]' : '[YOU]'} ${Math.round(p[0])}, ${Math.round(p[1])} px` : 'not set'));
+}
+img.addEventListener('click', (ev) => {
+  const r = img.getBoundingClientRect();
+  const p = [((ev.clientX - r.left) / r.width) * img.naturalWidth, ((ev.clientY - r.top) / r.height) * img.naturalHeight];
+  const i = !pins[0] ? 0 : !pins[1] ? 1 : free ? pk++ % 2 : 1;
+  pins[i] = p; drawPins();
+});
+function loadSample(name, id, p1, p2) {
+  sampleId = id; img.onload = () => { pins[0] = [p1[0] * img.naturalWidth, p1[1] * img.naturalHeight]; pins[1] = [p2[0] * img.naturalWidth, p2[1] * img.naturalHeight]; drawPins(); };
+  img.src = 'samples/' + name;
+}
+$('sample-park').onclick = () => loadSample('park-map.svg', 'park', [0.12, 0.82], [0.86, 0.7]);
+$('sample-trail').onclick = () => loadSample('trail-map.svg', 'trail', [0.15, 0.85], [0.78, 0.2]);
+$('file-in').onchange = (e) => { const f = e.target.files[0]; if (!f) return; sampleId = null; pins[0] = pins[1] = null; drawPins(); img.src = URL.createObjectURL(f); };
+
+// ---- scan (server VLM, or client-side math when offline) ----
+const msg = (t) => ($('scan-msg').textContent = t);
+async function runScan(quick) {
+  if (!img.src || !img.naturalWidth) { msg('pick or snap an image first'); return; }
+  const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+  const sc = (p) => p && [p[0] * S, p[1] * S];
+  if (!g1) { msg('Pin 1 GPS missing'); return; }
+  if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2 (or a m/px scale)'); return; }
+  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * S); c.height = Math.round(img.naturalHeight * S);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const body = {
+    image_base64: c.toDataURL('image/jpeg', 0.85), anchor1_px: sc(pins[0]) || undefined, anchor1_gps: g1,
+    anchor2_px: pins[1] && g2 ? sc(pins[1]) : undefined, anchor2_gps: pins[1] && g2 ? g2 : undefined,
+    scale_m_per_px: mpp > 0 ? mpp / S : undefined, goal: goalPref || undefined,
+    api_key: $('api-key').value, img_w: c.width, img_h: c.height, sample: sampleId,
+  };
+  msg('scanning…');
+  const r = offline ? null : await post('/api/scan-map', body, 130000);
+  if (!r) return scanOffline(body, S);
+  const j = r.j;
+  if (!r.ok) { msg(j.error); credits(); return; }
+  if (j.you_are_here_px) { pins[0] = [j.you_are_here_px[0] / S, j.you_are_here_px[1] / S]; drawPins(); }
+  if (j.needs_pin2) { msg(`現在地 found → Pin 1 snapped. Tap Pin 2 on the photo (+ satellite), or set m/px, then Scan.`); credits(); return; }
+  msg(`engine=${j.engine} · ${j.landmarks} landmarks · ${j.paths} paths${j.you_are_here_px ? ' · 現在地 auto-pinned' : ''}`);
+  $('scan-diff').style.display = 'block'; $('scan-diff').textContent = j.cypher_diff.join('\n');
+  $('cypher-code').textContent = j.cypher_diff.join('\n');
+  credits();
+  START.scan = body.anchor1_gps; $('tab-scan').style.display = ''; selectScn('scan');
+}
+async function scanOffline(body, S) {
+  const ex = sampleId && (await sample()).samples[sampleId];
+  if (!ex) { msg('offline: no VLM available. Pick a sample map, or run `cargo run` for photo scanning.'); return; }
+  const w = body.img_w, h = body.img_h, px = (x, y) => [x * w, y * h];
+  const e2 = { landmarks: ex.lm.map(([id, name, kind, x, y]) => ({ id, name, kind, x: x * w, y: y * h })), paths: ex.pa.map(([from, to, x, y]) => ({ from, to, points: [px(x, y)] })) };
+  const p1 = body.anchor1_px || px(...ex.yha);
+  if (!body.anchor1_px) { pins[0] = [p1[0] / S, p1[1] / S]; drawPins(); }
+  let p2 = body.anchor2_px, g2 = body.anchor2_gps;
+  if (!p2 && body.scale_m_per_px) { p2 = [p1[0] + 100, p1[1]]; g2 = [body.anchor1_gps[0], body.anchor1_gps[1] + (100 * body.scale_m_per_px) / (111320 * Math.cos(body.anchor1_gps[0] * Math.PI / 180))]; }
+  if (!p2) { msg('offline 現在地 (sample) → Pin 1 snapped. Tap Pin 2, then Scan.'); return; }
+  lastScan = offlineScan(e2, p1, body.anchor1_gps, p2, g2, body.goal);
+  if (!lastScan) { msg('offline: no route found'); return; }
+  msg(`engine=client (offline) · ${e2.landmarks.length} landmarks · ${e2.paths.length} paths`);
+  START.scan = body.anchor1_gps; $('tab-scan').style.display = ''; selectScn('scan');
+}
+$('btn-scan-board').onclick = () => runScan(false);
+
+// ---- Quick Subway Mode ----
+$('btn-snap').onclick = () => $('cam-in').click();
+$('cam-in').onchange = (e) => {
+  const f = e.target.files[0]; if (!f) return;
+  sampleId = null; pins[0] = pins[1] = null; drawPins();
+  img.onload = () => runScan(true);
+  img.src = URL.createObjectURL(f);
+  e.target.value = '';
+};
+['btn-elevator', 'btn-car-exit'].forEach((id) => ($(id).onclick = () => {
+  const g = $(id).dataset.goal; goalPref = goalPref === g ? null : g;
+  ['btn-elevator', 'btn-car-exit'].forEach((x) => $(x).classList.toggle('on', $(x).dataset.goal === goalPref));
+  msg(goalPref ? `goal: nearest ${goalPref}` : 'goal: default');
+  if (img.src && pins[0] && (pins[1] || gv('mpp') > 0)) runScan(false); // re-route with new goal
+}));
+
+['a1lat', 'a1lon'].forEach((id) => ($(id).disabled = true)); // on-site default: Pin 1 locked to GPS
+loadRoute().then(credits);

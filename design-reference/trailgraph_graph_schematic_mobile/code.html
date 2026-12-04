@@ -1,0 +1,271 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph GIS — Graph Schematic (Mobile)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'stone-deep': '#121214',
+            'stone-panel': '#18181B',
+            'stone-elevated': '#202024',
+            'stone-border': '#27272A',
+            'stone-border-strong': '#3F3F46',
+            'ink-primary': '#F4F4F5',
+            'ink-secondary': '#D4D4D8',
+            'ink-muted': '#A1A1AA',
+            'safety-orange': '#D9531E',
+            'safety-orange-text': '#F27D52',
+            'cobalt-transit': '#3B82F6',
+            'cobalt-transit-text': '#60A5FA',
+            'survey-emerald': '#10B981',
+            'alpine-red': '#EF4444',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '2px',
+            'DEFAULT': '3px',
+            'md': '4px',
+            'lg': '4px',
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '12px',
+            'gutter-lg': '16px',
+          },
+          fontFamily: {
+            'headline': ['"IBM Plex Sans"', 'sans-serif'],
+            'title': ['"IBM Plex Sans"', 'sans-serif'],
+            'body': ['"IBM Plex Sans"', 'sans-serif'],
+            'label': ['"IBM Plex Sans"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '20px', letterSpacing: '-0.2px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+            'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+            'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-stone-deep text-ink-primary font-body antialiased selection:bg-safety-orange selection:text-ink-primary">
+
+  <div class="min-h-[884px] flex flex-col bg-stone-deep max-w-[390px] mx-auto border-x border-stone-border" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Top 40%: Compact Satellite Map -->
+    <section class="relative h-[336px] bg-stone-deep overflow-hidden" aria-label="Compact Satellite Map">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrBCw7YePwnAWQMd_qc_LSTFAhh1VsN8SWbHjwjcNvyGiDzw2ImpHAcXLcHNbYGhPx5lKldi-cuLVYQZpF4w-H9dtEy4O95agdOYaRxoYf6n54X1PIjyGpg9O4M9Q8ofSmVyzvR-_UCDyHlVSBlZudAQMsohiaxbki081sHXLhKg5Fgl8kn7T6hLTC2QR75SzbPiV_hFIqinsK3zIlUnnpLL56XRm-QztNJ9hBtbnCSgGCsjwiY9RyytbLRj_Kau" alt="Compact satellite view of Happo-One beginner ski loop and bus terminal" class="absolute inset-0 w-full h-full object-cover select-none">
+      <div class="absolute inset-0 bg-stone-deep/10 pointer-events-none" aria-hidden="true"></div>
+
+      <!-- Compact Top Floating Bar -->
+      <header class="absolute top-3 left-3 right-3 z-20 px-2.5 py-1.5 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center justify-between gap-2">
+        <span data-design-text-token="label-lg" class="font-headline text-label-lg text-ink-primary truncate">TrailGraph • Ski Mode</span>
+        <span class="shrink-0 inline-flex items-center gap-1.5">
+          <span class="w-1.5 h-1.5 bg-survey-emerald inline-block" aria-hidden="true"></span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald">nagano.rl</span>
+        </span>
+      </header>
+
+      <!-- Compact Vector Overlay: Beginner Loop, Gondola & Bus Terminal -->
+      <svg viewBox="0 0 390 336" class="relative z-[2] w-full h-full select-none" preserveAspectRatio="xMidYMid slice">
+        <!-- Bus route into Happo Bus Terminal -->
+        <path d="M 52 315 C 88 302, 128 294, 162 288" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-dasharray="6 4"></path>
+        <path d="M 52 315 C 88 302, 128 294, 162 288" fill="none" stroke="#3B82F6" stroke-width="2.5" stroke-dasharray="6 4"></path>
+
+        <!-- Beginner Ski Loop -->
+        <path d="M 205 118 C 264 130, 314 168, 330 212 C 344 250, 294 274, 190 282" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"></path>
+        <path d="M 205 118 C 264 130, 314 168, 330 212 C 344 250, 294 274, 190 282" fill="none" stroke="#10B981" stroke-width="3.4" stroke-linecap="round"></path>
+
+        <!-- Gondola Lift -->
+        <path d="M 190 282 L 205 118" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-dasharray="6 4"></path>
+        <path d="M 190 282 L 205 118" fill="none" stroke="#18181B" stroke-width="2.4" stroke-dasharray="6 4"></path>
+
+        <!-- Mid-Station Node (1,420m) -->
+        <g transform="translate(205, 118)">
+          <rect x="-8" y="-8" width="16" height="16" fill="none" stroke="#FFFFFF" stroke-width="1.8"></rect>
+          <rect x="-5" y="-5" width="10" height="10" fill="#10B981" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="12" y="-9" width="112" height="18" rx="2" fill="#18181B" stroke="#10B981" stroke-width="1"></rect>
+          <text x="17" y="3" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="10" font-weight="600">Mid-Station 1,420m</text>
+        </g>
+
+        <!-- Base Gondola (760m) -->
+        <g transform="translate(190, 282)">
+          <circle r="5.5" fill="#10B981" stroke="#FFFFFF" stroke-width="1.8"></circle>
+          <rect x="10" y="-9" width="96" height="18" rx="2" fill="#18181B" stroke="#3F3F46" stroke-width="1"></rect>
+          <text x="15" y="3" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="10" font-weight="600">Base Gondola 760m</text>
+        </g>
+
+        <!-- Happo Bus Terminal -->
+        <g transform="translate(162, 288)">
+          <rect x="-5" y="-5" width="10" height="10" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="-118" y="-9" width="108" height="18" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1"></rect>
+          <text x="-113" y="3" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="10" font-weight="600">Happo Bus Terminal</text>
+        </g>
+      </svg>
+    </section>
+
+    <!-- Bottom 60% Sheet: [Graph Schematic] Active -->
+    <section class="flex-1 bg-stone-panel border-t border-stone-border-strong flex flex-col justify-between z-30" aria-label="Relate DB Graph Schematic Drawer">
+      <div class="flex flex-col">
+        <!-- Drag Handle -->
+        <div class="w-full py-2 flex items-center justify-center">
+          <span class="w-10 h-1 bg-stone-border-strong rounded-sm inline-block"></span>
+        </div>
+
+        <!-- Tabs: [Routes] | [Levels] | [Graph Schematic] active -->
+        <div class="px-gutter-md pb-gutter-sm border-b border-stone-border">
+          <div class="grid grid-cols-3 gap-1 p-0.5 rounded-sm bg-stone-deep border border-stone-border" role="tablist" aria-label="Graph schematic tabs">
+            <button type="button" role="tab" aria-selected="false" class="py-1.5 px-2 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">Routes</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="py-1.5 px-2 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">Levels</span>
+            </button>
+            <button type="button" role="tab" aria-selected="true" class="py-1.5 px-1 rounded-sm bg-stone-elevated border border-stone-border-strong text-ink-primary font-label text-label-sm text-center whitespace-nowrap">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm">Graph Schematic</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Technical Node-and-Edge Schematic on flat #121214 -->
+        <div class="p-gutter-md bg-stone-deep border-b border-stone-border flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald">RELATE DB • SKI LOOP GRAPH</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">TAP NODE</span>
+          </div>
+
+          <svg id="schematic-svg" viewBox="0 0 366 250" class="w-full h-[250px] select-none" role="img" aria-label="Relate DB node-and-edge schematic">
+            <defs>
+              <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#3B82F6"></path>
+              </marker>
+              <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#A1A1AA"></path>
+              </marker>
+              <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981"></path>
+              </marker>
+            </defs>
+
+            <!-- Row 1: [Nagano Stn] --(bus 55m)--> [Happo Bus Terminal] --&gt;
+            <line x1="112" y1="32" x2="188" y2="32" stroke="#3B82F6" stroke-width="1.8" marker-end="url(#arrow-blue)"></line>
+            <rect x="122" y="14" width="56" height="14" rx="2" fill="#18181B"></rect>
+            <text x="150" y="24" text-anchor="middle" fill="#60A5FA" font-family="JetBrains Mono, monospace" font-size="9">bus 55m</text>
+
+            <!-- Connector: [Happo Bus Terminal] --(walk 3m)--> [Base Gondola (760m)] --&gt;
+            <path d="M 276 54 L 276 80 L 96 80 L 96 102" fill="none" stroke="#A1A1AA" stroke-width="1.6" marker-end="url(#arrow-muted)"></path>
+            <rect x="158" y="72" width="54" height="14" rx="2" fill="#18181B"></rect>
+            <text x="185" y="82" text-anchor="middle" fill="#D4D4D8" font-family="JetBrains Mono, monospace" font-size="9">walk 3m</text>
+
+            <!-- Row 2: [Base Gondola (760m)] --(lift 8m)--> [Mid-Station (1,420m)] --&gt;
+            <line x1="176" y1="128" x2="220" y2="128" stroke="#A1A1AA" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"></line>
+            <rect x="176" y="106" width="46" height="14" rx="2" fill="#18181B"></rect>
+            <text x="199" y="116" text-anchor="middle" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="9">lift 8m</text>
+
+            <!-- Return Edge: [Mid-Station (1,420m)] --(green run 1.8km / -660m)--> [Base Gondola (760m)] --&gt;
+            <path d="M 294 152 L 294 206 L 96 206 L 96 156" fill="none" stroke="#10B981" stroke-width="2" marker-end="url(#arrow-green)"></path>
+            <rect x="108" y="196" width="174" height="17" rx="2" fill="#18181B" stroke="#10B981" stroke-width="0.8"></rect>
+            <text x="195" y="208" text-anchor="middle" fill="#10B981" font-family="JetBrains Mono, monospace" font-size="9">green run 1.8km / -660m</text>
+
+            <!-- Node 1: Nagano Stn -->
+            <g class="graph-node cursor-pointer" data-node="nagano" transform="translate(8, 10)">
+              <rect width="104" height="44" rx="2" fill="#18181B" stroke="#27272A" stroke-width="1.2"></rect>
+              <rect width="4" height="44" fill="#3B82F6"></rect>
+              <text x="12" y="19" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="11" font-weight="600">Nagano Stn</text>
+              <text x="12" y="34" fill="#A1A1AA" font-family="JetBrains Mono, monospace" font-size="9">JR East • 371m</text>
+            </g>
+
+            <!-- Node 2: Happo Bus Terminal -->
+            <g class="graph-node cursor-pointer" data-node="bus" transform="translate(192, 10)">
+              <rect width="166" height="44" rx="2" fill="#18181B" stroke="#27272A" stroke-width="1.2"></rect>
+              <rect width="4" height="44" fill="#3B82F6"></rect>
+              <text x="12" y="19" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="11" font-weight="600">Happo Bus Terminal</text>
+              <text x="12" y="34" fill="#A1A1AA" font-family="JetBrains Mono, monospace" font-size="9">Alpico Stop • 755m</text>
+            </g>
+
+            <!-- Node 3: Base Gondola (760m) -->
+            <g class="graph-node cursor-pointer" data-node="base" transform="translate(8, 106)">
+              <rect width="168" height="46" rx="2" fill="#18181B" stroke="#27272A" stroke-width="1.2"></rect>
+              <rect width="4" height="46" fill="#A1A1AA"></rect>
+              <text x="12" y="19" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="11" font-weight="600">Base Gondola</text>
+              <text x="12" y="35" fill="#A1A1AA" font-family="JetBrains Mono, monospace" font-size="9">760m • Loop Return</text>
+            </g>
+
+            <!-- Node 4: Mid-Station (1,420m) - Selected by default -->
+            <g id="node-mid" class="graph-node cursor-pointer" data-node="mid" transform="translate(224, 106)">
+              <rect width="134" height="46" rx="2" fill="#202024" stroke="#10B981" stroke-width="2"></rect>
+              <rect width="4" height="46" fill="#10B981"></rect>
+              <text x="12" y="19" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="11" font-weight="600">Mid-Station</text>
+              <text x="12" y="35" fill="#10B981" font-family="JetBrains Mono, monospace" font-size="9">1,420m • Selected</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Selected Node Inspector Bar at Bottom -->
+      <div class="p-gutter-md bg-stone-panel flex flex-col gap-1.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 bg-survey-emerald inline-block" aria-hidden="true"></span>
+            <span id="inspector-title" data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">INSPECTOR: Mid-Station (1,420m)</span>
+          </span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">Relate DB</span>
+        </div>
+        <div class="p-2 rounded-sm bg-stone-deep border border-stone-border">
+          <p id="inspector-props" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-secondary leading-relaxed">id: node_412 • source: photo_import • elevation: 1,420m • connected_runs: 2 beginner, 1 red</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const NODE_PROPS = {
+      nagano: {
+        title: 'INSPECTOR: Nagano Stn (371m)',
+        props: 'id: node_101 • source: gtfs_static • elevation: 371m • transit: Alpico Express (55m)'
+      },
+      bus: {
+        title: 'INSPECTOR: Happo Bus Terminal (755m)',
+        props: 'id: node_204 • source: gtfs_static • elevation: 755m • walk_to_lift: 3m (210m)'
+      },
+      base: {
+        title: 'INSPECTOR: Base Gondola (760m)',
+        props: 'id: node_309 • source: photo_import • elevation: 760m • lift_access: Gondola #1 (8m)'
+      },
+      mid: {
+        title: 'INSPECTOR: Mid-Station (1,420m)',
+        props: 'id: node_412 • source: photo_import • elevation: 1,420m • connected_runs: 2 beginner, 1 red'
+      }
+    };
+
+    document.querySelectorAll('.graph-node').forEach(el => {
+      el.addEventListener('click', () => {
+        const key = el.getAttribute('data-node');
+        const info = NODE_PROPS[key];
+        if (!info) return;
+        document.getElementById('inspector-title').textContent = info.title;
+        document.getElementById('inspector-props').textContent = info.props;
+      });
+    });
+  </script>
+
+
+</body></html>

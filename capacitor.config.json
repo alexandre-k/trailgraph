@@ -1,0 +1,6 @@
+{
+  "appId": "app.trailgraph",
+  "appName": "TrailGraph",
+  "webDir": "web",
+  "android": { "allowMixedContent": true }
+}

@@ -1,0 +1,303 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph GIS — Map Photo Digitizer</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'stone-deep': '#121214',
+            'stone-panel': '#18181B',
+            'stone-elevated': '#202024',
+            'stone-border': '#27272A',
+            'stone-border-strong': '#3F3F46',
+            'ink-primary': '#F4F4F5',
+            'ink-secondary': '#D4D4D8',
+            'ink-muted': '#A1A1AA',
+            'safety-orange': '#D9531E',
+            'safety-orange-text': '#F27D52',
+            'cobalt-transit': '#3B82F6',
+            'cobalt-transit-text': '#60A5FA',
+            'survey-emerald': '#10B981',
+            'alpine-red': '#EF4444',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '2px',
+            'DEFAULT': '3px',
+            'md': '4px',
+            'lg': '4px',
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '12px',
+            'gutter-lg': '16px',
+          },
+          fontFamily: {
+            'headline': ['"IBM Plex Sans"', 'sans-serif'],
+            'title': ['"IBM Plex Sans"', 'sans-serif'],
+            'body': ['"IBM Plex Sans"', 'sans-serif'],
+            'label': ['"IBM Plex Sans"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '20px', letterSpacing: '-0.2px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+            'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+            'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-stone-deep text-ink-primary font-body antialiased selection:bg-safety-orange selection:text-ink-primary">
+
+  <div class="min-h-[884px] flex flex-col bg-stone-deep max-w-[390px] mx-auto border-x border-stone-border" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Top Status Bar -->
+    <header class="px-2.5 py-2 bg-stone-panel border-b border-stone-border flex flex-col gap-1.5 z-20">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="w-2 h-2 bg-cobalt-transit inline-block shrink-0" aria-hidden="true"></span>
+          <span data-design-text-token="label-lg" class="font-headline text-label-lg text-ink-primary">TrailGraph</span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-cobalt-transit-text truncate">35.6717° N, 139.6949° E</span>
+        </div>
+        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald shrink-0">local-context.rl • 1.4 MB</span>
+      </div>
+
+      <!-- Subtle Utilitarian Credit / Tier Pill -->
+      <div class="flex items-center justify-between gap-2 px-2 py-1 rounded-sm bg-stone-deep border border-stone-border">
+        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-secondary truncate">Local Free | Pro VLM: <span id="scans-left" class="text-ink-primary">48 scans left</span></span>
+        <button id="btn-top-up" type="button" class="shrink-0 px-1.5 py-0.5 rounded-sm bg-stone-elevated border border-stone-border-strong text-safety-orange-text font-mono text-mono-sm hover:border-safety-orange transition-colors">
+          + Top Up
+        </button>
+      </div>
+    </header>
+
+    <!-- Top Half: Split Photo-to-Graph Calibration -->
+    <section class="relative h-[328px] bg-stone-deep border-b border-stone-border-strong grid grid-cols-2 gap-px bg-stone-border-strong overflow-hidden" aria-label="Split Photo-to-Satellite Calibration">
+      <!-- Left: Captured Park / Station Map Board Photo -->
+      <div class="relative bg-stone-deep overflow-hidden">
+        <img id="calib-photo-img" src="https://lh3.googleusercontent.com/aida/ALJJyrCUiq-ambwRkCfQ_bOePN9-mSwetQWy1MFF-KpnM5MKkcPFSk6YSTE-mzZpATr0zdTVtbqFxGeysGKx1fj45dyfXWjJ5Dfa4Uj1wsWfFxhxSocW8ZwRNsu3UmBOS1grsRq-PLwPXYbjVyJ6POpQlJHI__j65beE108JCc3sxY9knvKe5NrBKUvWbulAun3kgw21xnFQwc-E-yMS-ZwuhjZRFyZmCVCXHwICIoiUMuTxp-gSmyFfbnTAeECjOGtg" alt="Captured park entrance map board photo with Pin #1 and Pin #2" class="absolute inset-0 w-full h-full object-cover brightness-90">
+        <div class="absolute inset-0 bg-stone-deep/20 pointer-events-none" aria-hidden="true"></div>
+
+        <div class="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-sm bg-stone-panel/95 border border-stone-border-strong">
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary">MAP BOARD PHOTO</span>
+        </div>
+
+        <svg viewBox="0 0 194 328" class="relative z-[2] w-full h-full select-none">
+          <!-- Auto-traced green route on photo -->
+          <path d="M 96 246 C 92 212, 72 192, 78 158" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round"></path>
+          <path d="M 96 246 C 92 212, 72 192, 78 158" fill="none" stroke="#10B981" stroke-width="2.5" stroke-linecap="round"></path>
+
+          <!-- Pin #2: Target Landmark -->
+          <g transform="translate(78, 158)">
+            <circle r="11" fill="none" stroke="#F27D52" stroke-width="1.5" stroke-dasharray="3 2"></circle>
+            <circle r="4.5" fill="#D9531E" stroke="#FFFFFF" stroke-width="1.5"></circle>
+            <rect x="-54" y="-28" width="114" height="16" rx="2" fill="#18181B" stroke="#D9531E" stroke-width="1"></rect>
+            <text id="photo-pin2-text" x="3" y="-17" text-anchor="middle" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="8.2" font-weight="600">Pin #2: Restroom</text>
+          </g>
+
+          <!-- Pin #1: YOU auto-locked to GPS -->
+          <g transform="translate(96, 246)">
+            <circle r="12" fill="#3B82F6" opacity="0.22" stroke="#60A5FA" stroke-width="1.2"></circle>
+            <polygon points="0,-7 2,-2 7,-2 3,1 4.5,6 0,3 -4.5,6 -3,1 -7,-2 -2,-2" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.2"></polygon>
+            <rect x="-58" y="14" width="116" height="16" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1.2"></rect>
+            <text x="0" y="25" text-anchor="middle" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="8.2" font-weight="600">Pin #1: YOU (GPS)</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- Right: Real Satellite Map Projecting Generated Green Route From Blue GPS Puck -->
+      <div class="relative bg-stone-deep overflow-hidden">
+        <img id="calib-sat-img" src="https://lh3.googleusercontent.com/aida/ALJJyrB4t0RsVUsMeYsa65C8M5OQcLbvrIuAcL5tK4WLrTq_j-nB6Z5RjNdcVAj9VADmtK1H4DO9QJ9onCbRvNFbqNW2C0ejYBBqQRoNegMkeNZ6u7xUl856OpG_p7lRB6hwEKqxluVgi5hDMwtT7LKDM7bp7EgUMExk9G9ISJ0-O8bQ9IdhelWqFXO50erBB2_I3tHk_4OqWLU-7rN_I5B-BIczGgTi5OEjuOtEr1mCjVP59HDU6k1wGG2SLyzug3oo8Q" alt="Real satellite map projecting generated green route from live blue GPS puck" class="absolute inset-0 w-full h-full object-cover">
+        <div class="absolute inset-0 bg-stone-deep/10 pointer-events-none" aria-hidden="true"></div>
+
+        <div class="absolute top-2 right-2 z-10 px-1.5 py-0.5 rounded-sm bg-stone-panel/95 border border-cobalt-transit">
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-cobalt-transit-text">SATELLITE GPS</span>
+        </div>
+
+        <svg viewBox="0 0 194 328" class="relative z-[2] w-full h-full select-none">
+          <!-- Generated green route projected directly from user's blue GPS puck -->
+          <path d="M 94 252 L 90 226 C 84 202, 68 188, 66 164" fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round"></path>
+          <path d="M 94 252 L 90 226 C 84 202, 68 188, 66 164" fill="none" stroke="#10B981" stroke-width="3" stroke-linecap="round"></path>
+
+          <!-- Target Landmark on Satellite -->
+          <g transform="translate(66, 164)">
+            <circle r="9" fill="#D9531E" opacity="0.22"></circle>
+            <circle r="4.5" fill="#D9531E" stroke="#FFFFFF" stroke-width="1.5"></circle>
+            <rect x="-40" y="-25" width="96" height="16" rx="2" fill="#18181B" stroke="#D9531E" stroke-width="1"></rect>
+            <text id="sat-pin2-text" x="8" y="-14" text-anchor="middle" fill="#F27D52" font-family="JetBrains Mono, monospace" font-size="8.2" font-weight="600">Restroom • 145m</text>
+          </g>
+
+          <!-- User's Blue GPS Puck -->
+          <g transform="translate(94, 252)">
+            <circle r="16" fill="#3B82F6" opacity="0.2" stroke="#60A5FA" stroke-width="1"></circle>
+            <circle r="6" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2.2"></circle>
+            <rect x="-46" y="13" width="92" height="16" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1.2"></rect>
+            <text x="0" y="24" text-anchor="middle" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="8.2" font-weight="600">YOU • Live GPS</text>
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Bottom Sheet: Universal Scenario Switcher, Origin & Cypher Preview -->
+    <section class="flex-1 bg-stone-panel flex flex-col justify-between z-30" aria-label="Universal Map Digitizer Sheet">
+      <div class="flex flex-col">
+        <!-- Drag Handle -->
+        <div class="w-full py-1.5 flex items-center justify-center">
+          <span class="w-10 h-1 bg-stone-border-strong rounded-sm inline-block"></span>
+        </div>
+
+        <!-- Origin: Current GPS + Primary Scan Map Board Button -->
+        <div class="px-gutter-md pb-gutter-sm border-b border-stone-border flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="w-2 h-2 bg-survey-emerald inline-block shrink-0" aria-hidden="true"></span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary truncate">Origin: Current GPS</span>
+          </div>
+          <button id="btn-scan-board" type="button" class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm bg-safety-orange text-stone-deep font-label text-label-sm hover:opacity-95 transition-opacity">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">photo_camera</span>
+            <span>Scan Map Board</span>
+          </button>
+        </div>
+
+        <!-- Quick Sample Map Presets -->
+        <div class="px-gutter-md py-gutter-sm border-b border-stone-border flex items-center gap-1.5 overflow-x-auto no-scrollbar" role="group" aria-label="Universal map scenario presets">
+          <button type="button" data-scenario="park" class="scenario-btn shrink-0 px-2 py-1 rounded-sm bg-stone-elevated border border-survey-emerald text-ink-primary font-label text-label-sm inline-flex items-center gap-1">
+            <span class="material-symbols-outlined text-[13px] text-survey-emerald" aria-hidden="true">park</span>
+            <span>Park (Nearest Toilet)</span>
+          </button>
+          <button type="button" data-scenario="ski" class="scenario-btn shrink-0 px-2 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm inline-flex items-center gap-1">
+            <span class="material-symbols-outlined text-[13px] text-cobalt-transit-text" aria-hidden="true">downhill_skiing</span>
+            <span>Ski (Beginner Run)</span>
+          </button>
+          <button type="button" data-scenario="forest" class="scenario-btn shrink-0 px-2 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm inline-flex items-center gap-1">
+            <span class="material-symbols-outlined text-[13px] text-safety-orange-text" aria-hidden="true">hiking</span>
+            <span>Forest Loop</span>
+          </button>
+          <button type="button" data-scenario="subway" class="scenario-btn shrink-0 px-2 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm inline-flex items-center gap-1">
+            <span class="material-symbols-outlined text-[13px] text-cobalt-transit-text" aria-hidden="true">subway</span>
+            <span>Subway (Car-to-Exit)</span>
+          </button>
+        </div>
+
+        <!-- Compact Collapsible Relate Cypher Transaction Box -->
+        <div class="p-gutter-md flex flex-col gap-gutter-sm">
+          <div class="rounded-sm bg-stone-deep border border-stone-border-strong overflow-hidden">
+            <button id="btn-toggle-cypher" type="button" aria-expanded="true" class="w-full px-2.5 py-1.5 bg-stone-elevated border-b border-stone-border flex items-center justify-between gap-2 text-left">
+              <span class="inline-flex items-center gap-1.5">
+                <span class="material-symbols-outlined text-[14px] text-survey-emerald" aria-hidden="true">terminal</span>
+                <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">Relate Cypher Transaction</span>
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald">LIVE WRITE</span>
+                <span id="cypher-chevron" class="material-symbols-outlined text-[14px] text-ink-muted">expand_less</span>
+              </span>
+            </button>
+            <div id="cypher-body" class="p-2.5">
+              <pre id="cypher-code" class="font-mono text-mono-sm text-survey-emerald whitespace-pre-wrap break-all">CREATE (you)-[:PATH_TO {step_free: true, dist_m: 145}]-&gt;(restroom)</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Primary Action Button -->
+      <div class="px-gutter-md pb-gutter-lg pt-gutter-xs">
+        <button id="btn-write-nodes" type="button" class="w-full min-h-10 px-3 py-2 rounded-sm bg-survey-emerald text-stone-deep font-label text-label-sm flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">navigation</span>
+          <span id="write-nodes-label" data-design-text-token="label-sm" class="font-label text-label-sm">Save &amp; Route From My Location</span>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <script data-stitch-original-script="0706cffb3c1f57ac===../../images/park_map_board_photo.jpg|||df26ab258a671cd9===../../images/yoyogi_park_satellite.jpg|||8a1594e93be146ef===../../images/wooden_ski_map_photo.jpg|||89a8102e239bbbe3===../../images/happo_snow_satellite.jpg|||8a1594e93be146ef===../../images/wooden_ski_map_photo.jpg|||c9ae56dc5dd7e488===../../images/nagano_togakushi_satellite.jpg|||0706cffb3c1f57ac===../../images/park_map_board_photo.jpg|||df26ab258a671cd9===../../images/yoyogi_park_satellite.jpg">
+    const SCENARIOS = {
+      park: {
+        photo: 'https://lh3.googleusercontent.com/aida/ALJJyrCUiq-ambwRkCfQ_bOePN9-mSwetQWy1MFF-KpnM5MKkcPFSk6YSTE-mzZpATr0zdTVtbqFxGeysGKx1fj45dyfXWjJ5Dfa4Uj1wsWfFxhxSocW8ZwRNsu3UmBOS1grsRq-PLwPXYbjVyJ6POpQlJHI__j65beE108JCc3sxY9knvKe5NrBKUvWbulAun3kgw21xnFQwc-E-yMS-ZwuhjZRFyZmCVCXHwICIoiUMuTxp-gSmyFfbnTAeECjOGtg',
+        sat: 'https://lh3.googleusercontent.com/aida/ALJJyrB4t0RsVUsMeYsa65C8M5OQcLbvrIuAcL5tK4WLrTq_j-nB6Z5RjNdcVAj9VADmtK1H4DO9QJ9onCbRvNFbqNW2C0ejYBBqQRoNegMkeNZ6u7xUl856OpG_p7lRB6hwEKqxluVgi5hDMwtT7LKDM7bp7EgUMExk9G9ISJ0-O8bQ9IdhelWqFXO50erBB2_I3tHk_4OqWLU-7rN_I5B-BIczGgTi5OEjuOtEr1mCjVP59HDU6k1wGG2SLyzug3oo8Q',
+        pin2: 'Pin #2: Restroom',
+        satPin2: 'Restroom • 145m',
+        cypher: 'CREATE (you)-[:PATH_TO {step_free: true, dist_m: 145}]->(restroom)'
+      },
+      ski: {
+        photo: 'https://lh3.googleusercontent.com/aida/ALJJyrA1fxb7STq7a0GFyP0AXM-mBW0CNTwPhzzOLviSoggizV7YGip7JwjHqKL1IK9wdSKOQ8WNqNrqX-pGNWrpzay5W_WQVaE3Y5G5c1gPLWKOqyAIMqrk09kfU7l0eoXbbH__8-Mj6Rq4XRJxTZ1gQEQHM6pb9-irwFZ4ArEdNPkegjznHXjcHBqnmGIyaixN9n5eWCYtS1PjEdGe64ZxKwHgy7HztojK5jb1efQgua82lgBPw7S7XvV6eYVlsew',
+        sat: 'https://lh3.googleusercontent.com/aida/ALJJyrBCw7YePwnAWQMd_qc_LSTFAhh1VsN8SWbHjwjcNvyGiDzw2ImpHAcXLcHNbYGhPx5lKldi-cuLVYQZpF4w-H9dtEy4O95agdOYaRxoYf6n54X1PIjyGpg9O4M9Q8ofSmVyzvR-_UCDyHlVSBlZudAQMsohiaxbki081sHXLhKg5Fgl8kn7T6hLTC2QR75SzbPiV_hFIqinsK3zIlUnnpLL56XRm-QztNJ9hBtbnCSgGCsjwiY9RyytbLRj_Kau',
+        pin2: 'Pin #2: Summit',
+        satPin2: 'Summit • 1,830m',
+        cypher: 'CREATE (you)-[:PATH_TO {grade: "green", dist_m: 1800}]->(base_lodge)'
+      },
+      forest: {
+        photo: 'https://lh3.googleusercontent.com/aida/ALJJyrA1fxb7STq7a0GFyP0AXM-mBW0CNTwPhzzOLviSoggizV7YGip7JwjHqKL1IK9wdSKOQ8WNqNrqX-pGNWrpzay5W_WQVaE3Y5G5c1gPLWKOqyAIMqrk09kfU7l0eoXbbH__8-Mj6Rq4XRJxTZ1gQEQHM6pb9-irwFZ4ArEdNPkegjznHXjcHBqnmGIyaixN9n5eWCYtS1PjEdGe64ZxKwHgy7HztojK5jb1efQgua82lgBPw7S7XvV6eYVlsew',
+        sat: 'https://lh3.googleusercontent.com/aida/ALJJyrBQvMqQJAlmjKW3LO2HQcb4aRz-XOrR5tEDgeZZvqx55h0NpbwxXT7s2tX1PkGSu49fLfVAZFn6gNdzgSRIcPlFy2S0TgdHU7WOJxJ0rjKJc26iuQ79b_iwf32PbJSbJ_y1yrIIEOcAyzHhYjFbZcRnNH1WCsP5KTYdphupRqb93RmAJAscSfcQh9GVEKvFLpJKQ9RzNyf06usNRInu23sT-MERsSDdpkqZjLpxFPOkWFiioTdh0WznIuOzuUbZdy6z-vg',
+        pin2: 'Pin #2: Ridge Hut',
+        satPin2: 'Ridge Hut • 1,680m',
+        cypher: 'CREATE (you)-[:PATH_TO {trail: "ridge", gain_m: 420}]->(takatsuma_hut)'
+      },
+      subway: {
+        photo: 'https://lh3.googleusercontent.com/aida/ALJJyrCUiq-ambwRkCfQ_bOePN9-mSwetQWy1MFF-KpnM5MKkcPFSk6YSTE-mzZpATr0zdTVtbqFxGeysGKx1fj45dyfXWjJ5Dfa4Uj1wsWfFxhxSocW8ZwRNsu3UmBOS1grsRq-PLwPXYbjVyJ6POpQlJHI__j65beE108JCc3sxY9knvKe5NrBKUvWbulAun3kgw21xnFQwc-E-yMS-ZwuhjZRFyZmCVCXHwICIoiUMuTxp-gSmyFfbnTAeECjOGtg',
+        sat: 'https://lh3.googleusercontent.com/aida/ALJJyrB4t0RsVUsMeYsa65C8M5OQcLbvrIuAcL5tK4WLrTq_j-nB6Z5RjNdcVAj9VADmtK1H4DO9QJ9onCbRvNFbqNW2C0ejYBBqQRoNegMkeNZ6u7xUl856OpG_p7lRB6hwEKqxluVgi5hDMwtT7LKDM7bp7EgUMExk9G9ISJ0-O8bQ9IdhelWqFXO50erBB2_I3tHk_4OqWLU-7rN_I5B-BIczGgTi5OEjuOtEr1mCjVP59HDU6k1wGG2SLyzug3oo8Q',
+        pin2: 'Pin #2: Exit B2',
+        satPin2: 'Exit B2 • 95m',
+        cypher: 'CREATE (car_4)-[:PATH_TO {elevator: true, dist_m: 95}]->(exit_b2)'
+      }
+    };
+
+    let scans = 48;
+    document.getElementById('btn-top-up').addEventListener('click', () => {
+      scans += 25;
+      document.getElementById('scans-left').textContent = `${scans} scans left`;
+    });
+
+    document.getElementById('btn-toggle-cypher').addEventListener('click', () => {
+      const body = document.getElementById('cypher-body');
+      const chev = document.getElementById('cypher-chevron');
+      const isHidden = body.classList.toggle('hidden');
+      chev.textContent = isHidden ? 'expand_more' : 'expand_less';
+    });
+
+    document.querySelectorAll('.scenario-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-scenario');
+        const s = SCENARIOS[key];
+        if (!s) return;
+        document.getElementById('calib-photo-img').src = s.photo;
+        document.getElementById('calib-sat-img').src = s.sat;
+        document.getElementById('photo-pin2-text').textContent = s.pin2;
+        document.getElementById('sat-pin2-text').textContent = s.satPin2;
+        document.getElementById('cypher-code').textContent = s.cypher;
+        document.querySelectorAll('.scenario-btn').forEach(b => {
+          const act = b === btn;
+          b.classList.toggle('bg-stone-elevated', act);
+          b.classList.toggle('border-survey-emerald', act);
+          b.classList.toggle('text-ink-primary', act);
+          b.classList.toggle('bg-stone-deep', !act);
+          b.classList.toggle('border-stone-border', !act);
+          b.classList.toggle('text-ink-secondary', !act);
+        });
+      });
+    });
+
+    document.getElementById('btn-write-nodes').addEventListener('click', () => {
+      document.getElementById('write-nodes-label').textContent = 'Committed & Routing From GPS';
+    });
+  </script>
+
+
+</body></html>

@@ -1,0 +1,281 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph GIS — Ski Levels</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'stone-deep': '#121214',
+            'stone-panel': '#18181B',
+            'stone-elevated': '#202024',
+            'stone-border': '#27272A',
+            'stone-border-strong': '#3F3F46',
+            'ink-primary': '#F4F4F5',
+            'ink-secondary': '#D4D4D8',
+            'ink-muted': '#A1A1AA',
+            'safety-orange': '#D9531E',
+            'safety-orange-text': '#F27D52',
+            'cobalt-transit': '#3B82F6',
+            'cobalt-transit-text': '#60A5FA',
+            'survey-emerald': '#10B981',
+            'alpine-red': '#EF4444',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '2px',
+            'DEFAULT': '3px',
+            'md': '4px',
+            'lg': '4px',
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '12px',
+            'gutter-lg': '16px',
+          },
+          fontFamily: {
+            'headline': ['"IBM Plex Sans"', 'sans-serif'],
+            'title': ['"IBM Plex Sans"', 'sans-serif'],
+            'body': ['"IBM Plex Sans"', 'sans-serif'],
+            'label': ['"IBM Plex Sans"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '20px', letterSpacing: '-0.2px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+            'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+            'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-stone-deep text-ink-primary font-body antialiased selection:bg-safety-orange selection:text-ink-primary">
+
+  <div class="min-h-[884px] flex flex-col bg-stone-deep max-w-[390px] mx-auto border-x border-stone-border" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Upper Satellite Map -->
+    <section class="relative h-[456px] bg-stone-deep overflow-hidden" aria-label="Happo-One Ski Area Satellite Map">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrBCw7YePwnAWQMd_qc_LSTFAhh1VsN8SWbHjwjcNvyGiDzw2ImpHAcXLcHNbYGhPx5lKldi-cuLVYQZpF4w-H9dtEy4O95agdOYaRxoYf6n54X1PIjyGpg9O4M9Q8ofSmVyzvR-_UCDyHlVSBlZudAQMsohiaxbki081sHXLhKg5Fgl8kn7T6hLTC2QR75SzbPiV_hFIqinsK3zIlUnnpLL56XRm-QztNJ9hBtbnCSgGCsjwiY9RyytbLRj_Kau" alt="Snow-covered satellite orthophoto of Hakuba Happo-One Ski Area" class="absolute inset-0 w-full h-full object-cover select-none">
+      <div class="absolute inset-0 bg-stone-deep/10 pointer-events-none" aria-hidden="true"></div>
+
+      <!-- Top Floating Bar -->
+      <header class="absolute top-3 left-3 right-3 z-20 px-2.5 py-2 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center justify-between gap-2">
+        <span data-design-text-token="label-lg" class="font-headline text-label-lg text-ink-primary truncate">TrailGraph • Happo-One Ski Area</span>
+        <span class="shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm bg-stone-deep border border-survey-emerald text-survey-emerald">
+          <span class="w-1.5 h-1.5 bg-survey-emerald inline-block" aria-hidden="true"></span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">GPS Locked</span>
+        </span>
+      </header>
+
+      <!-- Color-Coded Ski Pistes, Lift Lines & Live GPS Origin SVG -->
+      <svg id="levels-map-svg" viewBox="0 0 390 456" class="relative z-[2] w-full h-full select-none" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="gps-cone-grad" cx="50%" cy="100%" r="100%">
+            <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.55"></stop>
+            <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"></stop>
+          </radialGradient>
+        </defs>
+
+        <!-- Advanced Red Run (subtle secondary context) -->
+        <path d="M 205 142 C 155 162, 114 198, 98 242 C 84 282, 128 332, 188 370" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" opacity="0.7"></path>
+        <path d="M 205 142 C 155 162, 114 198, 98 242 C 84 282, 128 332, 188 370" fill="none" stroke="#EF4444" stroke-width="2.2" stroke-linecap="round" opacity="0.8"></path>
+
+        <!-- Intermediate Blue Run (subtle secondary context) -->
+        <path d="M 205 142 C 185 190, 152 240, 146 290 C 142 325, 162 348, 188 370" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" opacity="0.7"></path>
+        <path d="M 205 142 C 185 190, 152 240, 146 290 C 142 325, 162 348, 188 370" fill="none" stroke="#3B82F6" stroke-width="2.2" stroke-linecap="round" opacity="0.8"></path>
+
+        <!-- Step 3: Crisp Emerald-Green Beginner Path winding back down right to current GPS position (176, 392) -->
+        <path d="M 205 142 C 266 156, 318 202, 338 256 C 355 302, 315 344, 254 366 C 218 378, 196 385, 176 392" fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round"></path>
+        <path d="M 205 142 C 266 156, 318 202, 338 256 C 355 302, 315 344, 254 366 C 218 378, 196 385, 176 392" fill="none" stroke="#10B981" stroke-width="3.6" stroke-linecap="round"></path>
+
+        <!-- Step 2: Dashed Black-and-White Lift Line uphill from Gondola #1 (188, 358) to Top (205, 142) -->
+        <path d="M 188 358 L 205 142" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-dasharray="7 5"></path>
+        <path d="M 188 358 L 205 142" fill="none" stroke="#18181B" stroke-width="2.4" stroke-dasharray="7 5"></path>
+
+        <!-- Step 1: Short Dotted Walking Connector (85m walk) radiating directly from GPS Puck (176, 392) to Gondola #1 (188, 358) -->
+        <path d="M 176 392 L 188 358" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-dasharray="2 5" stroke-linecap="round"></path>
+        <path d="M 176 392 L 188 358" fill="none" stroke="#60A5FA" stroke-width="2.8" stroke-dasharray="2 5" stroke-linecap="round"></path>
+
+        <!-- 85m walk label -->
+        <g transform="translate(130, 370)">
+          <rect x="0" y="-8" width="48" height="15" rx="2" fill="#18181B" stroke="#60A5FA" stroke-width="0.8"></rect>
+          <text x="24" y="2.5" text-anchor="middle" fill="#60A5FA" font-family="JetBrains Mono, monospace" font-size="8.5" font-weight="600">85m walk</text>
+        </g>
+
+        <!-- Gondola #1 Top Marker -->
+        <g transform="translate(205, 142)">
+          <rect x="-5" y="-5" width="10" height="10" fill="#18181B" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="10" y="-9" width="88" height="18" rx="2" fill="#18181B" stroke="#3F3F46" stroke-width="1"></rect>
+          <text x="15" y="3" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="10" font-weight="600">Gondola #1 Top</text>
+        </g>
+
+        <!-- Panorama Green Label -->
+        <g transform="translate(335, 256)">
+          <rect x="-5.5" y="-5.5" width="11" height="11" fill="#10B981" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="-112" y="-9" width="102" height="18" rx="2" fill="#18181B" stroke="#10B981" stroke-width="1"></rect>
+          <text x="-107" y="3" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="10" font-weight="600">Panorama Green</text>
+        </g>
+
+        <!-- Gondola #1 Base Station Marker -->
+        <g transform="translate(188, 358)">
+          <rect x="-4.5" y="-4.5" width="9" height="9" fill="#18181B" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="9" y="-9" width="70" height="17" rx="2" fill="#18181B" stroke="#3F3F46" stroke-width="1"></rect>
+          <text x="14" y="2.5" fill="#D4D4D8" font-family="IBM Plex Sans, sans-serif" font-size="9.5" font-weight="600">Gondola #1</text>
+        </g>
+
+        <!-- Unmistakable "You Are Here" Cobalt-Blue GPS Puck + Heading Cone + Accuracy Ring + Callout Badge -->
+        <g id="gps-puck" transform="translate(176, 392)">
+          <!-- Translucent Accuracy Ring -->
+          <circle r="22" fill="#3B82F6" opacity="0.16" stroke="#60A5FA" stroke-width="1" stroke-opacity="0.55"></circle>
+          <!-- Directional Compass Heading Cone pointing up the slope -->
+          <path d="M 0 0 L -15 -34 A 36 36 0 0 1 18 -32 Z" fill="url(#gps-cone-grad)"></path>
+          <!-- Cobalt-Blue GPS Puck with Crisp White Border -->
+          <circle r="7.5" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2.5"></circle>
+          <!-- Sharp High-Contrast Cartographic Callout Badge (centered below puck, 100% unclipped) -->
+          <rect x="-108" y="13" width="222" height="19" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1.2"></rect>
+          <circle cx="-98" cy="22.5" r="3" fill="#3B82F6"></circle>
+          <text x="-90" y="25.5" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="8.8" font-weight="600">YOU • 762m (36.6982° N, 137.8321° E)</text>
+        </g>
+      </svg>
+
+      <!-- Bottom-Left Active Legend Chip -->
+      <div class="absolute bottom-3 left-3 z-10 px-2 py-1 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center gap-2">
+        <span class="inline-flex items-center gap-1"><span class="w-2 h-2 bg-survey-emerald inline-block"></span><span class="font-mono text-mono-sm text-ink-primary">Easy</span></span>
+        <span class="inline-flex items-center gap-1"><span class="w-2 h-2 bg-cobalt-transit inline-block"></span><span class="font-mono text-mono-sm text-ink-secondary">Med</span></span>
+        <span class="inline-flex items-center gap-1"><span class="w-2 h-2 bg-alpine-red inline-block"></span><span class="font-mono text-mono-sm text-ink-secondary">Adv</span></span>
+      </div>
+
+      <!-- Bottom-Right Scale & Tactile "Re-center on My GPS" Crosshair Button -->
+      <div class="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+        <div class="px-2 py-1 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center gap-1.5">
+          <span class="w-8 h-1 border-b-2 border-l-2 border-r-2 border-ink-primary inline-block" aria-hidden="true"></span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary">500m</span>
+        </div>
+        <button id="btn-recenter-gps" type="button" aria-label="Re-center on My GPS" title="Re-center on My GPS" class="w-8 h-8 rounded-sm bg-stone-panel/95 border border-cobalt-transit text-cobalt-transit-text flex items-center justify-center hover:bg-stone-elevated transition-colors">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">my_location</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Bottom Sheet: Origin-Locked Route Generator -->
+    <section class="flex-1 bg-stone-panel border-t border-stone-border-strong flex flex-col z-30" aria-label="Origin-Locked Route Generator">
+      <!-- Drag Handle -->
+      <div class="w-full py-2 flex items-center justify-center">
+        <span class="w-10 h-1 bg-stone-border-strong rounded-sm inline-block"></span>
+      </div>
+
+      <!-- Origin-Lock Header Bar -->
+      <div class="px-gutter-md pb-gutter-sm border-b border-stone-border flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-sm bg-survey-emerald opacity-75"></span>
+            <span class="relative inline-flex rounded-sm h-2 w-2 bg-survey-emerald"></span>
+          </span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary truncate">From: Current GPS (Base • 762m)</span>
+        </div>
+        <button id="btn-photo-map" type="button" class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-stone-elevated border border-safety-orange text-ink-primary font-label text-label-sm hover:bg-stone-deep transition-colors">
+          <span class="material-symbols-outlined text-[13px] text-safety-orange-text" aria-hidden="true">add_a_photo</span>
+          <span>+ Photo Map</span>
+        </button>
+      </div>
+
+      <!-- 3 Context-Aware Tabs: [Routes] | [Levels] (active) | [Graph Schematic] -->
+      <div class="px-gutter-md py-gutter-sm border-b border-stone-border">
+        <div class="grid grid-cols-3 gap-1 p-0.5 rounded-sm bg-stone-deep border border-stone-border" role="tablist" aria-label="Context-aware sector tabs">
+          <button type="button" role="tab" aria-selected="false" class="py-1.5 px-2 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Routes</span>
+          </button>
+          <button type="button" role="tab" aria-selected="true" class="py-1.5 px-2 rounded-sm bg-stone-elevated border border-stone-border-strong text-ink-primary font-label text-label-sm text-center">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Levels</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="py-1.5 px-1 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center whitespace-nowrap">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Graph Schematic</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Inside Active [Levels] Tab: Origin-Locked Beginner Loop Card -->
+      <div class="p-gutter-md flex flex-col gap-gutter-sm">
+        <!-- Filter Pills -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button type="button" class="level-pill shrink-0 px-2.5 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm">All Levels</button>
+          <button type="button" class="level-pill shrink-0 px-2.5 py-1 rounded-sm bg-stone-elevated border border-survey-emerald text-ink-primary font-label text-label-sm inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 bg-survey-emerald inline-block" aria-hidden="true"></span>
+            <span>Beginner (3)</span>
+          </button>
+          <button type="button" class="level-pill shrink-0 px-2.5 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 bg-cobalt-transit inline-block" aria-hidden="true"></span>
+            <span>Intermediate (5)</span>
+          </button>
+          <button type="button" class="level-pill shrink-0 px-2.5 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 bg-alpine-red inline-block" aria-hidden="true"></span>
+            <span>Advanced (4)</span>
+          </button>
+        </div>
+
+        <!-- Selected Path Card Generated From Exact GPS Spot -->
+        <article class="p-2.5 rounded-sm bg-stone-elevated border border-survey-emerald/80 flex flex-col gap-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="w-2 h-2 bg-survey-emerald inline-block shrink-0" aria-hidden="true"></span>
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-ink-primary leading-tight">Beginner Loop from Your Location</h2>
+              </div>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald tabular-nums">1.8 km • +12° max slope • GPS Loop</span>
+            </div>
+            <button type="button" class="nav-btn shrink-0 min-h-9 px-2.5 py-1.5 rounded-sm bg-survey-emerald text-stone-deep font-label text-label-sm inline-flex items-center gap-1 hover:opacity-95">
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">navigation</span>
+              <span>Start</span>
+            </button>
+          </div>
+
+          <!-- Step-by-Step Breakdown Starting From GPS -->
+          <div class="pt-1.5 border-t border-stone-border flex flex-col gap-1">
+            <div class="px-2 py-1 rounded-sm bg-stone-deep border border-cobalt-transit/50 flex items-center gap-2">
+              <span class="w-1.5 h-1.5 bg-cobalt-transit inline-block shrink-0" aria-hidden="true"></span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary">Step 1: Walk 85m North from your GPS to Gondola #1</span>
+            </div>
+            <div class="px-2 py-1 rounded-sm bg-stone-deep border border-stone-border flex items-center justify-between gap-2">
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-secondary">Step 2: Gondola #1 Uphill → Mid-Station</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted shrink-0">8 min</span>
+            </div>
+            <div class="px-2 py-1 rounded-sm bg-stone-deep border border-stone-border flex items-center justify-between gap-2">
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-secondary">Step 3: Panorama Green → Back to GPS</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald shrink-0">1.8 km</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const span = btn.querySelector('span:last-child');
+        span.textContent = 'Active';
+      });
+    });
+  </script>
+
+
+</body></html>

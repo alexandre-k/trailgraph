@@ -1,0 +1,254 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph GIS — Park Walk Loops (Mobile)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'stone-deep': '#121214',
+            'stone-panel': '#18181B',
+            'stone-elevated': '#202024',
+            'stone-border': '#27272A',
+            'stone-border-strong': '#3F3F46',
+            'ink-primary': '#F4F4F5',
+            'ink-secondary': '#D4D4D8',
+            'ink-muted': '#A1A1AA',
+            'safety-orange': '#D9531E',
+            'safety-orange-text': '#F27D52',
+            'cobalt-transit': '#3B82F6',
+            'cobalt-transit-text': '#60A5FA',
+            'survey-emerald': '#10B981',
+            'alpine-red': '#EF4444',
+          },
+          borderRadius: {
+            'none': '0px',
+            'sm': '2px',
+            'DEFAULT': '3px',
+            'md': '4px',
+            'lg': '4px',
+          },
+          spacing: {
+            'gutter-xs': '4px',
+            'gutter-sm': '8px',
+            'gutter-md': '12px',
+            'gutter-lg': '16px',
+          },
+          fontFamily: {
+            'headline': ['"IBM Plex Sans"', 'sans-serif'],
+            'title': ['"IBM Plex Sans"', 'sans-serif'],
+            'body': ['"IBM Plex Sans"', 'sans-serif'],
+            'label': ['"IBM Plex Sans"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '20px', letterSpacing: '-0.2px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+            'body-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+            'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+            'label-lg': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.2px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.1px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-stone-deep text-ink-primary font-body antialiased selection:bg-safety-orange selection:text-ink-primary">
+
+  <div class="min-h-[884px] flex flex-col bg-stone-deep max-w-[390px] mx-auto border-x border-stone-border" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Top 58%: Satellite Map Viewport -->
+    <section class="relative h-[488px] bg-stone-deep overflow-hidden" aria-label="Yoyogi Park Satellite Map">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrB4t0RsVUsMeYsa65C8M5OQcLbvrIuAcL5tK4WLrTq_j-nB6Z5RjNdcVAj9VADmtK1H4DO9QJ9onCbRvNFbqNW2C0ejYBBqQRoNegMkeNZ6u7xUl856OpG_p7lRB6hwEKqxluVgi5hDMwtT7LKDM7bp7EgUMExk9G9ISJ0-O8bQ9IdhelWqFXO50erBB2_I3tHk_4OqWLU-7rN_I5B-BIczGgTi5OEjuOtEr1mCjVP59HDU6k1wGG2SLyzug3oo8Q" alt="High-resolution satellite orthophoto of Yoyogi Park showing tree canopies, central pond, paths, and adjacent train station" class="absolute inset-0 w-full h-full object-cover select-none">
+      <div class="absolute inset-0 bg-stone-deep/10 pointer-events-none" aria-hidden="true"></div>
+
+      <!-- Compact Top Floating Bar -->
+      <header class="absolute top-3 left-3 right-3 z-20 px-2.5 py-2 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="material-symbols-outlined text-[15px] text-survey-emerald shrink-0" aria-hidden="true">park</span>
+          <span data-design-text-token="label-lg" class="font-headline text-label-lg text-ink-primary truncate">TrailGraph • Park Mode</span>
+        </div>
+        <span class="shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-sm bg-stone-deep border border-survey-emerald text-survey-emerald">
+          <span class="w-1.5 h-1.5 bg-survey-emerald inline-block" aria-hidden="true"></span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm">GPS Locked</span>
+        </span>
+      </header>
+
+      <!-- Pedestrian Walking Loop, Live GPS Puck & Park Amenity Pins SVG -->
+      <svg id="park-map-svg" viewBox="0 0 390 488" class="relative z-[2] w-full h-full select-none" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="park-gps-cone" cx="50%" cy="100%" r="100%">
+            <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.55"></stop>
+            <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"></stop>
+          </radialGradient>
+        </defs>
+
+        <!-- Winding Pedestrian Walking Loop in Emerald Green (#10B981) with White Halo radiating from GPS Puck (186, 372) -->
+        <path d="M 186 372 L 182 340 C 176 312, 146 296, 134 266 C 122 238, 144 198, 195 190 C 238 184, 266 212, 272 252 C 276 286, 250 318, 224 340 C 206 355, 195 365, 186 372 Z" fill="none" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"></path>
+        <path d="M 186 372 L 182 340 C 176 312, 146 296, 134 266 C 122 238, 144 198, 195 190 C 238 184, 266 212, 272 252 C 276 286, 250 318, 224 340 C 206 355, 195 365, 186 372 Z" fill="none" stroke="#10B981" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"></path>
+
+        <!-- Station Exit Walking Spur -->
+        <path d="M 186 372 L 222 414" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-dasharray="4 4"></path>
+        <path d="M 186 372 L 222 414" fill="none" stroke="#3B82F6" stroke-width="2" stroke-dasharray="4 4"></path>
+
+        <!-- Amenity Pin: Restroom -->
+        <g transform="translate(134, 262)">
+          <rect x="-6" y="-6" width="12" height="12" rx="2" fill="#18181B" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <text x="0" y="3" text-anchor="middle" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="7" font-weight="700">WC</text>
+          <rect x="-74" y="-9" width="64" height="17" rx="2" fill="#18181B" stroke="#3F3F46" stroke-width="1"></rect>
+          <text x="-42" y="2.5" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="9.5" font-weight="600">Restroom</text>
+        </g>
+
+        <!-- Amenity Pin: Water Fountain (Pond Overlook) -->
+        <g transform="translate(195, 190)">
+          <rect x="-6" y="-6" width="12" height="12" rx="2" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="-52" y="-27" width="104" height="17" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1"></rect>
+          <text x="0" y="-15.5" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="9.5" font-weight="600">Water • Overlook</text>
+        </g>
+
+        <!-- Amenity Pin: Kiosk -->
+        <g transform="translate(272, 256)">
+          <rect x="-6" y="-6" width="12" height="12" rx="2" fill="#D9531E" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="10" y="-9" width="46" height="17" rx="2" fill="#18181B" stroke="#D9531E" stroke-width="1"></rect>
+          <text x="33" y="2.5" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="9.5" font-weight="600">Kiosk</text>
+        </g>
+
+        <!-- Amenity Pin: Station Exit -->
+        <g transform="translate(222, 414)">
+          <rect x="-6" y="-6" width="12" height="12" rx="2" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.5"></rect>
+          <rect x="10" y="-8.5" width="76" height="17" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1"></rect>
+          <text x="48" y="3" text-anchor="middle" fill="#F4F4F5" font-family="IBM Plex Sans, sans-serif" font-size="9.5" font-weight="600">Station Exit</text>
+        </g>
+
+        <!-- Unmistakable Live GPS Marker at South Park Gate -->
+        <g id="park-gps-puck" transform="translate(186, 372)">
+          <!-- Accuracy Ring -->
+          <circle r="22" fill="#3B82F6" opacity="0.16" stroke="#60A5FA" stroke-width="1" stroke-opacity="0.55"></circle>
+          <!-- Directional Compass Cone pointing North up Main Promenade -->
+          <path d="M 0 0 L -14 -34 A 36 36 0 0 1 14 -34 Z" fill="url(#park-gps-cone)"></path>
+          <!-- Cobalt-Blue GPS Puck with White Border -->
+          <circle r="7.5" fill="#3B82F6" stroke="#FFFFFF" stroke-width="2.5"></circle>
+          <!-- Sharp Cartographic Callout Badge -->
+          <rect x="-132" y="14" width="264" height="19" rx="2" fill="#18181B" stroke="#3B82F6" stroke-width="1.2"></rect>
+          <circle cx="-122" cy="23.5" r="3" fill="#3B82F6"></circle>
+          <text x="-114" y="26.5" fill="#F4F4F5" font-family="JetBrains Mono, monospace" font-size="8.6" font-weight="600">YOU • South Gate (35.6717° N, 139.6949° E)</text>
+        </g>
+      </svg>
+
+      <!-- Bottom-Left Loop Summary Chip -->
+      <div class="absolute bottom-3 left-3 z-10 px-2 py-1 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center gap-1.5">
+        <span class="w-2 h-2 bg-survey-emerald inline-block shrink-0" aria-hidden="true"></span>
+        <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary">Shaded Loop • 2.4 km</span>
+      </div>
+
+      <!-- Bottom-Right Scale & Tactile "Re-center on My GPS" Crosshair Button -->
+      <div class="absolute bottom-3 right-3 z-10 flex items-center gap-1.5">
+        <div class="px-2 py-1 rounded-sm bg-stone-panel/95 border border-stone-border-strong flex items-center gap-1.5">
+          <span class="w-8 h-1 border-b-2 border-l-2 border-r-2 border-ink-primary inline-block" aria-hidden="true"></span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary">200m</span>
+        </div>
+        <button id="btn-park-recenter" type="button" aria-label="Re-center on My GPS" title="Re-center on My GPS" class="w-8 h-8 rounded-sm bg-stone-panel/95 border border-cobalt-transit text-cobalt-transit-text flex items-center justify-center hover:bg-stone-elevated transition-colors">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">my_location</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Bottom 42%: Context-Aware Park UI Sheet -->
+    <section class="flex-1 bg-stone-panel border-t border-stone-border-strong flex flex-col z-30" aria-label="Park Walk Loops Drawer">
+      <!-- Drag Handle -->
+      <div class="w-full py-2 flex items-center justify-center">
+        <span class="w-10 h-1 bg-stone-border-strong rounded-sm inline-block"></span>
+      </div>
+
+      <!-- Origin Header -->
+      <div class="px-gutter-md pb-gutter-sm border-b border-stone-border flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+            <span class="animate-ping absolute inline-flex h-full w-full rounded-sm bg-survey-emerald opacity-75"></span>
+            <span class="relative inline-flex rounded-sm h-2 w-2 bg-survey-emerald"></span>
+          </span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-primary truncate">From: Current GPS (South Park Gate)</span>
+        </div>
+        <button id="btn-park-photo" type="button" class="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-sm bg-stone-elevated border border-safety-orange text-ink-primary font-label text-label-sm hover:bg-stone-deep transition-colors">
+          <span class="material-symbols-outlined text-[13px] text-safety-orange-text" aria-hidden="true">add_a_photo</span>
+          <span>+ Map Photo</span>
+        </button>
+      </div>
+
+      <!-- Context-Aware Tabs: [Routes] | [Walk Loops] (active) | [Graph Schematic] -->
+      <div class="px-gutter-md py-gutter-sm border-b border-stone-border">
+        <div class="grid grid-cols-3 gap-1 p-0.5 rounded-sm bg-stone-deep border border-stone-border" role="tablist" aria-label="Context-aware park tabs">
+          <button type="button" role="tab" aria-selected="false" class="py-1.5 px-2 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Routes</span>
+          </button>
+          <button type="button" role="tab" aria-selected="true" class="py-1.5 px-2 rounded-sm bg-stone-elevated border border-stone-border-strong text-ink-primary font-label text-label-sm text-center whitespace-nowrap">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Walk Loops</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="py-1.5 px-1 rounded-sm border border-transparent text-ink-muted font-label text-label-sm text-center whitespace-nowrap">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Graph Schematic</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Filter Chips & Active Path Card -->
+      <div class="p-gutter-md flex flex-col gap-gutter-sm">
+        <!-- Filter Chips -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button type="button" class="shrink-0 px-2.5 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm">All Loops</button>
+          <button type="button" class="shrink-0 px-2.5 py-1 rounded-sm bg-stone-elevated border border-survey-emerald text-ink-primary font-label text-label-sm inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 bg-survey-emerald inline-block" aria-hidden="true"></span>
+            <span>Shaded Loop (2.4 km)</span>
+          </button>
+          <button type="button" class="shrink-0 px-2.5 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm">Step-Free / Paved</button>
+          <button type="button" class="shrink-0 px-2.5 py-1 rounded-sm bg-stone-deep border border-stone-border text-ink-secondary font-label text-label-sm">Water &amp; Restrooms</button>
+        </div>
+
+        <!-- Active Path Card Generated From Your GPS -->
+        <article class="p-2.5 rounded-sm bg-stone-elevated border border-survey-emerald/80 flex flex-col gap-2">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <div class="flex items-center gap-1.5">
+                <span class="w-2 h-2 bg-survey-emerald inline-block shrink-0" aria-hidden="true"></span>
+                <h2 data-design-text-token="title-md" class="font-title text-title-md text-ink-primary leading-tight">Central Pond &amp; Forest Circuit</h2>
+              </div>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-survey-emerald tabular-nums">2.4 km • 32 min walk • Flat (+12m) • Paved</span>
+            </div>
+            <button id="btn-start-park-loop" type="button" class="shrink-0 min-h-9 px-2.5 py-1.5 rounded-sm bg-survey-emerald text-stone-deep font-label text-label-sm inline-flex items-center gap-1 hover:opacity-95">
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">directions_walk</span>
+              <span id="park-start-label">Start</span>
+            </button>
+          </div>
+
+          <!-- Step-by-Step Preview Starting at Your Boots -->
+          <div class="p-2 rounded-sm bg-stone-deep border border-cobalt-transit/50 flex items-start gap-2">
+            <span class="w-1.5 h-1.5 bg-cobalt-transit inline-block mt-1.5 shrink-0" aria-hidden="true"></span>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-secondary leading-relaxed">Step 1: Walk 40m North from your GPS onto Main Promenade → Past Restroom (450m) → Pond Overlook (1.1 km)</p>
+          </div>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    document.getElementById('btn-start-park-loop').addEventListener('click', () => {
+      document.getElementById('park-start-label').textContent = 'Active';
+    });
+  </script>
+
+
+</body></html>

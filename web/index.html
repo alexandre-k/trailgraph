@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TrailGraph GIS</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--deep:#121214;--panel:#18181B;--elev:#202024;--border:#27272A;--border2:#3F3F46;--ink:#F4F4F5;--ink2:#D4D4D8;--muted:#A1A1AA;--orange:#D9531E;--orange-t:#F27D52;--cobalt:#3B82F6;--cobalt-t:#60A5FA;--emerald:#10B981;--red:#EF4444}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--deep);color:var(--ink);font:13px/18px "IBM Plex Sans",system-ui,sans-serif}
+button,input{font:inherit;color:inherit;border-radius:3px}
+button{background:var(--elev);border:1px solid var(--border2);padding:5px 10px;cursor:pointer}
+button:hover{border-color:var(--muted)}
+button.on{background:var(--orange);border-color:var(--orange);color:#fff}
+header{display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+header h1{font-size:16px;margin:0 8px 0 0}
+.badge{margin-left:auto;font:500 11px "JetBrains Mono",monospace;background:var(--elev);border:1px solid var(--border2);padding:4px 8px;border-radius:3px;color:var(--emerald)}
+#mobile-map-pane{flex:1;position:relative;min-height:200px}
+#map{position:absolute;inset:0;background:var(--deep)}
+#map-chip{position:absolute;z-index:500;left:10px;top:10px;background:var(--panel);border:1px solid var(--border2);padding:4px 8px;border-radius:3px;font-size:12px}
+#btn-map-photo{position:absolute;z-index:500;right:10px;top:10px;background:var(--orange);border-color:var(--orange);color:#fff}
+#btn-mobile-recenter{position:absolute;z-index:500;right:10px;top:48px}
+.puck{width:16px;height:16px;border-radius:50%;background:var(--cobalt);border:3px solid #fff;box-shadow:0 0 0 8px rgba(59,130,246,.3)}
+.pin{width:12px;height:12px;border-radius:50%;border:2px solid #fff}
+#bottom-sheet{background:var(--panel);border-top:1px solid var(--border2);max-height:42vh;overflow:auto;padding:10px 12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.muted{color:var(--muted)}
+.stat{font:500 11px "JetBrains Mono",monospace;color:var(--ink2)}
+#route-list div{padding:4px 0;border-bottom:1px solid var(--border)}
+.tag{font:600 11px "JetBrains Mono",monospace;padding:1px 5px;border-radius:2px;background:var(--elev);border:1px solid var(--border2)}
+pre#cypher-code{margin:6px 0 0;padding:8px;background:var(--deep);border:1px solid var(--border);color:var(--cobalt-t);font:11px/14px "JetBrains Mono",monospace;overflow:auto;max-height:200px;white-space:pre-wrap}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:2000;display:none;align-items:center;justify-content:center}
+#modal.open{display:flex}
+#modal .card{background:var(--panel);border:1px solid var(--border2);border-radius:4px;padding:14px;width:min(760px,96vw);max-height:94vh;overflow:auto}
+#calib-wrap{position:relative;display:inline-block;margin:8px 0;border:1px solid var(--border2);cursor:crosshair;line-height:0}
+#calib-photo-img{max-width:100%;max-height:44vh;display:block}
+.cpin{position:absolute;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid #fff;color:#fff;font:700 9px/10px sans-serif;text-align:center}
+input[type=text],input[type=number]{background:var(--deep);border:1px solid var(--border2);padding:4px 6px;width:120px}
+#gps-in{width:min(230px,38vw)}
+#calib-split{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+#calib-split>div{min-width:0}
+#calib-map{height:44vh;min-height:180px;border:1px solid var(--border2);margin:8px 0;cursor:crosshair}
+@media(max-width:640px){#calib-split{grid-template-columns:1fr}}
+#quick{display:flex;flex-direction:column;gap:8px;margin:8px 0;padding:8px;border:1px solid var(--border2);border-radius:3px}
+#quick button{min-height:56px;font-size:16px;text-align:left;padding:8px 14px}
+#quick button.on{background:var(--orange)}
+</style>
+</head>
+<body>
+<header>
+  <h1>TrailGraph</h1>
+  <div class="row" id="scenario-tabs">
+    <button data-scn="park" class="on">Park</button><button data-scn="ski">Ski</button>
+    <button data-scn="forest">Forest</button><button data-scn="subway">Subway</button>
+    <button data-scn="scan" id="tab-scan" style="display:none">Scan</button>
+  </div>
+  <div class="row" id="gps-override"><input type="text" id="gps-in" placeholder="35.7214, 139.9821 or 35.6895° N, 139.7004° E"><button id="btn-gps-apply">Apply</button><button id="btn-device-gps">Use Device GPS: off</button></div>
+  <span class="badge" title="Free map-photo scans">SCANS <span id="scans-left">5</span> <button id="btn-top-up" style="padding:0 6px;margin-left:4px">+ top up</button></span>
+</header>
+<div id="mobile-map-pane">
+  <div id="map"></div>
+  <div id="map-chip"><span id="map-chip-text">Park</span></div>
+  <button id="btn-map-photo">Scan Map Photo</button>
+  <button id="btn-mobile-recenter">Recenter</button>
+</div>
+<div id="bottom-sheet">
+  <div class="row"><b id="route-title">Route</b><span class="stat" id="route-stat"></span>
+    <button id="btn-live" style="margin-left:auto">Live GPS: off</button></div>
+  <div id="route-list"></div>
+  <div class="row" style="margin-top:8px"><button id="btn-toggle-cypher">Cypher query <span id="cypher-chevron">▾</span></button></div>
+  <div id="cypher-body"><pre id="cypher-code">…</pre></div>
+</div>
+
+<div id="modal"><div class="card">
+  <div class="row"><b>Scan Map Photo</b><span class="muted">1) pick image On-site: Pin 1 = your GPS; tap photo + satellite for Pin 2</span>
+    <button id="btn-close-modal" style="margin-left:auto">Close</button></div>
+  <div id="quick"><b>Quick Subway Mode <span class="muted">· snap a station map, 現在地 auto-pins Pin 1</span></b>
+    <button id="btn-snap">📷 Snap &amp; Auto-Pin 現在地</button>
+    <button id="btn-elevator" data-goal="elevator">♿ Elevator / Step-Free Exit</button>
+    <button id="btn-car-exit" data-goal="exit">🚪 Nearest Car-to-Exit</button>
+    <span class="muted">Scale m/px (optional, enables 1-tap route) <input type="number" step="any" id="mpp" placeholder="e.g. 0.2" style="width:90px"></span>
+    <input type="file" id="cam-in" accept="image/*" capture="environment" hidden>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="btn-free-pick">Free-Pick Both Pins: off</button>
+    <button id="sample-park">Sample: Park map</button><button id="sample-trail">Sample: Trail map</button>
+    <input type="file" id="file-in" accept="image/*">
+  </div>
+  <div id="calib-split">
+    <div><div id="calib-wrap"><img id="calib-photo-img" alt="map photo"></div></div>
+    <div><div id="calib-map"></div></div>
+  </div>
+  <div class="muted" id="calib-hint"></div>
+  <div class="muted">Pin 1 = <span style="color:var(--orange-t)" id="photo-pin1-text">not set</span> · Pin 2 = <span style="color:var(--cobalt-t)" id="photo-pin2-text">not set</span></div>
+  <div class="row" style="margin-top:6px">
+    <span style="color:var(--orange-t)">Pin 1 GPS</span><input type="number" step="any" id="a1lat" placeholder="lat"><input type="number" step="any" id="a1lon" placeholder="lon">
+    <span style="color:var(--cobalt-t)">Pin 2 GPS</span><input type="number" step="any" id="a2lat" placeholder="lat"><input type="number" step="any" id="a2lon" placeholder="lon">
+  </div>
+  <div class="row" style="margin-top:6px"><input type="text" id="api-key" placeholder="api_key (optional)">
+    <button id="btn-scan-board" class="on">Scan board → write nodes</button><span id="scan-msg" class="muted"></span></div>
+  <pre id="scan-diff" style="margin:8px 0 0;padding:8px;background:var(--deep);border:1px solid var(--border);color:var(--emerald);font:11px/14px 'JetBrains Mono',monospace;max-height:160px;overflow:auto;display:none"></pre>
+</div></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
