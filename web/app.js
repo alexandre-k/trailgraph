@@ -278,7 +278,7 @@ $('file-in').onchange = (e) => { const f = e.target.files[0]; if (!f) return; sa
 const msg = (t) => ($('scan-msg').textContent = t);
 async function runScan(quick) {
   if (!img.src || !img.naturalWidth) { msg('pick or snap an image first'); return; }
-  const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 800 / img.naturalWidth);
+  const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 512 / img.naturalWidth);
   const sc = (p) => p && [p[0] * S, p[1] * S];
   if (!g1) { msg('Pin 1 GPS missing'); return; }
   if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2 (or a m/px scale)'); return; }

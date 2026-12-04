@@ -200,23 +200,36 @@ async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
         }
     }
 }
-
 async fn call_vlm(r: &Scan, w: f64, h: f64) -> Result<Extraction, String> {
     let url = if r.image_base64.starts_with("data:") {
         r.image_base64.clone()
     } else {
         format!("data:image/jpeg;base64,{}", r.image_base64)
     };
-    let prompt = "Find every red numbered circle (1, 2, 3, 4, 5, 6) and train station on this map. \
-For each one, output one line: NAME | X | Y where X and Y are integers from 0 to 1000 (0,0 is top-left, 1000,1000 is bottom-right). \
-Example:\nPin 1 | 850 | 310\nPin 2 | 910 | 860\nTsukada Station | 560 | 180";
 
-    let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "smolvlm2-500m-instruct".into());
+    let prompt = "Analyze this map (town map, ski piste map, hiking trail, or transit diagram). \
+Extract ALL points of interest (stations, parks, checkpoints, numbered pins, lifts, peaks, shelters, toilets, exits) AND the actual courses, trails, lifts, or roads connecting them, plus any 'You Are Here' / 現在地 marker. \
+Use normalized coordinates 0 to 1000 (x from left, y from top). \
+Reply ONLY with valid JSON matching this exact schema:\n\
+{\"you_are_here\":[x,y] or null,\
+\"landmarks\":[{\"id\":\"p1\",\"name\":\"Exact label or pin number\",\"type\":\"station|park|checkpoint|lift|shelter|toilet|exit|waypoint\",\"x\":500,\"y\":300}],\
+\"paths\":[{\"from\":\"p1\",\"to\":\"p2\",\"kind\":\"path|lift|ski_run|exit\",\"difficulty\":\"easy|moderate|hard\",\"points\":[[x1,y1],[x2,y2]]}]}";
+
+let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "qwen2.5-vl-3b".into());
     let endpoint = std::env::var("VLM_ENDPOINT").unwrap_or_else(|_| LLAMA_URL.into());
-    let body = json!({
+    let api_key = r
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("VLM_API_KEY").ok())
+        .unwrap_or_default();
+
+let mut body = json!({
         "model": model,
         "temperature": 0.0,
-        "max_tokens": 512,
+        "max_tokens": 4096,
         "messages": [{
             "role": "user",
             "content": [
@@ -226,62 +239,134 @@ Example:\nPin 1 | 850 | 310\nPin 2 | 910 | 860\nTsukada Station | 560 | 180";
         }]
     });
 
+    if endpoint.contains("openrouter.ai") {
+        body["reasoning"] = json!({ "effort": "low" });
+        body["response_format"] = json!({ "type": "json_object" });
+    }
+
     eprintln!("[VLM] calling {endpoint} with model={model} ...");
     let c = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(90))
+        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = c.post(&endpoint).json(&body).send().await.map_err(|e| format!("http send: {e:?}"))?;
+
+    let mut req = c.post(&endpoint).json(&body);
+    if !api_key.is_empty() {
+        req = req.bearer_auth(api_key);
+    }
+    let resp = req.send().await.map_err(|e| format!("http send: {e:?}"))?;
     let status = resp.status();
     let v: J = resp.json().await.map_err(|e| format!("http json ({status}): {e}"))?;
     let t = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| format!("no content in {v}"))?;
     eprintln!("[VLM raw]\n{t}");
 
-    let mut lms: Vec<(String, String, String, [f64; 2])> = vec![];
-    for (idx, line) in t.lines().enumerate() {
-        let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let name = parts[0].trim_start_matches(['-', '*', '•', ' ']);
-        let Ok(mut x) = parts[1].parse::<f64>() else { continue };
-        let Ok(mut y) = parts[2].parse::<f64>() else { continue };
+    let (i, j) = (t.find('{').ok_or("no json object in VLM output")?, t.rfind('}').ok_or("no json object in VLM output")?);
+    let parsed: J = serde_json::from_str(&t[i..=j]).map_err(|e| format!("json parse: {e}"))?;
+
+    let to_px = |xv: &J, yv: &J| -> Option<[f64; 2]> {
+        let mut x = xv.as_f64()?;
+        let mut y = yv.as_f64()?;
         if x <= 1.0 && y <= 1.0 {
             x *= w;
             y *= h;
-        } else if x <= 1000.0 && y <= 1000.0 {
+        } else if x <= 1000.0 && y <= 1000.0 && (w != 1000.0 || h != 1000.0) {
             x = (x / 1000.0) * w;
             y = (y / 1000.0) * h;
         }
-        if name.is_empty() || !(0.0..=w).contains(&x) || !(0.0..=h).contains(&y) {
-            continue;
-        }
-        let kind = if name.contains("駅") || name.to_lowercase().contains("station") {
-            "platform"
-        } else {
-            "checkpoint"
+        ((0.0..=w).contains(&x) && (0.0..=h).contains(&y)).then_some([x, y])
+    };
+
+    let yha = parsed["you_are_here"]
+        .as_array()
+        .and_then(|a| to_px(a.first()?, a.get(1)?));
+
+    let mut lms: Vec<(String, String, String, [f64; 2])> = vec![];
+    for (idx, l) in parsed["landmarks"].as_array().ok_or("no landmarks array")?.iter().enumerate() {
+        let Some(px) = to_px(&l["x"], &l["y"]) else { continue };
+        let raw_id = l["id"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| l["id"].as_i64().map(|n| n.to_string()))
+            .unwrap_or_else(|| format!("p{}", idx + 1));
+        let ty = l["type"].as_str().unwrap_or("waypoint");
+        let kind = match ty {
+            "toilet" | "shelter" => "amenity",
+            "station" => "platform",
+            "exit" => "exit",
+            "lift" => "lift_top",
+            _ => "waypoint",
         };
-        lms.push((format!("p{}", idx + 1), name.to_string(), kind.to_string(), [x, y]));
+        let name = l["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| raw_id.clone());
+        lms.push((raw_id, name, kind.to_string(), px));
     }
 
     if lms.len() < 2 {
-        return Err(format!("VLM parsed too few points ({}): {t}", lms.len()));
+        return Err(format!("VLM returned too few landmarks ({})", lms.len()));
     }
 
-    // Build connected road/path graph across all detected points
-    let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // Parse VLM-detected courses / trails / lifts with their intermediate polyline points
     let mut paths = vec![];
+    let mut connected = std::collections::HashSet::new();
+    if let Some(arr) = parsed["paths"].as_array() {
+        for p in arr {
+            let f = p["from"].as_str().map(str::to_string).or_else(|| p["from"].as_i64().map(|n| n.to_string()));
+            let to = p["to"].as_str().map(str::to_string).or_else(|| p["to"].as_i64().map(|n| n.to_string()));
+            if let (Some(f), Some(to)) = (f, to) {
+                if f != to && lms.iter().any(|x| x.0 == f) && lms.iter().any(|x| x.0 == to) {
+                    let pts: Vec<[f64; 2]> = p["points"]
+                        .as_array()
+                        .map(|pts| {
+                            pts.iter()
+                                .filter_map(|pt| pt.as_array().and_then(|a| to_px(a.first()?, a.get(1)?)))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let kind = p["kind"].as_str().unwrap_or("path");
+                    let diff = p["difficulty"].as_str().unwrap_or("easy");
+                    let step_free = kind == "path" && diff == "easy";
+                    connected.insert(f.clone());
+                    connected.insert(to.clone());
+                    paths.push(json!({
+                        "from": f,
+                        "to": to,
+                        "kind": kind,
+                        "difficulty": diff,
+                        "step_free": step_free,
+                        "points": pts
+                    }));
+                }
+            }
+        }
+    }
+
+    // Ensure every detected POI is reachable in RelateDB even if the VLM omitted an edge
+    let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     for i in 1..lms.len() {
-        let j = (0..i).min_by(|&x, &y| d(lms[x].3, lms[i].3).total_cmp(&d(lms[y].3, lms[i].3))).unwrap();
-        paths.push(json!({"from": lms[j].0, "to": lms[i].0, "kind": "path", "difficulty": "easy", "step_free": true, "points": []}));
+        if paths.is_empty() || !connected.contains(&lms[i].0) {
+            let j = (0..i).min_by(|&x, &y| d(lms[x].3, lms[i].3).total_cmp(&d(lms[y].3, lms[i].3))).unwrap();
+            paths.push(json!({
+                "from": lms[j].0,
+                "to": lms[i].0,
+                "kind": "path",
+                "difficulty": "easy",
+                "step_free": true,
+                "points": []
+            }));
+        }
     }
 
     let js = json!({
         "landmarks": lms.iter().map(|(id, n, k, p)| json!({"id": id, "name": n, "type": k, "x": p[0], "y": p[1]})).collect::<Vec<_>>(),
         "paths": paths,
     });
-    serde_json::from_value(js).map_err(|e| e.to_string())
+    let mut ex: Extraction = serde_json::from_value(js).map_err(|e| e.to_string())?;
+    ex.you_are_here_px = yha;
+    Ok(ex)
 }
 
 type Lm = (&'static str, &'static str, &'static str, f64, f64);
