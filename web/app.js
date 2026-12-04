@@ -112,8 +112,9 @@ async function loadRoute() {
   }
   const j = r.j;
   if (layer) layer.remove();
-  if (!r.ok) { $('route-list').textContent = j.error; return; }
+  if (!r.ok) { $('route-list').textContent = j.error || 'route failed'; return; }
   layer = L.layerGroup().addTo(map);
+
   if (j.network && j.network.length) {
     j.network.forEach((e) => {
       const col = (e.color && e.color !== 'null') ? e.color : (COLORS[e.type] || KIND_COLORS[e.type] || '#64748b');
@@ -121,14 +122,16 @@ async function loadRoute() {
       L.polyline(e.polyline, { color: col, weight: 2.5, opacity: 0.4, dashArray: dash }).addTo(layer);
     });
   }
-  j.edges.forEach((e) => {
+  (j.edges || []).forEach((e) => {
     const col = (e.color && e.color !== 'null') ? e.color : (COLORS[e.type] || '#fff');
     L.polyline(e.polyline, { color: col, weight: 6, opacity: 0.95 }).addTo(layer);
   });
-  const activeGoalId = j.nodes[j.nodes.length - 1]?.id;
-  const activeStartId = j.nodes[0]?.id;
-  const poiList = (j.all_nodes && j.all_nodes.length ? j.all_nodes : j.nodes.filter((n) => n.label !== 'UserLocation'))
+
+  const activeGoalId = j.nodes?.[j.nodes.length - 1]?.id;
+  const activeStartId = j.nodes?.[0]?.id;
+  const poiList = (j.all_nodes && j.all_nodes.length ? j.all_nodes : (j.nodes || []).filter((n) => n.label !== 'UserLocation'))
     .filter((n) => !n.hidden && n.kind !== 'junction');
+
   poiList.forEach((n) => {
     const isDest = n.id === activeGoalId;
     const isStart = n.id === activeStartId || n.id === selectedStartId;
@@ -142,12 +145,26 @@ async function loadRoute() {
       `<button style="margin:4px 4px 0 0" onclick="window._setStart('${n.id}')">Set as Start</button>` +
       `<button style="margin:4px 0 0 0" onclick="window._setGoal('${n.id}')">Route here</button>`);
   });
-  if (!photoOverlay) map.fitBounds(L.latLngBounds(j.polyline.concat([pos])), { padding: [50, 50], maxZoom: 18 });
-  $('route-title').textContent = `${j.nodes[0].name} → ${j.nodes[j.nodes.length - 1].name}`;
-  $('route-stat').textContent = `${j.total_m} m · snapped ${Math.round(j.snap_m)} m`;
-  $('route-list').innerHTML = j.edges.map((e, i) => `<div><span class="tag" style="color:${COLORS[e.type] || '#fff'}">${e.type}</span> ${j.nodes[i].name} → ${j.nodes[i + 1].name}
-    <span class="stat">${e.dist_m} m · ${e.difficulty} · step_free=${e.step_free} · ${e.source}</span></div>`).join('');
-  $('cypher-code').textContent = j.cypher_executed;
+
+  if (!photoOverlay && j.polyline && j.polyline.length) {
+    map.fitBounds(L.latLngBounds(j.polyline.concat([pos])), { padding: [50, 50], maxZoom: 18 });
+  } else if (!photoOverlay && poiList.length) {
+    map.fitBounds(L.latLngBounds(poiList.map(n => [n.lat, n.lon]).concat([pos])), { padding: [50, 50], maxZoom: 18 });
+  }
+
+  if (j.nodes && j.nodes.length >= 2 && j.edges && j.edges.length) {
+    $('route-title').textContent = `${j.nodes[0].name} → ${j.nodes[j.nodes.length - 1].name}`;
+    $('route-stat').textContent = `${j.total_m} m · snapped ${Math.round(j.snap_m || 0)} m`;
+    $('route-list').innerHTML = j.edges.map((e, i) => `<div><span class="tag" style="color:${COLORS[e.type] || '#fff'}">${e.type}</span> ${j.nodes[i]?.name || '?'} → ${j.nodes[i + 1]?.name || '?'}
+      <span class="stat">${e.dist_m} m · ${e.difficulty} · step_free=${e.step_free} · ${e.source}</span></div>`).join('');
+  } else {
+    const nCount = poiList.length;
+    const eCount = (j.network || []).length;
+    $('route-title').textContent = 'Network loaded (pick Start / Destination)';
+    $('route-stat').textContent = `${nCount} POIs · ${eCount} edges · no path yet`;
+    $('route-list').innerHTML = '<div class="muted">Tap a POI → Route here, or Set as Start</div>';
+  }
+  $('cypher-code').textContent = j.cypher_executed || '';
 }
 window._setStart = (id) => { selectedStartId = id; loadRoute(); };
 window._setGoal = (id) => { selectedGoalId = id; loadRoute(); };
@@ -162,7 +179,6 @@ document.querySelectorAll('#scenario-tabs button').forEach((b) => (b.onclick = (
 $('btn-mobile-recenter').onclick = () => { if (START[scn] && !live) { manual = false; setPos(START[scn].slice()); } map.setView(pos, 17); loadRoute(); };
 $('btn-toggle-cypher').onclick = () => { const b = $('cypher-body'); b.hidden = !b.hidden; $('cypher-chevron').textContent = b.hidden ? '▸' : '▾'; };
 
-/** Paste-anything: decimal, cardinal, DMS, geo:, OSM/GMaps URLs */
 function parseGps(t) {
   if (!t || typeof t !== 'string') return null;
   const s = t.trim();
@@ -368,7 +384,6 @@ $('cam-in').onchange = (e) => {
 }));
 ['a1lat', 'a1lon'].forEach((id) => ($(id).disabled = true));
 
-// Paste-anything on coordinate fields
 ['gps-in', 'a1lat', 'a1lon', 'a2lat', 'a2lon'].forEach((id) => {
   const el = $(id);
   if (!el) return;
