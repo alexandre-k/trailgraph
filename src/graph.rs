@@ -249,9 +249,9 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
     Ok(d)
 }
 
-pub const ROUTE_CYPHER: &str = "MATCH (u {scn: $scn, id: $from_id})\nWITH u\nMATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..20]-(g {scn: $scn})\nWHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)\nWITH p, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m\nORDER BY total_m LIMIT 1\nRETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,\n       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, 0.0 AS snap_m";
+pub const ROUTE_CYPHER: &str = "MATCH (u {scn: $scn, id: $from_id})\nWITH u\nMATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..10]-(g {scn: $scn})\nWHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)\nWITH p, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m\nORDER BY total_m LIMIT 1\nRETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,\n       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, 0.0 AS snap_m";
 
-pub const ROUTE_CYPHER_GPS: &str = "MATCH (u:UserLocation {scn: $scn})\nWITH u, point.distance(point({latitude: u.lat, longitude: u.lon}), point({latitude: $lat, longitude: $lon})) AS snap_m\nORDER BY snap_m LIMIT 1\nMATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..20]-(g {scn: $scn})\nWHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)\nWITH p, snap_m, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m\nORDER BY total_m LIMIT 1\nRETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,\n       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, snap_m";
+pub const ROUTE_CYPHER_GPS: &str = "MATCH (u:UserLocation {scn: $scn})\nWITH u, point.distance(point({latitude: u.lat, longitude: u.lon}), point({latitude: $lat, longitude: $lon})) AS snap_m\nORDER BY snap_m LIMIT 1\nMATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..10]-(g {scn: $scn})\nWHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)\nWITH p, snap_m, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m\nORDER BY total_m LIMIT 1\nRETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,\n       [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, snap_m";
 
 pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goal_id: Option<&str>, from_id: Option<&str>) -> R<J> {
     let step_free = sf.unwrap_or(matches!(scn, "park" | "subway"));
@@ -295,8 +295,12 @@ pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goa
         })
     }).collect();
 
-    let res = conn.query_with_params(cypher, p).map_err(s)?;
-    let (nodes, edges, full, total_m, snap_m) = if let Some(row) = res.rows.first() {
+    let res = conn.query_with_params(cypher, p);
+    if let Err(e) = &res {
+        eprintln!("[route] path query error (returning network only): {e}");
+    }
+    let res_rows = res.map(|r| r.rows).unwrap_or_default();
+    let (nodes, edges, full, total_m, snap_m) = if let Some(row) = res_rows.first() {
         let c: Vec<J> = row.iter().map(vj).collect();
         let (ns, ls, es, ts) = (
             c[0].as_array().cloned().unwrap_or_default(),
@@ -322,8 +326,7 @@ pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goa
         }).collect();
         (nodes, edges, full, c.get(4).cloned().unwrap_or(json!(0)), c.get(5).cloned().unwrap_or(json!(0.0)))
     } else {
-        let you = json!({"id":"scan-you","name":"You (GPS)","kind":"gps","label":"UserLocation","lat":lat,"lon":lon,"goal":false,"scn":scn,"hidden":false});
-        (vec![you], vec![], vec![], json!(0), json!(0.0))
+        (vec![], vec![], vec![], json!(0), json!(0.0))
     };
 
     Ok(json!({
