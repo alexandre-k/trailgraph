@@ -90,7 +90,14 @@ async fn route(State(a): State<App>, Query(q): Query<HashMap<String, String>>) -
         _ => (35.66905, 139.69850),
     };
     let f = |k: &str, d: f64| q.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    match graph::route(&a.db, scn, f("lat", default.0), f("lon", default.1), q.get("step_free").map(|v| v == "1" || v == "true")) {
+    match graph::route(
+        &a.db,
+        scn,
+        f("lat", default.0),
+        f("lon", default.1),
+        q.get("step_free").map(|v| v == "1" || v == "true"),
+        q.get("to").map(|s| s.as_str()),
+    ) {
         Ok(j) => Json(j).into_response(),
         Err(e) => err(StatusCode::NOT_FOUND, e),
     }
@@ -195,57 +202,86 @@ async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
 }
 
 async fn call_vlm(r: &Scan, w: f64, h: f64) -> Result<Extraction, String> {
-    let url = if r.image_base64.starts_with("data:") { r.image_base64.clone() } else { format!("data:image/jpeg;base64,{}", r.image_base64) };
-    let prompt = format!(
-        "Map image {w}x{h}px. List landmarks with pixel positions and the 'You Are Here' marker. Reply ONLY JSON: \
-{{\"landmarks\": [{{\"name\": \"...\", \"type\": \"station|toilet|shelter|checkpoint|exit\", \"px\": [x, y]}}], \"you_are_here_px\": [x, y] or null}}"
-    );
+    let url = if r.image_base64.starts_with("data:") {
+        r.image_base64.clone()
+    } else {
+        format!("data:image/jpeg;base64,{}", r.image_base64)
+    };
+    let prompt = "Find every red numbered circle (1, 2, 3, 4, 5, 6) and train station on this map. \
+For each one, output one line: NAME | X | Y where X and Y are integers from 0 to 1000 (0,0 is top-left, 1000,1000 is bottom-right). \
+Example:\nPin 1 | 850 | 310\nPin 2 | 910 | 860\nTsukada Station | 560 | 180";
+
     let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "smolvlm2-500m-instruct".into());
     let endpoint = std::env::var("VLM_ENDPOINT").unwrap_or_else(|_| LLAMA_URL.into());
-    let body = json!({"model":model,"temperature":0,"max_tokens":1024,
-        "messages":[{"role":"user","content":[{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":url}}]}]});
+    let body = json!({
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 512,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": url}}
+            ]
+        }]
+    });
+
+    eprintln!("[VLM] calling {endpoint} with model={model} ...");
     let c = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_millis(1500))
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(90))
         .build()
         .map_err(|e| e.to_string())?;
-    let v: J = c.post(endpoint).json(&body).send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
-    let t = v["choices"][0]["message"]["content"].as_str().ok_or("no content")?;
-    let (i, j) = (t.find('{').ok_or("no json")?, t.rfind('}').ok_or("no json")?);
-    let v: J = serde_json::from_str(&t[i..=j]).map_err(|e| e.to_string())?;
-    let inb = |a: &J| {
-        a.as_array()
-            .and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]))
-            .filter(|p| (0.0..=w).contains(&p[0]) && (0.0..=h).contains(&p[1]))
-    };
-    let yha = inb(&v["you_are_here_px"]);
-    let mut lms: Vec<(String, String, [f64; 2])> = vec![];
-    for l in v["landmarks"].as_array().ok_or("no landmarks")? {
-        let Some(p) = inb(&l["px"]) else { continue };
-        let ty = l["type"].as_str().unwrap_or("checkpoint");
-        let kind = match ty { "toilet" | "shelter" => "amenity", "station" => "platform", "exit" => "exit", _ => "checkpoint" };
-        let name = l["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(ty);
-        lms.push((name.to_string(), kind.to_string(), p));
+    let resp = c.post(&endpoint).json(&body).send().await.map_err(|e| format!("http send: {e:?}"))?;
+    let status = resp.status();
+    let v: J = resp.json().await.map_err(|e| format!("http json ({status}): {e}"))?;
+    let t = v["choices"][0]["message"]["content"].as_str().ok_or_else(|| format!("no content in {v}"))?;
+    eprintln!("[VLM raw]\n{t}");
+
+    let mut lms: Vec<(String, String, String, [f64; 2])> = vec![];
+    for (idx, line) in t.lines().enumerate() {
+        let parts: Vec<&str> = line.split('|').map(|s| s.trim()).collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let name = parts[0].trim_start_matches(['-', '*', '•', ' ']);
+        let Ok(mut x) = parts[1].parse::<f64>() else { continue };
+        let Ok(mut y) = parts[2].parse::<f64>() else { continue };
+        if x <= 1.0 && y <= 1.0 {
+            x *= w;
+            y *= h;
+        } else if x <= 1000.0 && y <= 1000.0 {
+            x = (x / 1000.0) * w;
+            y = (y / 1000.0) * h;
+        }
+        if name.is_empty() || !(0.0..=w).contains(&x) || !(0.0..=h).contains(&y) {
+            continue;
+        }
+        let kind = if name.contains("駅") || name.to_lowercase().contains("station") {
+            "platform"
+        } else {
+            "checkpoint"
+        };
+        lms.push((format!("p{}", idx + 1), name.to_string(), kind.to_string(), [x, y]));
     }
+
     if lms.len() < 2 {
-        return Err("VLM returned too few landmarks".into());
+        return Err(format!("VLM parsed too few points ({}): {t}", lms.len()));
     }
-    // deterministic edges: each landmark links to its nearest already-connected landmark (spanning tree)
+
+    // Build connected road/path graph across all detected points
     let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     let mut paths = vec![];
     for i in 1..lms.len() {
-        let j = (0..i).min_by(|&x, &y| d(lms[x].2, lms[i].2).total_cmp(&d(lms[y].2, lms[i].2))).unwrap();
-        let (p, q) = (lms[j].2, lms[i].2);
-        paths.push(json!({"from":format!("l{j}"),"to":format!("l{i}"),"kind":"path","difficulty":"easy","step_free":true,
-            "points":[[(p[0]+q[0])/2.0,(p[1]+q[1])/2.0]]}));
+        let j = (0..i).min_by(|&x, &y| d(lms[x].3, lms[i].3).total_cmp(&d(lms[y].3, lms[i].3))).unwrap();
+        paths.push(json!({"from": lms[j].0, "to": lms[i].0, "kind": "path", "difficulty": "easy", "step_free": true, "points": []}));
     }
+
     let js = json!({
-        "landmarks": lms.iter().enumerate().map(|(i,(n,k,p))| json!({"id":format!("l{i}"),"name":n,"type":k,"x":p[0],"y":p[1]})).collect::<Vec<_>>(),
+        "landmarks": lms.iter().map(|(id, n, k, p)| json!({"id": id, "name": n, "type": k, "x": p[0], "y": p[1]})).collect::<Vec<_>>(),
         "paths": paths,
     });
-    let mut ex: Extraction = serde_json::from_value(js).map_err(|e| e.to_string())?;
-    ex.you_are_here_px = yha;
-    Ok(ex)
+    serde_json::from_value(js).map_err(|e| e.to_string())
 }
 
 type Lm = (&'static str, &'static str, &'static str, f64, f64);

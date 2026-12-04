@@ -267,22 +267,22 @@ pub fn seed_demo(db: &Database) -> R<Vec<String>> {
 pub const ROUTE_CYPHER: &str = "MATCH (u:UserLocation {scn: $scn})
 WITH u, point.distance(point({latitude: u.lat, longitude: u.lon}), point({latitude: $lat, longitude: $lon})) AS snap_m
 ORDER BY snap_m LIMIT 1
-MATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..8]->(g {goal: true, scn: $scn})
-WHERE ALL(r IN rels WHERE r.difficulty IN $allowed AND (r.step_free OR NOT $step_free))
+MATCH p = (u)-[rels:PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..12]-(g {scn: $scn})
+WHERE ($goal_id <> '' AND g.id = $goal_id) OR ($goal_id = '' AND g.goal = true)
 WITH p, snap_m, reduce(t = 0, r IN rels | t + r.dist_m) AS total_m
 ORDER BY total_m LIMIT 1
 RETURN [x IN nodes(p) | properties(x)] AS nodes, [x IN nodes(p) | labels(x)[0]] AS labels,
        [r IN relationships(p) | properties(r)] AS edges, [r IN relationships(p) | type(r)] AS types, total_m, snap_m";
 
-pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>) -> R<J> {
+pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>, goal_id: Option<&str>) -> R<J> {
     let step_free = sf.unwrap_or(matches!(scn, "park" | "subway"));
+    let gid = goal_id.unwrap_or("");
     let mut conn = db.connect().map_err(s)?;
     let mut p = BTreeMap::new();
     p.insert("scn".into(), Value::String(Arc::from(scn)));
     p.insert("lat".into(), Value::Float(lat));
     p.insert("lon".into(), Value::Float(lon));
-    p.insert("step_free".into(), Value::Bool(step_free));
-    p.insert("allowed".into(), jv(&json!(["easy", "moderate"])));
+    p.insert("goal_id".into(), Value::String(Arc::from(gid)));
     let res = conn.query_with_params(ROUTE_CYPHER, p).map_err(s)?;
     let row = res.rows.first().ok_or("no route found for scenario")?;
     let c: Vec<J> = row.iter().map(vj).collect();
@@ -300,14 +300,30 @@ pub fn route(db: &Database, scn: &str, lat: f64, lon: f64, sf: Option<bool>) -> 
                    "step_free":e["step_free"],"source":e["source"],"polyline":pl})
         })
         .collect();
+
+    // Fetch all landmarks in this scenario so the UI can render every POI & let the user tap any destination
+    let mut ap = BTreeMap::new();
+    ap.insert("scn".into(), Value::String(Arc::from(scn)));
+    let all_res = conn
+        .query_with_params("MATCH (n {scn: $scn}) WHERE NOT n:UserLocation RETURN properties(n) AS props, labels(n)[0] AS lbl", ap)
+        .map_err(s)?;
+    let all_nodes: Vec<J> = all_res
+        .rows
+        .iter()
+        .map(|r| {
+            let mut obj = vj(&r[0]);
+            obj["label"] = vj(&r[1]);
+            obj
+        })
+        .collect();
+
     let executed = ROUTE_CYPHER
         .replace("$scn", &format!("'{scn}'"))
         .replace("$lat", &lat.to_string())
         .replace("$lon", &lon.to_string())
-        .replace("$step_free", &step_free.to_string())
-        .replace("$allowed", "['easy','moderate']");
-    Ok(json!({"scenario":scn,"nodes":nodes,"edges":edges,"polyline":full,"total_m":c[4],"snap_m":c[5],
-              "cypher":ROUTE_CYPHER,"cypher_executed":executed}))
+        .replace("$goal_id", &format!("'{gid}'"));
+    Ok(json!({"scenario":scn,"nodes":nodes,"all_nodes":all_nodes,"edges":edges,"polyline":full,"total_m":c[4],"snap_m":c[5],
+              "cypher":ROUTE_CYPHER,"cypher_executed":executed,"step_free":step_free}))
 }
 
 // ---------- scan insert ----------
@@ -333,13 +349,10 @@ pub struct Pa {
 pub struct Extraction {
     pub landmarks: Vec<Lm>,
     pub paths: Vec<Pa>,
-    /// Pixel of a detected 現在地 / "You Are Here" marker (filled by the caller, not by serde).
     #[serde(skip)]
     pub you_are_here_px: Option<[f64; 2]>,
 }
 
-/// Convert pixel landmarks/paths to GPS and commit (replacing the previous scan) in one transaction.
-/// `goal`: Some("elevator"|"exit") picks the nearest landmark of that kind to `a1_gps` as the goal.
 pub fn insert_scanned_graph(db: &Database, ex: &Extraction, aff: &Affine, a1_gps: (f64, f64), source: &str, goal: Option<&str>) -> R<Vec<String>> {
     let sc = "scan";
     let g = |x: f64, y: f64| aff.apply((x, y));
@@ -359,12 +372,12 @@ pub fn insert_scanned_graph(db: &Database, ex: &Extraction, aff: &Affine, a1_gps
     let d1 = |x: &N| haversine((x.lat, x.lon), a1_gps);
     let nearest = |k: &str| nodes.iter().enumerate().filter(|(_, x)| x.kind == k).min_by(|a, b| d1(a.1).total_cmp(&d1(b.1))).map(|(i, _)| i);
     let gi = goal
-        .and_then(nearest)
+        .and_then(|g| nodes.iter().position(|x| x.id == g || x.name == g).or_else(|| nearest(g)))
         .or_else(|| nodes.iter().position(|x| x.label == "Amenity"))
-        .unwrap_or(nodes.len() - 1);
+        .unwrap_or(0);
     nodes[gi].goal = true;
     let first = nodes.iter().min_by(|a, b| d1(a).total_cmp(&d1(b))).map(|x| x.id.clone()).unwrap();
-    nodes.push(n(sc, "UserLocation", "scan-you", "You: Anchor 1", "gps", a1_gps.0, a1_gps.1, false));
+    nodes.push(n(sc, "UserLocation", "scan-you", "You (GPS)", "gps", a1_gps.0, a1_gps.1, false));
     let mut edges = vec![e(sc, "PATH_TO", "scan-you", &first, &[], "easy", true, source)];
     for p in &ex.paths {
         let typ = match p.kind.as_deref().unwrap_or("path") {

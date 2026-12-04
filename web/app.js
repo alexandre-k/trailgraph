@@ -11,7 +11,7 @@ const map = L.map('map', { zoomControl: false }).setView(pos, 17);
 const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' });
 const streetLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO' });
 map.createPane('photo'); map.getPane('photo').style.zIndex = 250;
-let photoOverlay = null, viewMode = 'photo', photoOpacity = 0.85;
+let photoOverlay = null, viewMode = 'map', photoOpacity = 0.85;
 function applyView() {
   [[satLayer, 'sat'], [streetLayer, 'map']].forEach(([l, m]) => (viewMode === m ? l.addTo(map) : l.remove()));
   document.querySelectorAll('#view-switch button').forEach((b) => b.classList.toggle('on', b.dataset.view === viewMode));
@@ -22,13 +22,54 @@ $('photo-opacity').oninput = (e) => { photoOpacity = e.target.value / 100; $('ph
 // place the calibrated photo: affine maps px->GPS; corners (0,0),(w,0),(0,h) give a rotated/scaled image
 const loadedLayers = [];
 function showPhoto(dataUrl, w, h, p1, g1, p2, g2) {
+  window._lastPhoto = { dataUrl, w, h, p1, g1, p2, g2 };
   if (photoOverlay) { photoOverlay.remove(); photoOverlay = null; }
   const f = affine(p1, g1, p2, g2);
   const tl = f([0, 0]), tr = f([w, 0]), bl = f([0, h]);
   if (L.ImageOverlay.Rotated) photoOverlay = L.imageOverlay.rotated(dataUrl, L.latLng(tl), L.latLng(tr), L.latLng(bl), { opacity: photoOpacity, pane: 'photo' });
   else photoOverlay = L.imageOverlay(dataUrl, L.latLngBounds(bl, tr), { opacity: photoOpacity, pane: 'photo' });
   photoOverlay.addTo(map);
+  viewMode = 'photo';
   applyView();
+}
+const SAVED_SCAN_KEY = 'tg_saved_scan_v1';
+
+function saveCalibState(state) {
+  try {
+    localStorage.setItem(SAVED_SCAN_KEY, JSON.stringify(state));
+  } catch (e) {
+    console.warn('Could not persist scan state to localStorage:', e);
+  }
+}
+
+function loadCalibState() {
+  try {
+    return JSON.parse(localStorage.getItem(SAVED_SCAN_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+function restoreCalibState() {
+  const s = loadCalibState();
+  if (!s || !s.dataUrl) return;
+  window._savedBody = s.body;
+  // Restore modal inputs & preview image so re-scanning is 1 click
+  if (s.a1) { $('a1lat').value = s.a1[0]; $('a1lon').value = s.a1[1]; }
+  if (s.a2) { $('a2lat').value = s.a2[0]; $('a2lon').value = s.a2[1]; }
+  if (s.mpp) $('mpp').value = s.mpp;
+  img.onload = () => {
+    if (s.rawPins) { pins[0] = s.rawPins[0]; pins[1] = s.rawPins[1]; drawPins(); }
+  };
+  img.src = s.dataUrl;
+
+  // Restore photo overlay on the main Leaflet map immediately
+  if (s.p1 && s.g1 && s.p2 && s.g2) {
+    showPhoto(s.dataUrl, s.w, s.h, s.p1, s.g1, s.p2, s.g2);
+    START.scan = s.g1;
+    $('tab-scan').style.display = '';
+    selectScn('scan');
+  }
 }
 const puck = L.marker(pos, { icon: L.divIcon({ className: '', html: '<div class="puck" title="You Are Here"></div>', iconSize: [16, 16] }), zIndexOffset: 1000 }).addTo(map);
 
@@ -73,9 +114,13 @@ function offlineScan(ex, p1, g1, p2, g2, goal) {
 }
 
 // ---- routing ----
+let selectedGoalId = '';
+
+// ---- routing ----
 async function loadRoute() {
   $('map-chip-text').textContent = scn.toUpperCase() + ' · You Are Here ' + pos[0].toFixed(5) + ', ' + pos[1].toFixed(5) + (offline ? ' · OFFLINE' : '');
-  let r = offline ? null : await api(`/api/route?scenario=${scn}&lat=${pos[0]}&lon=${pos[1]}${scn === 'scan' && goalPref === 'elevator' ? '&step_free=1' : ''}`);
+  const toParam = scn === 'scan' && selectedGoalId ? `&to=${encodeURIComponent(selectedGoalId)}` : '';
+  let r = offline ? null : await api(`/api/route?scenario=${scn}&lat=${pos[0]}&lon=${pos[1]}${scn === 'scan' && goalPref === 'elevator' ? '&step_free=1' : ''}${toParam}`);
   if (!r) {
     offline = true;
     $('map-chip-text').textContent += ' · OFFLINE';
@@ -88,8 +133,29 @@ async function loadRoute() {
   if (!r.ok) { $('route-list').textContent = j.error; return; }
   layer = L.layerGroup().addTo(map);
   j.edges.forEach((e) => L.polyline(e.polyline, { color: COLORS[e.type] || '#fff', weight: 5, opacity: 0.95 }).addTo(layer));
-  j.nodes.forEach((n) => L.circleMarker([n.lat, n.lon], { radius: 6, color: '#fff', weight: 2, fillColor: n.goal ? '#10B981' : '#18181B', fillOpacity: 1 }).bindTooltip(`${n.name} (${n.label})`).addTo(layer));
-  map.fitBounds(L.latLngBounds(j.polyline.concat([pos])), { padding: [50, 50], maxZoom: 18 });
+
+  const activeGoalId = j.nodes[j.nodes.length - 1]?.id;
+  const poiList = (j.all_nodes && j.all_nodes.length ? j.all_nodes : j.nodes.filter((n) => n.label !== 'UserLocation'));
+  poiList.forEach((n) => {
+    const isDest = n.id === activeGoalId;
+    const m = L.circleMarker([n.lat, n.lon], {
+      radius: isDest ? 9 : 7,
+      color: '#fff',
+      weight: 2,
+      fillColor: isDest ? '#10B981' : '#EF4444',
+      fillOpacity: 0.95,
+    })
+      .bindTooltip(`${n.name}${isDest ? ' [DESTINATION]' : ' (tap to route here)'}`, { permanent: true, direction: 'top', offset: [0, -6] })
+      .addTo(layer);
+    m.on('click', () => {
+      selectedGoalId = n.id;
+      loadRoute();
+    });
+  });
+
+  if (!photoOverlay) {
+    map.fitBounds(L.latLngBounds(j.polyline.concat([pos])), { padding: [50, 50], maxZoom: 18 });
+  }
   $('route-title').textContent = `${j.nodes[0].name} → ${j.nodes[j.nodes.length - 1].name}`;
   $('route-stat').textContent = `${j.total_m} m · snapped ${Math.round(j.snap_m)} m`;
   $('route-list').innerHTML = j.edges.map((e, i) => `<div><span class="tag" style="color:${COLORS[e.type]}">${e.type}</span> ${j.nodes[i].name} → ${j.nodes[i + 1].name}
@@ -225,23 +291,48 @@ async function runScan(quick) {
     api_key: $('api-key').value, img_w: c.width, img_h: c.height, sample: sampleId,
   };
   msg('scanning…');
-  const r = offline ? null : await post('/api/scan-map', body, 130000);
-  if (!r) return scanOffline(body, S);
+  const r = await post('/api/scan-map', body, 130000);
+  if (!r) { offline = true; return scanOffline(body, S); }
+  offline = false;
   const j = r.j;
   if (!r.ok) { msg(j.error); credits(); return; }
   if (j.you_are_here_px) { pins[0] = [j.you_are_here_px[0] / S, j.you_are_here_px[1] / S]; drawPins(); }
   if (j.needs_pin2) { msg(`現在地 found → Pin 1 snapped. Tap Pin 2 on the photo (+ satellite), or set m/px, then Scan.`); credits(); return; }
-  msg(`engine=${j.engine} · ${j.landmarks} landmarks · ${j.paths} paths${j.you_are_here_px ? ' · 現在地 auto-pinned' : ''}`);
+  msg(`engine=${j.engine} · ${j.landmarks} landmarks · ${j.paths} paths`);
   $('scan-diff').style.display = 'block'; $('scan-diff').textContent = j.cypher_diff.join('\n');
   $('cypher-code').textContent = j.cypher_diff.join('\n');
   credits();
+  selectedGoalId = '';
+  const p1Used = j.anchor1_px || body.anchor1_px;
+  placePhoto(body, p1Used);
+  // Clear calibration pins & close modal so only detected POIs + live GPS puck show on the map
+  pins[0] = pins[1] = null;
+  drawPins();
+  if (calLayer) calLayer.clearLayers();
+  $('modal').classList.remove('open');
   START.scan = body.anchor1_gps; $('tab-scan').style.display = ''; selectScn('scan');
-  placePhoto(body, j.anchor1_px || body.anchor1_px);
 }
 function placePhoto(body, p1) {
   let p2 = body.anchor2_px, g2 = body.anchor2_gps;
-  if (!p2) { p2 = [p1[0] + 100, p1[1]]; g2 = [body.anchor1_gps[0], body.anchor1_gps[1] + (100 * body.scale_m_per_px) / (111320 * Math.cos(body.anchor1_gps[0] * Math.PI / 180))]; }
+  if (!p2) {
+    p2 = [p1[0] + 100, p1[1]];
+    g2 = [body.anchor1_gps[0], body.anchor1_gps[1] + (100 * body.scale_m_per_px) / (111320 * Math.cos(body.anchor1_gps[0] * Math.PI / 180))];
+  }
   showPhoto(body.image_base64, body.img_w, body.img_h, p1, body.anchor1_gps, p2, g2);
+  saveCalibState({
+    dataUrl: body.image_base64,
+    w: body.img_w,
+    h: body.img_h,
+    p1,
+    g1: body.anchor1_gps,
+    p2,
+    g2,
+    a1: [$('a1lat').value, $('a1lon').value],
+    a2: [$('a2lat').value, $('a2lon').value],
+    mpp: $('mpp').value,
+    rawPins: [pins[0], pins[1]],
+    body,
+  });
 }
 async function scanOffline(body, S) {
   const ex = sampleId && (await sample()).samples[sampleId];
@@ -278,6 +369,9 @@ $('cam-in').onchange = (e) => {
 }));
 
 ['a1lat', 'a1lon'].forEach((id) => ($(id).disabled = true)); // on-site default: Pin 1 locked to GPS
-loadRoute().then(credits);
+loadRoute().then(() => {
+  credits();
+  restoreCalibState();
+});
 
 applyView();
