@@ -15,16 +15,13 @@ import { loadRoute, refreshCredits, fetchMapsList } from "./graph-api.js";
 import {
   parseCoordinateText,
   initCrosshairViewer,
-  initCalibrationMap,
   openTransposeView,
   closeTransposeView,
   restoreCalibrationState,
   setUserPositionWithSync,
   setPhotoActivePin,
-  setSatActivePin,
   updatePinSummaries,
   updateCalibrationStatus,
-  placeCalibrationMarker,
   viewportCenterToImagePixels,
 } from "./calibration-ui.js";
 import { runMapScan, loadPhotoFile } from "./map-scanner.js";
@@ -147,10 +144,10 @@ function formatHistoryTime(ts) {
 
 function escapeHtml(str) {
   return String(str)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/&/g, "&")
+    .replace(/</g, "<")
+    .replace(/>/g, ">")
+    .replace(/"/g, """);
 }
 
 function renderHistoryList() {
@@ -245,7 +242,6 @@ function wireTransposeNav() {
   if (go)
     go.onclick = () => {
       openTransposeView();
-      initCalibrationMap();
       restoreCalibrationState();
     };
   const close = $("btn-close-transpose");
@@ -281,9 +277,7 @@ function wireCalibration() {
     initialScale: 1,
   });
 
-  initCalibrationMap();
   setPhotoActivePin(1);
-  setSatActivePin(2);
 
   const setPhoto = $("btn-set-photo-pin");
   if (setPhoto)
@@ -309,43 +303,27 @@ function wireCalibration() {
         marker.style.top = pos.top + "%";
         marker.classList.remove("hidden");
       }
-      setPhotoActivePin(pin === 1 ? 2 : 1);
-      updateCalibrationStatus();
+      updatePinSummaries();
+      const other = pin === 1 ? 2 : 1;
+      if (!appState.photoPinPixels[other - 1]) setPhotoActivePin(other);
+      else setPhotoActivePin(pin);
     };
 
-  const setSat = $("btn-set-sat-pin");
-  if (setSat)
-    setSat.onclick = () => {
-      const calibMap = appState.calibrationMap || initCalibrationMap();
-      if (!calibMap) return;
-      const center = calibMap.getCenter();
-      const pin = appState.activeSatPin;
-      const latLng = [center.lat, center.lng];
-      appState.pinGps[pin - 1] = latLng;
-      placeCalibrationMarker(pin - 1, latLng);
-      if (pin === 1) setUserPosition(latLng);
-      updatePinSummaries();
-      setSatActivePin(pin === 1 ? 2 : 1);
-    };
+  function selectPinForPhotoEdit(pin) {
+    setPhotoActivePin(pin);
+    const px = appState.photoPinPixels[pin - 1];
+    const img = $("calib-photo-img");
+    if (px && img && img.naturalWidth && photoViewer) {
+      const leftPct = (px[0] / img.naturalWidth) * 100;
+      const topPct = (px[1] / img.naturalHeight) * 100;
+      photoViewer.centerOnPercent(leftPct, topPct);
+    }
+  }
 
   const edit1 = $("edit-pin1-btn");
-  if (edit1)
-    edit1.onclick = () => {
-      setPhotoActivePin(1);
-      setSatActivePin(1);
-      if (appState.pinGps[0] && appState.calibrationMap) {
-        appState.calibrationMap.setView(appState.pinGps[0], 18);
-      }
-    };
+  if (edit1) edit1.onclick = () => selectPinForPhotoEdit(1);
   const edit2 = $("edit-pin2-btn");
-  if (edit2)
-    edit2.onclick = () => {
-      setPhotoActivePin(2);
-      setSatActivePin(2);
-      if (appState.pinGps[1] && appState.calibrationMap) {
-        appState.calibrationMap.setView(appState.pinGps[1], 18);
-      }
-    };
+  if (edit2) edit2.onclick = () => selectPinForPhotoEdit(2);
 
   const resync = $("btn-resync-gps");
   if (resync)
@@ -360,59 +338,54 @@ function wireCalibration() {
           appState.pinGps[0] = latLng;
           setUserPosition(latLng);
           updatePinSummaries();
-          if (appState.calibrationMap) {
-            appState.calibrationMap.setView(latLng, 17);
-            placeCalibrationMarker(0, latLng);
-          }
         },
         (err) => setStatusLine("GPS: " + (err.message || err.code)),
         { enableHighAccuracy: true, timeout: 12000 },
       );
     };
 
-  const paste1 = $("btn-paste-pin1");
-  if (paste1)
-    paste1.onclick = async () => {
-      try {
-        const text = await navigator.clipboard.readText();
-        if (text) {
-          $("pin1-smart").value = text.trim();
-          applyPin1Smart();
+  function wireSmartInput(inputId, pasteId, clearId, pinIndex) {
+    const apply = () => {
+      const el = $(inputId);
+      const text = (el && el.value) || "";
+      const parsed = parseCoordinateText(text);
+      if (parsed) {
+        appState.pinGps[pinIndex] = parsed;
+        if (pinIndex === 0) setUserPosition(parsed);
+        updatePinSummaries();
+      }
+    };
+    const pasteBtn = $(pasteId);
+    if (pasteBtn)
+      pasteBtn.onclick = async () => {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text && $(inputId)) {
+            $(inputId).value = text.trim();
+            apply();
+          }
+        } catch {
+          setStatusLine("Clipboard blocked — paste into the field");
         }
-      } catch {
-        setStatusLine("Clipboard blocked — paste into the field");
-      }
-    };
-
-  const clear1 = $("clear-pin1");
-  if (clear1)
-    clear1.onclick = () => {
-      if ($("pin1-smart")) $("pin1-smart").value = "";
-      appState.pinGps[0] = null;
-      updatePinSummaries();
-    };
-
-  function applyPin1Smart() {
-    const text = ($("pin1-smart") && $("pin1-smart").value) || "";
-    const parsed = parseCoordinateText(text);
-    if (parsed) {
-      appState.pinGps[0] = parsed;
-      setUserPosition(parsed);
-      updatePinSummaries();
-      if (appState.calibrationMap) {
-        appState.calibrationMap.setView(parsed, 17);
-        placeCalibrationMarker(0, parsed);
-      }
+      };
+    const clearBtn = $(clearId);
+    if (clearBtn)
+      clearBtn.onclick = () => {
+        if ($(inputId)) $(inputId).value = "";
+        appState.pinGps[pinIndex] = null;
+        updatePinSummaries();
+      };
+    const input = $(inputId);
+    if (input) {
+      input.onchange = apply;
+      input.onkeydown = (event) => {
+        if (event.key === "Enter") apply();
+      };
     }
   }
 
-  const smart = $("pin1-smart");
-  if (smart) {
-    smart.onchange = applyPin1Smart;
-    smart.onkeydown = (event) => {
-      if (event.key === "Enter") applyPin1Smart();
-    };
-  }
+  wireSmartInput("pin1-smart", "btn-paste-pin1", "clear-pin1", 0);
+  wireSmartInput("pin2-smart", "btn-paste-pin2", "clear-pin2", 1);
 
   const adv = $("btn-advanced");
   if (adv)
@@ -441,16 +414,15 @@ function wireCalibration() {
       }
       if ($("photo-status")) $("photo-status").textContent = "No image yet";
       if ($("pin1-smart")) $("pin1-smart").value = "";
+      if ($("pin2-smart")) $("pin2-smart").value = "";
       if ($("mpp")) $("mpp").value = "";
       if ($("api-key")) $("api-key").value = "";
       if ($("scan-msg")) $("scan-msg").textContent = "";
-      if (appState.calibrationMarkers) appState.calibrationMarkers.clearLayers();
       if (photoViewer) photoViewer.reset();
       if (appState.userPosition)
         appState.pinGps[0] = appState.userPosition.slice();
       updatePinSummaries();
       setPhotoActivePin(1);
-      setSatActivePin(2);
     };
 
   const fileIn = $("file-in");
