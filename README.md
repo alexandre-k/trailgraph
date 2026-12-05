@@ -38,3 +38,8 @@ MATCH (a)-[r]->(b) WHERE r.step_free = false RETURN a.name, type(r), b.name, r.d
 -- scanned graph
 MATCH (n {scn:'scan'}) RETURN labels(n)[0], n.name, n.lat, n.lon;
 ```
+
+## Layout
+- `src/graph/`: Relate graph layer (`types_and_helpers`, `seed_demo`, `routing`, `scan_insert`)
+- `web/js/`: frontend ES modules (`main.js` entry, `state`, `map-view`, `graph-api`, `calibration-ui`, `map-scanner`)
+- See `ARCHITECTURE.md` for the full context map and `STATUS.md` for current progress.
