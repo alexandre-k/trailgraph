@@ -1,69 +1,76 @@
 /**
- * Backend API clients and route loading (sample-graph offline fallback).
+ * Backend fetch helpers, route drawing, offline sample-graph fallback.
  */
 
 import {
   $,
-  API_BASE,
   appState,
+  API_BASE,
   EDGE_TYPE_COLORS,
   PATH_KIND_COLORS,
+  setStatusLine,
 } from "./state.js";
 import { map, puck } from "./map-view.js";
 
-export async function fetchJson(path, fetchOptions = {}) {
+export async function postJson(path, body, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const httpResponse = await fetch(API_BASE + path, {
-      ...fetchOptions,
-      signal: AbortSignal.timeout(fetchOptions.timeout || 15000),
+    const response = await fetch(API_BASE + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
     });
-    if (!(httpResponse.headers.get("content-type") || "").includes("json"))
-      return null;
-    appState.isOffline = false;
-    return { ok: httpResponse.ok, json: await httpResponse.json() };
-  } catch (error) {
+    const json = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, json };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function getJson(path) {
+  try {
+    const response = await fetch(API_BASE + path);
+    const json = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, json };
+  } catch {
     return null;
   }
 }
 
-export const postJson = (path, body, timeout) =>
-  fetchJson(path, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-    timeout,
-  });
-
 export async function refreshCredits() {
-  const creditsResponse = await fetchJson("/api/billing/credits");
-  if ($("scans-left"))
-    $("scans-left").textContent = creditsResponse
-      ? creditsResponse.json.credits
-      : "∞";
+  return getJson("/api/billing/credits");
+}
+
+export async function fetchMapsList() {
+  const result = await getJson("/api/maps");
+  if (result && result.ok && Array.isArray(result.json)) return result.json;
+  if (result && result.ok && result.json && Array.isArray(result.json.maps)) {
+    return result.json.maps;
+  }
+  return null;
 }
 
 export async function loadRoute() {
-  if ($("map-chip-text"))
-    $("map-chip-text").textContent =
-      appState.activeScenario + (appState.isOffline ? " · offline" : "");
-  const stepFree = $("chk-step-free") && $("chk-step-free").checked;
-  const fromParam = appState.selectedStartId
-    ? `&from=${encodeURIComponent(appState.selectedStartId)}`
-    : "";
-  const toParam = appState.selectedGoalId
-    ? `&to=${encodeURIComponent(appState.selectedGoalId)}`
-    : "";
-  const query = `/api/route?scenario=${encodeURIComponent(appState.activeScenario)}&lat=${appState.userPosition[0]}&lon=${appState.userPosition[1]}${stepFree ? "&step_free=1" : ""}${fromParam}${toParam}`;
-  let routeResponse = await fetchJson(query);
+  const params = new URLSearchParams();
+  params.set("scenario", appState.activeScenario || "park");
+  params.set("lat", String(appState.userPosition[0]));
+  params.set("lon", String(appState.userPosition[1]));
+  if (appState.selectedStartId) params.set("from", appState.selectedStartId);
+  if (appState.selectedGoalId) params.set("to", appState.selectedGoalId);
+
+  let routeResponse = await getJson("/api/route?" + params.toString());
   if (!routeResponse) {
     appState.isOffline = true;
     if (!appState.cachedSampleGraph) {
       try {
-        appState.cachedSampleGraph = await fetch("sample-graph.json").then(
-          (response) => response.json(),
-        );
-      } catch (error) {
-        appState.cachedSampleGraph = null;
+        const sampleRes = await fetch("sample-graph.json");
+        appState.cachedSampleGraph = await sampleRes.json();
+      } catch {
+        /* ignore */
       }
     }
     if (appState.cachedSampleGraph) {
@@ -78,20 +85,23 @@ export async function loadRoute() {
         json: { error: "server unreachable — is cargo run active?" },
       };
     }
+  } else {
+    appState.isOffline = false;
   }
+
   const routeJson = routeResponse.json;
   if (!routeResponse.ok) {
-    if ($("status"))
-      $("status").textContent =
-        (routeJson && routeJson.error) || "route failed";
+    setStatusLine((routeJson && routeJson.error) || "route failed");
     return;
   }
+
   if (appState.routeLayer) {
     map.removeLayer(appState.routeLayer);
     appState.routeLayer = null;
   }
   appState.routeLayer = L.layerGroup().addTo(map);
   const activeStartNodeId = routeJson.start_id || null;
+
   (routeJson.network || []).forEach((edge) => {
     const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
     if (latlngs.length < 2) return;
@@ -104,36 +114,45 @@ export async function loadRoute() {
       appState.routeLayer,
     );
   });
+
   (routeJson.edges || []).forEach((edge) => {
     const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
     if (latlngs.length < 2) return;
-    L.polyline(latlngs, { color: "#F59E0B", weight: 6, opacity: 0.95 }).addTo(
-      appState.routeLayer,
-    );
+    L.polyline(latlngs, {
+      color: "#F97316",
+      weight: 5.5,
+      opacity: 0.95,
+    }).addTo(appState.routeLayer);
   });
+
   (routeJson.nodes || []).forEach((node) => {
     if (node.id === "user") return;
     const isStart =
       node.id === activeStartNodeId || node.id === appState.selectedStartId;
+    const isGoal = !!node.goal;
     const marker = L.circleMarker([node.lat, node.lon], {
-      radius: node.goal || isStart ? 8 : 5,
-      color: node.goal ? "#EF4444" : isStart ? "#10B981" : "#0EA5E9",
-      fillColor: node.goal ? "#FCA5A5" : isStart ? "#6EE7B7" : "#7DD3FC",
+      radius: isGoal || isStart ? 8 : 5,
+      color: isGoal ? "#06B6D4" : isStart ? "#F97316" : "#38BDF8",
+      fillColor: isGoal ? "#22D3EE" : isStart ? "#FB923C" : "#7DD3FC",
       fillOpacity: 0.9,
       weight: 2,
     }).addTo(appState.routeLayer);
-    marker.bindPopup((node.name || node.id) + (node.goal ? " (goal)" : ""));
+    marker.bindPopup((node.name || node.id) + (isGoal ? " (goal)" : ""));
     marker.on("click", () => {
       appState.selectedGoalId = node.id;
       loadRoute();
     });
   });
+
   puck.setLatLng(appState.userPosition);
-  if ($("status")) {
-    $("status").textContent =
-      (routeJson.total_m != null ? routeJson.total_m + " m" : "") +
-      (routeJson.snap_m != null ? " · snap " + routeJson.snap_m + " m" : "");
-  }
-  if (routeJson.cypher && $("cypher-out"))
+
+  const statusParts = [];
+  if (routeJson.total_m != null) statusParts.push(routeJson.total_m + " m");
+  if (routeJson.snap_m != null) statusParts.push("snap " + routeJson.snap_m + " m");
+  if (appState.isOffline) statusParts.push("offline");
+  setStatusLine(statusParts.join(" · ") || "");
+
+  if (routeJson.cypher && $("cypher-out")) {
     $("cypher-out").textContent = routeJson.cypher;
+  }
 }
