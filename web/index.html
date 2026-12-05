@@ -1,143 +1,289 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>TrailGraph</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <style>
-    :root {
-      --bg: #0b1220;
-      --panel: #111827;
-      --text: #e5e7eb;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --red: #f87171;
-    }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
-    #map { position: absolute; inset: 0; }
-    .topbar, .bottombar {
-      position: absolute; left: 0; right: 0; z-index: 1000;
-      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
-      padding: 8px 10px; background: rgba(11, 18, 32, 0.88); backdrop-filter: blur(6px);
-    }
-    .topbar { top: 0; }
-    .bottombar { bottom: 0; }
-    button, .chip {
-      border: 1px solid #334155; background: #1e293b; color: var(--text);
-      border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px;
-    }
-    button.on, .chip.on { border-color: var(--accent); color: var(--accent); }
-    input, select {
-      background: #0f172a; border: 1px solid #334155; color: var(--text);
-      border-radius: 8px; padding: 6px 8px; font-size: 13px;
-    }
-    #status, #scan-msg, #photo-status { color: var(--muted); font-size: 12px; }
-    #modal {
-      display: none; position: absolute; inset: 0; z-index: 2000;
-      background: rgba(0,0,0,0.55); padding: 16px;
-    }
-    #modal.open { display: flex; align-items: center; justify-content: center; }
-    .modal-card {
-      width: min(960px, 100%); max-height: 92vh; overflow: auto;
-      background: var(--panel); border: 1px solid #334155; border-radius: 12px; padding: 14px;
-    }
-    #calib-wrap { position: relative; display: inline-block; max-width: 100%; }
-    #calib-photo-img { max-width: 100%; display: none; }
-    .cpin {
-      position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px;
-      border-radius: 50%; color: #041016; font-size: 12px; font-weight: 700;
-      display: grid; place-items: center; pointer-events: none;
-    }
-    #calib-map { height: 220px; border-radius: 8px; margin-top: 8px; }
-    .puck {
-      width: 14px; height: 14px; border-radius: 50%;
-      background: #22d3ee; border: 2px solid #fff; box-shadow: 0 0 0 4px rgba(34,211,238,0.35);
-    }
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-  <div class="topbar">
-    <div id="scenario-tabs">
-      <button data-scn="park" class="on">Park</button>
-      <button data-scn="ski">Ski</button>
-      <button data-scn="forest">Forest</button>
-      <button data-scn="subway">Subway</button>
-      <button data-scn="scan" id="tab-scan" style="display:none">Scan</button>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>TrailGraph</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+    <style>
+      :root {
+        --bg: #0b1220;
+        --panel: #111827;
+        --text: #e5e7eb;
+        --muted: #94a3b8;
+        --accent: #38bdf8;
+        --red: #f87171;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, sans-serif;
+      }
+      #map {
+        position: absolute;
+        inset: 0;
+      }
+      .topbar,
+      .bottombar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        z-index: 1000;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        background: rgba(11, 18, 32, 0.88);
+        backdrop-filter: blur(6px);
+      }
+      .topbar {
+        top: 0;
+      }
+      .bottombar {
+        bottom: 0;
+      }
+      button,
+      .chip {
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: var(--text);
+        border-radius: 8px;
+        padding: 6px 10px;
+        cursor: pointer;
+        font-size: 13px;
+      }
+      button.on,
+      .chip.on {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      input,
+      select {
+        background: #0f172a;
+        border: 1px solid #334155;
+        color: var(--text);
+        border-radius: 8px;
+        padding: 6px 8px;
+        font-size: 13px;
+      }
+      #status,
+      #scan-msg,
+      #photo-status {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #modal {
+        display: none;
+        position: absolute;
+        inset: 0;
+        z-index: 2000;
+        background: rgba(0, 0, 0, 0.55);
+        padding: 16px;
+      }
+      #modal.open {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .modal-card {
+        width: min(960px, 100%);
+        max-height: 92vh;
+        overflow: auto;
+        background: var(--panel);
+        border: 1px solid #334155;
+        border-radius: 12px;
+        padding: 14px;
+      }
+      #calib-wrap {
+        position: relative;
+        display: inline-block;
+        max-width: 100%;
+      }
+      #calib-photo-img {
+        max-width: 100%;
+        display: none;
+      }
+      .cpin {
+        position: absolute;
+        width: 22px;
+        height: 22px;
+        margin: -11px 0 0 -11px;
+        border-radius: 50%;
+        color: #041016;
+        font-size: 12px;
+        font-weight: 700;
+        display: grid;
+        place-items: center;
+        pointer-events: none;
+      }
+      #calib-map {
+        height: 220px;
+        border-radius: 8px;
+        margin-top: 8px;
+      }
+      .puck {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #22d3ee;
+        border: 2px solid #fff;
+        box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.35);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <div class="topbar">
+      <div id="scenario-tabs">
+        <button data-scn="park" class="on">Park</button>
+        <button data-scn="ski">Ski</button>
+        <button data-scn="forest">Forest</button>
+        <button data-scn="subway">Subway</button>
+        <button data-scn="scan" id="tab-scan" style="display: none">
+          Scan
+        </button>
+      </div>
+      <div id="view-switch">
+        <button data-view="map" class="on">Map</button>
+        <button data-view="sat">Sat</button>
+      </div>
+      <button id="btn-live">Live GPS: off</button>
+      <button id="btn-device-gps">Use Device GPS: off</button>
+      <input
+        id="gps-in"
+        placeholder="paste lat,lon or maps URL"
+        style="min-width: 220px"
+      />
+      <button id="btn-gps-apply">Apply GPS</button>
+      <button id="btn-map-photo">Transpose Map</button>
+      <span id="scans-left">∞</span>
+      <button id="btn-top-up">Top up</button>
+      <span id="status"></span>
     </div>
-    <div id="view-switch">
-      <button data-view="map" class="on">Map</button>
-      <button data-view="sat">Sat</button>
+    <div class="bottombar">
+      <label><input type="checkbox" id="chk-step-free" /> step-free</label>
+      <button id="btn-mobile-recenter">Recenter</button>
+      <button id="btn-toggle-cypher">
+        Cypher <span id="cypher-chevron">▸</span>
+      </button>
+      <span id="map-chip-text" class="chip">park</span>
     </div>
-    <button id="btn-live">Live GPS: off</button>
-    <button id="btn-device-gps">Use Device GPS: off</button>
-    <input id="gps-in" placeholder="paste lat,lon or maps URL" style="min-width:220px" />
-    <button id="btn-gps-apply">Apply GPS</button>
-    <button id="btn-map-photo">Transpose Map</button>
-    <span id="scans-left">∞</span>
-    <button id="btn-top-up">Top up</button>
-    <span id="status"></span>
-  </div>
-  <div class="bottombar">
-    <label><input type="checkbox" id="chk-step-free" /> step-free</label>
-    <button id="btn-mobile-recenter">Recenter</button>
-    <button id="btn-toggle-cypher">Cypher <span id="cypher-chevron">▸</span></button>
-    <span id="map-chip-text" class="chip">park</span>
-  </div>
-  <div id="cypher-body" hidden style="position:absolute;bottom:48px;left:10px;right:10px;z-index:1100;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:8px;max-height:30vh;overflow:auto">
-    <pre id="cypher-out" style="margin:0;white-space:pre-wrap;font-size:11px;color:#cbd5e1"></pre>
-  </div>
+    <div
+      id="cypher-body"
+      hidden
+      style="
+        position: absolute;
+        bottom: 48px;
+        left: 10px;
+        right: 10px;
+        z-index: 1100;
+        background: #0f172a;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 8px;
+        max-height: 30vh;
+        overflow: auto;
+      "
+    >
+      <pre
+        id="cypher-out"
+        style="margin: 0; white-space: pre-wrap; font-size: 11px; color: #cbd5e1"
+      ></pre>
+    </div>
 
-  <div id="modal">
-    <div class="modal-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-        <strong id="transpose-label">Transpose Map</strong>
-        <button id="btn-close-modal">Close</button>
-      </div>
-      <p id="calib-hint" style="color:var(--muted);font-size:12px"></p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
-        <label class="chip">Photo <input type="file" id="file-in" accept="image/*" /></label>
-        <label class="chip">Camera <input type="file" id="cam-in" accept="image/*" capture="environment" /></label>
-        <button id="sample-park">Sample park</button>
-        <button id="sample-trail">Sample trail</button>
-        <button id="btn-free-pick">Free-Pick: off</button>
-        <button id="btn-scan-board">Transpose Map</button>
-        <button id="btn-reset">Reset</button>
-        <button id="btn-elevator">Goal: elevator</button>
-        <button id="btn-car-exit">Goal: exit</button>
-      </div>
-      <div id="calib-wrap">
-        <img id="calib-photo-img" alt="calibration photo" />
-      </div>
-      <p id="photo-status">No image yet</p>
-      <div id="calib-map"></div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
-        <div>
-          <label>Pin 1 coords <input id="pin1-coords" placeholder="lat, lon" /></label>
-          <button id="btn-paste-1">Paste</button>
-          <input id="a1lat" type="number" step="any" placeholder="lat" />
-          <input id="a1lon" type="number" step="any" placeholder="lon" />
+    <div id="modal">
+      <div class="modal-card">
+        <div
+          style="
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+          "
+        >
+          <strong id="transpose-label">Transpose Map</strong>
+          <button id="btn-close-modal">Close</button>
         </div>
-        <div>
-          <label>Pin 2 coords <input id="pin2-coords" placeholder="lat, lon" /></label>
-          <button id="btn-paste-2">Paste</button>
-          <input id="a2lat" type="number" step="any" placeholder="lat" />
-          <input id="a2lon" type="number" step="any" placeholder="lon" />
+        <p id="calib-hint" style="color: var(--muted); font-size: 12px"></p>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0">
+          <label class="chip"
+            >Photo <input type="file" id="file-in" accept="image/*"
+          /></label>
+          <label class="chip"
+            >Camera
+            <input
+              type="file"
+              id="cam-in"
+              accept="image/*"
+              capture="environment"
+          /></label>
+          <button id="sample-park">Sample park</button>
+          <button id="sample-trail">Sample trail</button>
+          <button id="btn-free-pick">Free-Pick: off</button>
+          <button id="btn-scan-board">Transpose Map</button>
+          <button id="btn-reset">Reset</button>
+          <button id="btn-elevator">Goal: elevator</button>
+          <button id="btn-car-exit">Goal: exit</button>
         </div>
+        <div id="calib-wrap">
+          <img id="calib-photo-img" alt="calibration photo" />
+        </div>
+        <p id="photo-status">No image yet</p>
+        <div id="calib-map"></div>
+        <div
+          style="
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-top: 8px;
+          "
+        >
+          <div>
+            <label
+              >Pin 1 coords <input id="pin1-coords" placeholder="lat, lon"
+            /></label>
+            <button id="btn-paste-1">Paste</button>
+            <input id="a1lat" type="number" step="any" placeholder="lat" />
+            <input id="a1lon" type="number" step="any" placeholder="lon" />
+          </div>
+          <div>
+            <label
+              >Pin 2 coords <input id="pin2-coords" placeholder="lat, lon"
+            /></label>
+            <button id="btn-paste-2">Paste</button>
+            <input id="a2lat" type="number" step="any" placeholder="lat" />
+            <input id="a2lon" type="number" step="any" placeholder="lon" />
+          </div>
+        </div>
+        <label>m / px <input id="mpp" type="number" step="any" /></label>
+        <input
+          id="api-key"
+          placeholder="optional VLM API key"
+          style="width: 100%; margin-top: 8px"
+        />
+        <p id="scan-msg"></p>
+        <pre
+          id="cypher-code"
+          style="white-space: pre-wrap; font-size: 11px; color: #94a3b8"
+        ></pre>
       </div>
-      <label>m / px <input id="mpp" type="number" step="any" /></label>
-      <input id="api-key" placeholder="optional VLM API key" style="width:100%;margin-top:8px" />
-      <p id="scan-msg"></p>
-      <pre id="cypher-code" style="white-space:pre-wrap;font-size:11px;color:#94a3b8"></pre>
     </div>
-  </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.0/Leaflet.ImageOverlay.Rotated.js"></script>
-  <script src="app.part1.js"></script>
-  <script src="app.part2.js"></script>
-  <script src="app.part3.js"></script>
-</body>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.0/Leaflet.ImageOverlay.Rotated.js"></script>
+    <script type="module" src="js/main.js"></script>
+  </body>
 </html>
