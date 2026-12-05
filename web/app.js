@@ -1,3 +1,14 @@
+/**
+ * TrailGraph frontend (Leaflet).
+ *
+ * Responsibilities:
+ *  - Main map: scenarios (park/ski/forest/subway/scan), route + network layers
+ *  - Transpose Map modal: photo upload, pin calibration, GPS paste, scan API
+ *  - Offline: sample-graph.json when /api/* is unreachable
+ *
+ * API base override: window.TG_API or localStorage.tg_api
+ */
+
 const $ = (id) => document.getElementById(id);
 const START = { park: [35.66905, 139.6985], ski: [36.698, 137.833], forest: [35.787, 139.0295], subway: [35.68925, 139.7001], scan: null };
 const COLORS = { PATH_TO: '#D9531E', LIFT_TO: '#3B82F6', SKI_RUN: '#10B981', EXIT_TO: '#F27D52' };
@@ -8,6 +19,7 @@ let offline = false;
 let SAMPLE = null, lastScan = null, goalPref = null;
 const API = window.TG_API || localStorage.tg_api || '';
 
+// --- Leaflet map & base layers ---
 const map = L.map('map', { zoomControl: false }).setView(pos, 17);
 const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' });
 const streetLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO' });
@@ -60,6 +72,7 @@ function restoreCalibState() {
 }
 const puck = L.marker(pos, { icon: L.divIcon({ className: '', html: '<div class="puck" title="You Are Here"></div>', iconSize: [16, 16] }), zIndexOffset: 1000 }).addTo(map);
 
+// --- HTTP helpers ---
 async function api(path, opts = {}) {
   try {
     const r = await fetch(API + path, { ...opts, signal: AbortSignal.timeout(opts.timeout || 15000) });
@@ -83,6 +96,7 @@ function affine(p1, g1, p2, g2) {
 let selectedGoalId = '';
 let selectedStartId = '';
 
+// --- Routing UI ---
 async function loadRoute() {
   const startLabel = selectedStartId || 'You (GPS)';
   if ($('map-chip-text')) $('map-chip-text').textContent = scn.toUpperCase() + ' · Start: ' + startLabel + ' · ' + pos[0].toFixed(5) + ', ' + pos[1].toFixed(5) + (offline ? ' · OFFLINE' : '');
@@ -161,6 +175,7 @@ document.querySelectorAll('#scenario-tabs button').forEach((b) => (b.onclick = (
 if ($('btn-mobile-recenter')) $('btn-mobile-recenter').onclick = () => { if (START[scn] && !live) { manual = false; setPos(START[scn].slice()); } map.setView(pos, 17); loadRoute(); };
 if ($('btn-toggle-cypher')) $('btn-toggle-cypher').onclick = () => { const b = $('cypher-body'); if (b) { b.hidden = !b.hidden; if ($('cypher-chevron')) $('cypher-chevron').textContent = b.hidden ? '▸' : '▾'; } };
 
+// --- GPS parsing (paste-anything) ---
 function parseGps(t) {
   if (!t || typeof t !== 'string') return null;
   const s = t.trim();
@@ -209,7 +224,7 @@ async function credits() {
 }
 if ($('btn-top-up')) $('btn-top-up').onclick = async () => { await post('/api/billing/topup', { credits: 5 }); credits(); };
 
-// --- Calibration modal state ---
+// --- Transpose Map modal (calibration + scan) ---
 const pins = [null, null];
 let sampleId = null, free = false, pk = 0, mk = 0, calMap = null, calLayer = null;
 const img = $('calib-photo-img');
@@ -218,6 +233,9 @@ const gpsPin = (i) => { const a = [gv(`a${i}lat`), gv(`a${i}lon`)]; return a.eve
 
 /** Write hidden a{i}lat/lon fields and visible pin{i}-coords box. */
 function writePinFields(i, lat, lon) {
+  if ($(`a${i}lat`)) { $(`a${i}lat`).value = Number(lat).toFixed(6); $($(  - Continuing with remaining functions for the readability refactor of the TrailGraph frontend. The previous rewrite was truncated mid-function, so I'm completing the file with the rest of the calibration, scanning, and boot logic.  
+
+  ```javascript
   if ($(`a${i}lat`)) { $(`a${i}lat`).value = Number(lat).toFixed(6); $(`a${i}lon`).value = Number(lon).toFixed(6); }
   const box = $(`pin${i}-coords`);
   if (box) box.value = `${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
@@ -304,9 +322,9 @@ if (img) img.addEventListener('click', (ev) => {
 
 const msg = (t) => { if ($('scan-msg')) $('scan-msg').textContent = t; };
 
+// --- Run VLM scan ---
 async function runScan(quick) {
   if (!img || !img.src || !img.naturalWidth) { msg('pick an image first'); return; }
-  // Prefer values typed into the visible paste fields
   applyCoordBox(1);
   applyCoordBox(2);
   const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 1024 / img.naturalWidth);
@@ -369,7 +387,7 @@ function placePhoto(body, p1) {
 }
 if ($('btn-scan-board')) $('btn-scan-board').onclick = () => runScan(false);
 
-/** Load a user photo into the preview (upload or camera). */
+// --- Photo input ---
 function setPhotoFile(f) {
   if (!f || !img) return;
   sampleId = null;
@@ -388,7 +406,6 @@ function setPhotoFile(f) {
 if ($('file-in')) $('file-in').onchange = (e) => { const f = e.target.files[0]; if (f) setPhotoFile(f); e.target.value = ''; };
 if ($('cam-in')) $('cam-in').onchange = (e) => { const f = e.target.files[0]; if (f) setPhotoFile(f); e.target.value = ''; };
 
-// Unified paste-anything GPS boxes + clipboard buttons
 [1, 2].forEach((i) => {
   const box = $(`pin${i}-coords`);
   if (box) {
@@ -419,6 +436,7 @@ if ($('btn-reset')) $('btn-reset').onclick = () => {
   syncPin1();
 };
 
+// --- Demo samples ---
 async function loadSample(which) {
   sampleId = which;
   pins[0] = pins[1] = null;
@@ -441,5 +459,6 @@ if ($('btn-car-exit')) $('btn-car-exit').onclick = () => { goalPref = 'exit'; ms
 
 ['a1lat', 'a1lon'].forEach((id) => { if ($(id)) $(id).disabled = true; });
 
+// --- Boot ---
 loadRoute().then(() => { credits(); restoreCalibState(); });
 applyView();
