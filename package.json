@@ -6,7 +6,9 @@
     "serve": "npx serve web/",
     "build:apk": "node scripts/build-apk.mjs debug",
     "build:apk:release": "node scripts/build-apk.mjs release",
-    "test": "node --test web/js/test/**/*.test.js"
+    "test": "node --test web/js/test/**/*.test.js",
+    "check:js": "node scripts/check-js.mjs",
+    "test:all": "npm run check:js && npm test"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
