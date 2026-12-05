@@ -233,9 +233,6 @@ const gpsPin = (i) => { const a = [gv(`a${i}lat`), gv(`a${i}lon`)]; return a.eve
 
 /** Write hidden a{i}lat/lon fields and visible pin{i}-coords box. */
 function writePinFields(i, lat, lon) {
-  if ($(`a${i}lat`)) { $(`a${i}lat`).value = Number(lat).toFixed(6); $($(  - Continuing with remaining functions for the readability refactor of the TrailGraph frontend. The previous rewrite was truncated mid-function, so I'm completing the file with the rest of the calibration, scanning, and boot logic.  
-
-  ```javascript
   if ($(`a${i}lat`)) { $(`a${i}lat`).value = Number(lat).toFixed(6); $(`a${i}lon`).value = Number(lon).toFixed(6); }
   const box = $(`pin${i}-coords`);
   if (box) box.value = `${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
