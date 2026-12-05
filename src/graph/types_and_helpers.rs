@@ -92,10 +92,11 @@ pub fn haversine(from: (f64, f64), to: (f64, f64)) -> f64 {
 }
 
 /// Affine transform from map-pixel space to GPS (latitude, longitude).
+#[derive(Debug, Clone)]
 pub struct AffineTransform {
-    scale_rotate: (f64, f64),
-    translation: (f64, f64),
-    longitude_scale: f64,
+    pub scale_rotate: (f64, f64),
+    pub translation: (f64, f64),
+    pub longitude_scale: f64,
 }
 
 fn complex_multiply(left: (f64, f64), right: (f64, f64)) -> (f64, f64) {
