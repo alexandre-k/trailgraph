@@ -1,13 +1,13 @@
 /**
- * Leaflet map setup, base layers, user puck, and photo overlay.
+ * Leaflet main map setup, base layers, user puck, and photo overlay.
  */
 
 import { $, appState } from "./state.js";
 
-export const map = L.map("map", { zoomControl: false }).setView(
-  appState.userPosition,
-  17,
-);
+export const map = L.map("main-map", {
+  zoomControl: false,
+  attributionControl: true,
+}).setView(appState.userPosition, 17);
 
 export const satLayer = L.tileLayer(
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -16,7 +16,7 @@ export const satLayer = L.tileLayer(
 
 export const streetLayer = L.tileLayer(
   "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
-  { maxZoom: 19, attribution: "&copy; OpenStreetMap &copy; CARTO" },
+  { maxZoom: 19, attribution: "OpenStreetMap CARTO" },
 );
 
 map.createPane("photo");
@@ -25,29 +25,46 @@ map.getPane("photo").style.zIndex = 250;
 export const puck = L.marker(appState.userPosition, {
   icon: L.divIcon({
     className: "",
-    html: '<div class="puck" title="You Are Here"></div>',
+    html: '<div class="puck" title="YOU (GPS)"></div>',
     iconSize: [16, 16],
+    iconAnchor: [8, 8],
   }),
   zIndexOffset: 1000,
 }).addTo(map);
 
 export function applyView() {
-  [
-    [satLayer, "sat"],
-    [streetLayer, "map"],
-  ].forEach(([tileLayer, mode]) =>
-    appState.mapViewMode === mode ? tileLayer.addTo(map) : tileLayer.remove(),
-  );
-  document
-    .querySelectorAll("#view-switch button")
-    .forEach((button) =>
-      button.classList.toggle(
-        "on",
-        button.dataset.view === appState.mapViewMode,
-      ),
-    );
-  if (appState.photoOverlay)
+  const mode = appState.mapViewMode;
+  if (mode === "sat") {
+    if (!map.hasLayer(satLayer)) satLayer.addTo(map);
+    if (map.hasLayer(streetLayer)) map.removeLayer(streetLayer);
+  } else {
+    if (!map.hasLayer(streetLayer)) streetLayer.addTo(map);
+    if (map.hasLayer(satLayer)) map.removeLayer(satLayer);
+  }
+  const btnMap = $("btn-mode-map");
+  const btnSat = $("btn-mode-sat");
+  if (btnMap && btnSat) {
+    if (mode === "sat") {
+      btnSat.className =
+        "px-2.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border";
+      btnMap.className =
+        "px-2.5 py-1 rounded-md text-ink-muted font-label text-label-sm";
+    } else {
+      btnMap.className =
+        "px-2.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border";
+      btnSat.className =
+        "px-2.5 py-1 rounded-md text-ink-muted font-label text-label-sm";
+    }
+  }
+  if (appState.photoOverlay) {
     appState.photoOverlay.setOpacity(appState.photoOpacity);
+  }
+}
+
+export function setUserPosition(latLng) {
+  if (!latLng || latLng.length < 2) return;
+  appState.userPosition = [latLng[0], latLng[1]];
+  puck.setLatLng(appState.userPosition);
 }
 
 function complexMultiply(left, right) {
@@ -60,6 +77,7 @@ function complexMultiply(left, right) {
 function complexDivide(numerator, denominator) {
   const denom =
     denominator[0] * denominator[0] + denominator[1] * denominator[1];
+  if (denom === 0) return [0, 0];
   return [
     (numerator[0] * denominator[0] + numerator[1] * denominator[1]) / denom,
     (numerator[1] * denominator[0] - numerator[0] * denominator[1]) / denom,
@@ -81,44 +99,51 @@ function createAffineTransform(pixel1, gps1, pixel2, gps2) {
     complexGps1[0] - scaledOrigin[0],
     complexGps1[1] - scaledOrigin[1],
   ];
-  return (pixel) => {
-    const mapped = complexMultiply(scale, [pixel[0], -pixel[1]]);
-    return [
-      mapped[1] + translation[1],
-      (mapped[0] + translation[0]) / cosLatitude,
-    ];
-  };
+  return { scale, translation, cosLatitude };
 }
 
-export function showPhotoOverlay(
-  dataUrl,
-  width,
-  height,
-  pixel1,
-  gps1,
-  pixel2,
-  gps2,
-) {
+function pixelToLatLng(pixel, transform) {
+  const complexPixel = [pixel[0], -pixel[1]];
+  const scaled = complexMultiply(transform.scale, complexPixel);
+  const mapped = [
+    scaled[0] + transform.translation[0],
+    scaled[1] + transform.translation[1],
+  ];
+  return [mapped[1], mapped[0] / transform.cosLatitude];
+}
+
+export function showPhotoOverlay(imageUrl, pixel1, gps1, pixel2, gps2, imgW, imgH) {
   if (appState.photoOverlay) {
     map.removeLayer(appState.photoOverlay);
     appState.photoOverlay = null;
   }
-  const toGps = createAffineTransform(pixel1, gps1, pixel2, gps2);
-  const topLeft = toGps([0, 0]);
-  const topRight = toGps([width, 0]);
-  const bottomLeft = toGps([0, height]);
-  appState.photoOverlay = L.imageOverlay
-    .rotated(dataUrl, topLeft, topRight, bottomLeft, {
+  if (!imageUrl || !pixel1 || !gps1 || !pixel2 || !gps2) return;
+  const transform = createAffineTransform(pixel1, gps1, pixel2, gps2);
+  const corners = [
+    [0, 0],
+    [imgW, 0],
+    [imgW, imgH],
+    [0, imgH],
+  ].map((px) => pixelToLatLng(px, transform));
+  try {
+    const bounds = L.latLngBounds(corners);
+    appState.photoOverlay = L.imageOverlay(imageUrl, bounds, {
       opacity: appState.photoOpacity,
       pane: "photo",
-    })
-    .addTo(map);
-  map.fitBounds(
-    L.latLngBounds([topLeft, topRight, bottomLeft, toGps([width, height])]),
-  );
+      interactive: false,
+    }).addTo(map);
+    map.fitBounds(bounds.pad(0.15));
+  } catch (err) {
+    console.warn("photo overlay failed", err);
+  }
 }
 
-export function setUserPosition(position) {
-  appState.userPosition = position;
-  puck.setLatLng(position);
+export function clearPhotoOverlay() {
+  if (appState.photoOverlay) {
+    map.removeLayer(appState.photoOverlay);
+    appState.photoOverlay = null;
+  }
 }
+
+satLayer.addTo(map);
+applyView();
