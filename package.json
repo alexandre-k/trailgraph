@@ -5,8 +5,15 @@
   "scripts": {
     "serve": "npx serve web/",
     "build:apk": "node scripts/build-apk.mjs debug",
-    "build:apk:release": "node scripts/build-apk.mjs release"
+    "build:apk:release": "node scripts/build-apk.mjs release",
+    "test": "node --test web/js/test/**/*.test.js"
   },
-  "dependencies": { "@capacitor/android": "^7.0.0", "@capacitor/core": "^7.0.0" },
-  "devDependencies": { "@capacitor/cli": "^7.0.0" }
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0"
+  },
+  "type": "module"
 }
