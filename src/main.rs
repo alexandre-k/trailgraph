@@ -417,6 +417,7 @@ async fn scan_map_handler(
             anchor1_gps,
             source,
             goal.as_deref(),
+            "scan",
         )
     })
     .await;
