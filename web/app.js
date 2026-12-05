@@ -46,7 +46,9 @@ function restoreCalibState() {
   if (s.mpp && $('mpp')) $('mpp').value = s.mpp;
   if (img) {
     img.onload = () => { if (s.rawPins) { pins[0] = s.rawPins[0]; pins[1] = s.rawPins[1]; drawPins(); } };
+    img.style.display = 'block';
     img.src = s.dataUrl;
+    if ($('photo-status')) { $('photo-status').textContent = 'restored image'; $('photo-status').classList.add('ok'); }
   }
   if (s.p1 && s.g1 && s.p2 && s.g2) {
     showPhoto(s.dataUrl, s.w, s.h, s.p1, s.g1, s.p2, s.g2);
@@ -207,29 +209,63 @@ async function credits() {
 }
 if ($('btn-top-up')) $('btn-top-up').onclick = async () => { await post('/api/billing/topup', { credits: 5 }); credits(); };
 
-const pins = [null, null]; let sampleId = null, free = false, pk = 0, mk = 0, calMap = null, calLayer = null;
+// --- Calibration modal state ---
+const pins = [null, null];
+let sampleId = null, free = false, pk = 0, mk = 0, calMap = null, calLayer = null;
 const img = $('calib-photo-img');
 const gv = (id) => { const el = $(id); return el ? parseFloat(el.value) : NaN; };
 const gpsPin = (i) => { const a = [gv(`a${i}lat`), gv(`a${i}lon`)]; return a.every(isFinite) ? a : null; };
-function syncPin1() { if (!free && $('a1lat')) { $('a1lat').value = pos[0].toFixed(6); $('a1lon').value = pos[1].toFixed(6); drawCalMap(); } }
-function hint() { if ($('calib-hint')) $('calib-hint').textContent = free ? 'Free-Pick: tap photo + satellite for pins.' : 'On-site: Pin 1 = GPS. Tap photo for Pin 2.'; }
+
+/** Write hidden a{i}lat/lon fields and visible pin{i}-coords box. */
+function writePinFields(i, lat, lon) {
+  if ($(`a${i}lat`)) { $(`a${i}lat`).value = Number(lat).toFixed(6); $(`a${i}lon`).value = Number(lon).toFixed(6); }
+  const box = $(`pin${i}-coords`);
+  if (box) box.value = `${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
+}
+function syncPin1() {
+  if (!free) {
+    writePinFields(1, pos[0], pos[1]);
+    drawCalMap();
+  }
+}
+function applyCoordBox(i) {
+  const box = $(`pin${i}-coords`);
+  if (!box) return;
+  const p = parseGps(box.value);
+  box.style.borderColor = p ? '' : 'var(--red)';
+  if (p) { writePinFields(i, p[0], p[1]); drawCalMap(); }
+}
+function hint() {
+  if ($('calib-hint')) $('calib-hint').textContent = free
+    ? 'Free-Pick: tap photo + satellite for both pins'
+    : 'On-site: Pin 1 = your GPS. Tap photo for Pin 2, map for Pin 2 GPS';
+}
 function drawCalMap() {
   if (!calMap) return;
   if (calLayer) calLayer.remove();
   calLayer = L.layerGroup().addTo(calMap);
-  [1, 2].forEach((i) => { const g = gpsPin(i); if (g) L.circleMarker(g, { radius: 8, color: '#fff', weight: 2, fillColor: i === 1 ? '#D9531E' : '#3B82F6', fillOpacity: 1 }).bindTooltip(i === 1 ? '[YOU]' : '[TARGET]', { permanent: true }).addTo(calLayer); });
+  [1, 2].forEach((i) => {
+    const g = gpsPin(i);
+    if (g) L.circleMarker(g, {
+      radius: 8, color: '#fff', weight: 2,
+      fillColor: i === 1 ? '#10B981' : '#06B6D4', fillOpacity: 1,
+    }).bindTooltip(i === 1 ? '[YOU]' : '[TARGET]', { permanent: true }).addTo(calLayer);
+  });
 }
 function openModal() {
   if (!$('modal')) return;
   $('modal').classList.add('open');
-  if (!isFinite(gv('a2lat')) && $('a2lat')) { $('a2lat').value = (pos[0] + 0.0012).toFixed(6); $('a2lon').value = (pos[1] + 0.0015).toFixed(6); }
+  if (!isFinite(gv('a2lat')) && $('a2lat')) {
+    writePinFields(2, pos[0] + 0.0012, pos[1] + 0.0015);
+  }
   if (!free) syncPin1();
   if (!calMap && $('calib-map')) {
     calMap = L.map('calib-map').setView(pos, 18);
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }).addTo(calMap);
     calMap.on('click', (e) => {
       const i = free ? (!gpsPin(1) ? 1 : mk++ % 2 ? 1 : 2) : 2;
-      if ($(`a${i}lat`)) { $(`a${i}lat`).value = e.latlng.lat.toFixed(6); $(`a${i}lon`).value = e.latlng.lng.toFixed(6); drawCalMap(); }
+      writePinFields(i, e.latlng.lat, e.latlng.lng);
+      drawCalMap();
     });
   }
   setTimeout(() => { if (calMap) { calMap.invalidateSize(); calMap.setView(pos, 18); drawCalMap(); } }, 50);
@@ -238,16 +274,21 @@ function openModal() {
 if ($('btn-map-photo')) $('btn-map-photo').onclick = openModal;
 if ($('btn-close-modal')) $('btn-close-modal').onclick = () => $('modal').classList.remove('open');
 if ($('btn-free-pick')) $('btn-free-pick').onclick = () => {
-  free = !free; $('btn-free-pick').textContent = 'Free-Pick Both Pins: ' + (free ? 'on' : 'off');
-  ['a1lat', 'a1lon'].forEach((id) => { if ($(id)) $(id).disabled = !free; }); if (!free) syncPin1(); hint();
+  free = !free;
+  $('btn-free-pick').textContent = 'Free-Pick: ' + (free ? 'on' : 'off');
+  ['a1lat', 'a1lon'].forEach((id) => { if ($(id)) $(id).disabled = !free; });
+  if (!free) syncPin1();
+  hint();
 };
 function drawPins() {
   document.querySelectorAll('.cpin').forEach((e) => e.remove());
   if (!img || !img.naturalWidth) return;
   pins.forEach((p, i) => {
     if (!p) return;
-    const d = document.createElement('div'); d.className = 'cpin'; d.textContent = i + 1;
-    d.style.background = i ? '#3B82F6' : '#D9531E';
+    const d = document.createElement('div');
+    d.className = 'cpin';
+    d.textContent = i + 1;
+    d.style.background = i ? '#06B6D4' : '#10B981';
     d.style.left = (p[0] / img.naturalWidth) * img.clientWidth + 'px';
     d.style.top = (p[1] / img.naturalHeight) * img.clientHeight + 'px';
     if ($('calib-wrap')) $('calib-wrap').appendChild(d);
@@ -257,43 +298,59 @@ if (img) img.addEventListener('click', (ev) => {
   const r = img.getBoundingClientRect();
   const p = [((ev.clientX - r.left) / r.width) * img.naturalWidth, ((ev.clientY - r.top) / r.height) * img.naturalHeight];
   const i = !pins[0] ? 0 : !pins[1] ? 1 : free ? pk++ % 2 : 1;
-  pins[i] = p; drawPins();
+  pins[i] = p;
+  drawPins();
 });
-if ($('file-in')) $('file-in').onchange = (e) => { const f = e.target.files[0]; if (!f || !img) return; sampleId = null; pins[0] = pins[1] = null; drawPins(); img.src = URL.createObjectURL(f); };
 
 const msg = (t) => { if ($('scan-msg')) $('scan-msg').textContent = t; };
+
 async function runScan(quick) {
   if (!img || !img.src || !img.naturalWidth) { msg('pick an image first'); return; }
+  // Prefer values typed into the visible paste fields
+  applyCoordBox(1);
+  applyCoordBox(2);
   const mpp = gv('mpp'), g1 = gpsPin(1), g2 = gpsPin(2), S = Math.min(1, 1024 / img.naturalWidth);
   const sc = (p) => p && [p[0] * S, p[1] * S];
   if (!g1) { msg('Pin 1 GPS missing'); return; }
-  if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2'); return; }
-  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * S); c.height = Math.round(img.naturalHeight * S);
+  if (!quick && !(pins[0] && (pins[1] || mpp > 0))) { msg('set Pin 1 and Pin 2 on the photo'); return; }
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * S);
+  c.height = Math.round(img.naturalHeight * S);
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   const body = {
-    image_base64: c.toDataURL('image/jpeg', 0.85), anchor1_px: sc(pins[0]) || undefined, anchor1_gps: g1,
-    anchor2_px: pins[1] && g2 ? sc(pins[1]) : undefined, anchor2_gps: pins[1] && g2 ? g2 : undefined,
-    scale_m_per_px: mpp > 0 ? mpp / S : undefined, goal: goalPref || undefined,
-    api_key: $('api-key')?.value, img_w: c.width, img_h: c.height, sample: sampleId,
+    image_base64: c.toDataURL('image/jpeg', 0.85),
+    anchor1_px: sc(pins[0]) || undefined,
+    anchor1_gps: g1,
+    anchor2_px: pins[1] && g2 ? sc(pins[1]) : undefined,
+    anchor2_gps: pins[1] && g2 ? g2 : undefined,
+    scale_m_per_px: mpp > 0 ? mpp / S : undefined,
+    goal: goalPref || undefined,
+    api_key: $('api-key')?.value,
+    img_w: c.width,
+    img_h: c.height,
+    sample: sampleId,
   };
+  if ($('transpose-label')) $('transpose-label').textContent = 'Scanning…';
   msg('scanning… VLM may take 30–120s');
   const t0 = Date.now();
   const tick = setInterval(() => msg(`scanning… VLM working (${Math.round((Date.now() - t0) / 1000)}s)`), 1000);
   let r;
   try { r = await post('/api/scan-map', body, 180000); }
   finally { clearInterval(tick); }
-  if (!r) { msg('server unreachable'); return; }
+  if (!r) { msg('server unreachable'); if ($('transpose-label')) $('transpose-label').textContent = 'Transpose Map'; return; }
   offline = false;
   const j = r.j;
-  if (!r.ok) { msg(j.error || 'scan failed'); credits(); return; }
-  if (j.needs_pin2) { msg('現在地 found — set Pin 2, then Scan'); credits(); return; }
+  if (!r.ok) { msg(j.error || 'scan failed'); if ($('transpose-label')) $('transpose-label').textContent = 'Transpose Map'; credits(); return; }
+  if (j.needs_pin2) { msg('現在地 found — set Pin 2, then Transpose Map'); if ($('transpose-label')) $('transpose-label').textContent = 'Transpose Map'; credits(); return; }
   msg(`engine=${j.engine} · ${j.landmarks} landmarks · ${j.junctions || 0} junctions · ${j.paths} paths`);
   if ($('cypher-code')) $('cypher-code').textContent = (j.cypher_diff || []).join('\n');
   credits();
   selectedGoalId = ''; selectedStartId = ''; offline = false; lastScan = null;
   placePhoto(body, j.anchor1_px || body.anchor1_px);
-  pins[0] = pins[1] = null; drawPins();
+  pins[0] = pins[1] = null;
+  drawPins();
   if (calLayer) calLayer.clearLayers();
+  if ($('transpose-label')) $('transpose-label').textContent = 'Transposed';
   $('modal').classList.remove('open');
   START.scan = body.anchor1_gps;
   if ($('tab-scan')) $('tab-scan').style.display = '';
@@ -311,14 +368,77 @@ function placePhoto(body, p1) {
   saveCalibState({ dataUrl: body.image_base64, w: body.img_w, h: body.img_h, p1, g1: body.anchor1_gps, p2, g2, body });
 }
 if ($('btn-scan-board')) $('btn-scan-board').onclick = () => runScan(false);
-if ($('btn-snap')) $('btn-snap').onclick = () => $('cam-in')?.click();
-if ($('cam-in')) $('cam-in').onchange = (e) => {
-  const f = e.target.files[0]; if (!f || !img) return;
-  sampleId = null; pins[0] = pins[1] = null;
-  img.onload = () => runScan(true);
+
+/** Load a user photo into the preview (upload or camera). */
+function setPhotoFile(f) {
+  if (!f || !img) return;
+  sampleId = null;
+  pins[0] = pins[1] = null;
+  drawPins();
+  img.style.display = 'block';
+  img.onload = () => {
+    drawPins();
+    if ($('photo-status')) {
+      $('photo-status').textContent = f.name || 'image loaded';
+      $('photo-status').classList.add('ok');
+    }
+  };
   img.src = URL.createObjectURL(f);
-  e.target.value = '';
+}
+if ($('file-in')) $('file-in').onchange = (e) => { const f = e.target.files[0]; if (f) setPhotoFile(f); e.target.value = ''; };
+if ($('cam-in')) $('cam-in').onchange = (e) => { const f = e.target.files[0]; if (f) setPhotoFile(f); e.target.value = ''; };
+
+// Unified paste-anything GPS boxes + clipboard buttons
+[1, 2].forEach((i) => {
+  const box = $(`pin${i}-coords`);
+  if (box) {
+    box.addEventListener('change', () => applyCoordBox(i));
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyCoordBox(i); });
+  }
+  const btn = $(`btn-paste-${i}`);
+  if (btn) btn.onclick = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if ($(`pin${i}-coords`)) $(`pin${i}-coords`).value = text.trim();
+      applyCoordBox(i);
+    } catch (err) {
+      msg('clipboard blocked — paste into the field');
+    }
+  };
+});
+
+if ($('btn-reset')) $('btn-reset').onclick = () => {
+  pins[0] = pins[1] = null;
+  drawPins();
+  if (img) { img.removeAttribute('src'); img.style.display = 'none'; }
+  if ($('photo-status')) { $('photo-status').textContent = 'No image yet'; $('photo-status').classList.remove('ok'); }
+  ['pin1-coords', 'pin2-coords', 'a1lat', 'a1lon', 'a2lat', 'a2lon'].forEach((id) => { if ($(id)) $(id).value = ''; });
+  if ($('transpose-label')) $('transpose-label').textContent = 'Transpose Map';
+  if ($('scan-msg')) $('scan-msg').textContent = '';
+  if (calLayer) calLayer.clearLayers();
+  syncPin1();
 };
+
+async function loadSample(which) {
+  sampleId = which;
+  pins[0] = pins[1] = null;
+  drawPins();
+  const url = which === 'trail' ? 'samples/trail-map.svg' : 'samples/park-map.svg';
+  try {
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const f = new File([blob], which + '-map.svg', { type: blob.type || 'image/svg+xml' });
+    setPhotoFile(f);
+    msg('sample loaded — set pins / GPS, then Transpose Map');
+  } catch (e) {
+    msg('sample not found: ' + url);
+  }
+}
+if ($('sample-park')) $('sample-park').onclick = () => loadSample('park');
+if ($('sample-trail')) $('sample-trail').onclick = () => loadSample('trail');
+if ($('btn-elevator')) $('btn-elevator').onclick = () => { goalPref = 'elevator'; msg('goal: elevator'); };
+if ($('btn-car-exit')) $('btn-car-exit').onclick = () => { goalPref = 'exit'; msg('goal: exit'); };
+
 ['a1lat', 'a1lon'].forEach((id) => { if ($(id)) $(id).disabled = true; });
 
 loadRoute().then(() => { credits(); restoreCalibState(); });
