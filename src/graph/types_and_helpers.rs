@@ -41,6 +41,7 @@ pub struct GraphEdge {
     pub is_bidirectional: bool,
 }
 
+#[allow(dead_code)]
 pub fn json_to_relate_value(value: &JsonValue) -> Value {
     match value {
         JsonValue::Null => Value::Null,
@@ -61,6 +62,7 @@ pub fn json_to_relate_value(value: &JsonValue) -> Value {
     }
 }
 
+#[allow(dead_code)]
 pub fn relate_value_to_json(value: &Value) -> JsonValue {
     match value {
         Value::Null => JsonValue::Null,
@@ -155,11 +157,10 @@ pub(super) fn commit_graph(
 ) -> GraphResult<Vec<String>> {
     let mut statements = Vec::new();
     for query in preamble_queries {
-        connection.run(query, None).map_err(to_error_string)?;
+        connection.query(query).map_err(to_error_string)?;
         statements.push((*query).into());
     }
     for node in nodes {
-        // Cypher property keys remain lat/lon/scn/goal/hidden for wire stability.
         let query = format!(
             "CREATE (:{} {{id: '{}', name: '{}', kind: '{}', lat: {}, lon: {}, goal: {}, scn: '{}', hidden: {}}})",
             node.label,
@@ -172,7 +173,7 @@ pub(super) fn commit_graph(
             node.scenario.replace('\'', "\\'"),
             node.is_hidden,
         );
-        connection.run(&query, None).map_err(to_error_string)?;
+        connection.query(&query).map_err(to_error_string)?;
         statements.push(query);
     }
     for edge in edges {
@@ -200,7 +201,7 @@ pub(super) fn commit_graph(
             edge.is_bidirectional,
         );
         let query = query.replace("] ->(", "]->(");
-        connection.run(&query, None).map_err(to_error_string)?;
+        connection.query(&query).map_err(to_error_string)?;
         statements.push(query);
         if edge.is_bidirectional {
             let midpoints_reversed: Vec<String> = edge
@@ -222,7 +223,7 @@ pub(super) fn commit_graph(
                 color_literal,
             );
             connection
-                .run(&reverse_query, None)
+                .query(&reverse_query)
                 .map_err(to_error_string)?;
             statements.push(reverse_query);
         }
