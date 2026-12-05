@@ -4,20 +4,22 @@
 
 - **`web/app.js`**: descriptive `camelCase` / `UPPER_SNAKE_CASE` (e.g. `activeScenario`, `userPosition`, `runMapScan`, `SCENARIO_STARTS`). API JSON and `localStorage` keys unchanged.
 - **`AGENTS.md`**: Code Style & Naming Conventions section.
-- **`src/graph.rs`**: full monolithic module restored from `aedeb1ef61edbee67995073430c20798ea94f99b` with preferred names:
-  - `GraphResult` (was `R`)
-  - `to_error_string` (was `s`)
-  - `json_to_relate_value` / `relate_value_to_json` (were `jv` / `vj`)
+- **`src/graph.rs`**: full monolithic module (no `graph_parts/` shims) with preferred names:
+  - `GraphResult`
+  - `to_error_string`
+  - `json_to_relate_value` / `relate_value_to_json`
   - `type GraphNode = N` / `type GraphEdge = E` aliases
-  - Public API unchanged: `open`, `seed_demo`, `route`, `pixel_to_gps`, `insert_scanned_graph`, Cypher property keys stable
-- **`src/main.rs`**: descriptive locals (`app`, `query`, `scan`, `error_response`, `refund_credit`, …); HTTP JSON shapes unchanged.
+  - Public API: `open`, `seed_demo`, `route`, `pixel_to_gps`, `insert_scanned_graph`, `Extraction` (+ `Lm`/`Jn`/`Pa`)
+  - Cypher property keys and JSON wire format unchanged
+- **`src/main.rs`**: descriptive locals (`app`, `query`, `scan`, `error_response`, `refund_credit`, `image_width`, …); HTTP JSON shapes unchanged.
 - **`src/vlm.rs`**: `call_vlm(scan_request, image_width, image_height)`, `fallback(..., image_width, image_height)`; extraction pipeline unchanged.
-- Removed `src/graph_parts/` shim directory.
+- Removed incomplete/partial `src/graph_parts/` directory.
 
 ## Working features
 
 - VLM topology extract (landmarks, junctions, paths)
 - Truncation-aware JSON repair
-- Network layer + route geometry
+- Network layer + route geometry (BFS path search)
 - Transpose Map modal, paste-anything GPS
-- Fly.io Dockerfile / fly.toml (Rust multi-stage, nrt, volume)
+- Demo seeds for park / ski / forest / subway
+- Fly.io Dockerfile / fly.toml (Rust multi-stage, volume)
