@@ -1,289 +1,317 @@
 <!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover"
-    />
-    <title>TrailGraph</title>
-    <link
-      rel="stylesheet"
-      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    />
-    <style>
-      :root {
-        --bg: #0b1220;
-        --panel: #111827;
-        --text: #e5e7eb;
-        --muted: #94a3b8;
-        --accent: #38bdf8;
-        --red: #f87171;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      html,
-      body {
-        margin: 0;
-        height: 100%;
-        background: var(--bg);
-        color: var(--text);
-        font-family: system-ui, sans-serif;
-      }
-      #map {
-        position: absolute;
-        inset: 0;
-      }
-      .topbar,
-      .bottombar {
-        position: absolute;
-        left: 0;
-        right: 0;
-        z-index: 1000;
-        display: flex;
-        gap: 8px;
-        align-items: center;
-        flex-wrap: wrap;
-        padding: 8px 10px;
-        background: rgba(11, 18, 32, 0.88);
-        backdrop-filter: blur(6px);
-      }
-      .topbar {
-        top: 0;
-      }
-      .bottombar {
-        bottom: 0;
-      }
-      button,
-      .chip {
-        border: 1px solid #334155;
-        background: #1e293b;
-        color: var(--text);
-        border-radius: 8px;
-        padding: 6px 10px;
-        cursor: pointer;
-        font-size: 13px;
-      }
-      button.on,
-      .chip.on {
-        border-color: var(--accent);
-        color: var(--accent);
-      }
-      input,
-      select {
-        background: #0f172a;
-        border: 1px solid #334155;
-        color: var(--text);
-        border-radius: 8px;
-        padding: 6px 8px;
-        font-size: 13px;
-      }
-      #status,
-      #scan-msg,
-      #photo-status {
-        color: var(--muted);
-        font-size: 12px;
-      }
-      #modal {
-        display: none;
-        position: absolute;
-        inset: 0;
-        z-index: 2000;
-        background: rgba(0, 0, 0, 0.55);
-        padding: 16px;
-      }
-      #modal.open {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-      }
-      .modal-card {
-        width: min(960px, 100%);
-        max-height: 92vh;
-        overflow: auto;
-        background: var(--panel);
-        border: 1px solid #334155;
-        border-radius: 12px;
-        padding: 14px;
-      }
-      #calib-wrap {
-        position: relative;
-        display: inline-block;
-        max-width: 100%;
-      }
-      #calib-photo-img {
-        max-width: 100%;
-        display: none;
-      }
-      .cpin {
-        position: absolute;
-        width: 22px;
-        height: 22px;
-        margin: -11px 0 0 -11px;
-        border-radius: 50%;
-        color: #041016;
-        font-size: 12px;
-        font-weight: 700;
-        display: grid;
-        place-items: center;
-        pointer-events: none;
-      }
-      #calib-map {
-        height: 220px;
-        border-radius: 8px;
-        margin-top: 8px;
-      }
-      .puck {
-        width: 14px;
-        height: 14px;
-        border-radius: 50%;
-        background: #22d3ee;
-        border: 2px solid #fff;
-        box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.35);
-      }
-    </style>
-  </head>
-  <body>
-    <div id="map"></div>
-    <div class="topbar">
-      <div id="scenario-tabs">
-        <button data-scn="park" class="on">Park</button>
-        <button data-scn="ski">Ski</button>
-        <button data-scn="forest">Forest</button>
-        <button data-scn="subway">Subway</button>
-        <button data-scn="scan" id="tab-scan" style="display: none">
-          Scan
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>TrailGraph — Main Map &amp; History</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'slate-deep': '#0F172A',
+            'slate-surface': '#1E293B',
+            'slate-border': '#334155',
+            'ink-primary': '#F8FAFC',
+            'ink-secondary': '#CBD5E1',
+            'ink-muted': '#94A3B8',
+            'accent-cyan': '#06B6D4',
+            'accent-blue': '#38BDF8',
+            'route-orange': '#F97316',
+            'gps-emerald': '#10B981',
+          },
+          fontFamily: {
+            'headline': ['"Inter"', 'sans-serif'],
+            'body': ['"Inter"', 'sans-serif'],
+            'label': ['"Inter"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '22px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '20px', fontWeight: '600' }],
+            'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+            'label-lg': ['13px', { lineHeight: '18px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet" />
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    html, body { margin: 0; height: 100%; background: #0F172A; color: #F8FAFC; font-family: Inter, system-ui, sans-serif; }
+    #main-map { position: absolute; inset: 0; z-index: 0; }
+    .leaflet-control-attribution { font-size: 9px !important; background: rgba(15,23,42,0.75) !important; color: #94A3B8 !important; }
+    .leaflet-control-attribution a { color: #CBD5E1 !important; }
+    .puck {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #10B981; border: 2.5px solid #F8FAFC;
+      box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.22);
+    }
+    .history-item.active { border-color: #06B6D4 !important; }
+    #transpose-view { display: none; flex-direction: column; }
+    #transpose-view.open { display: flex; flex-direction: column; }
+    .leaflet-top.leaflet-left { display: none; }
+  </style>
+</head>
+<body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
+
+  <div id="main-view" class="relative min-h-screen flex flex-col bg-slate-deep w-full overflow-hidden">
+    <div id="main-map" class="absolute inset-0"></div>
+
+    <header class="absolute top-3 left-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-none">
+      <div class="px-2.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border flex items-center justify-between gap-2 shadow-lg pointer-events-auto">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="font-headline text-title-md text-ink-primary tracking-tight">TrailGraph</span>
+          <button id="btn-history" type="button" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-surface border border-slate-border text-ink-secondary font-label text-label-sm hover:text-ink-primary transition-colors">
+            <span class="material-symbols-outlined text-[14px] text-accent-cyan" aria-hidden="true">history</span>
+            <span>History</span>
+          </button>
+        </div>
+        <button id="btn-go-transpose" type="button" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-cyan text-slate-deep font-label text-label-sm hover:opacity-95 transition-opacity">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">add_a_photo</span>
+          <span>Transpose a Map</span>
         </button>
       </div>
-      <div id="view-switch">
-        <button data-view="map" class="on">Map</button>
-        <button data-view="sat">Sat</button>
+      <div class="flex items-center justify-between gap-2 pointer-events-auto">
+        <div class="inline-flex items-center p-0.5 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border" role="group" aria-label="Map layer toggle">
+          <button id="btn-mode-map" type="button" class="px-2.5 py-1 rounded-md text-ink-muted font-label text-label-sm">Map</button>
+          <button id="btn-mode-sat" type="button" class="px-2.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border">Sat</button>
+        </div>
+        <button id="btn-live-gps" type="button" aria-pressed="false" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-muted font-label text-label-sm">
+          <span id="live-gps-dot" class="w-1.5 h-1.5 rounded-full bg-ink-muted inline-block" aria-hidden="true"></span>
+          <span id="live-gps-label">Live GPS</span>
+        </button>
       </div>
-      <button id="btn-live">Live GPS: off</button>
-      <button id="btn-device-gps">Use Device GPS: off</button>
-      <input
-        id="gps-in"
-        placeholder="paste lat,lon or maps URL"
-        style="min-width: 220px"
-      />
-      <button id="btn-gps-apply">Apply GPS</button>
-      <button id="btn-map-photo">Transpose Map</button>
-      <span id="scans-left">∞</span>
-      <button id="btn-top-up">Top up</button>
-      <span id="status"></span>
+    </header>
+
+    <div class="absolute bottom-4 left-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-none">
+      <div id="cypher-drawer" class="hidden p-3 rounded-xl bg-slate-deep/95 backdrop-blur-md border border-slate-border shadow-2xl flex flex-col gap-2 pointer-events-auto">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-label text-label-sm text-ink-secondary">RelateDB Cypher Query</span>
+          <button id="btn-copy-cypher" type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-accent-cyan font-label text-label-sm">
+            <span class="material-symbols-outlined text-[13px]" aria-hidden="true">content_copy</span>
+            <span id="copy-label">Copy</span>
+          </button>
+        </div>
+        <pre id="cypher-out" class="font-mono text-mono-sm text-accent-cyan whitespace-pre-wrap break-all">MATCH (u:GPS)-[:PATH_TO*1..3]-&gt;(p:POI) RETURN u, p</pre>
+      </div>
+      <div id="status-line" class="hidden px-2.5 py-1 rounded-lg bg-slate-deep/80 backdrop-blur-sm border border-slate-border text-ink-muted font-mono text-mono-sm pointer-events-auto"></div>
+      <div class="flex items-center justify-between gap-2 pointer-events-auto">
+        <button id="btn-recenter" type="button" class="min-h-10 px-3.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-primary font-label text-label-sm inline-flex items-center gap-1.5 shadow-lg hover:border-accent-cyan transition-colors">
+          <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">my_location</span>
+          <span>Recenter</span>
+        </button>
+        <button id="btn-cypher-toggle" type="button" aria-expanded="false" class="min-h-10 px-3.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-secondary font-mono text-mono-sm inline-flex items-center gap-1 shadow-lg hover:text-ink-primary transition-colors">
+          <span id="cypher-btn-text">Cypher ▸</span>
+        </button>
+      </div>
     </div>
-    <div class="bottombar">
-      <label><input type="checkbox" id="chk-step-free" /> step-free</label>
-      <button id="btn-mobile-recenter">Recenter</button>
-      <button id="btn-toggle-cypher">
-        Cypher <span id="cypher-chevron">▸</span>
+
+    <div id="history-sheet" class="hidden absolute inset-0 z-[1100] bg-slate-deep/70 backdrop-blur-sm flex items-end" role="dialog" aria-modal="true" aria-label="Transposed Map History">
+      <div class="w-full max-h-[70vh] rounded-t-2xl bg-slate-surface border-t border-slate-border p-4 flex flex-col gap-3 overflow-hidden">
+        <div class="flex items-center justify-between shrink-0">
+          <h2 class="font-headline text-title-md text-ink-primary">Transposed Map History</h2>
+          <button id="btn-close-history" type="button" aria-label="Close History" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-secondary flex items-center justify-center hover:text-ink-primary">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+        <div id="history-list" class="flex flex-col gap-2 overflow-y-auto pb-2">
+          <p class="font-body text-body-sm text-ink-muted px-1">No transposed maps yet. Use “Transpose a Map” to create one.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="transpose-view" class="fixed inset-0 z-[2000] min-h-screen flex-col justify-between bg-slate-deep w-full overflow-y-auto">
+    <div class="flex flex-col flex-1">
+      <header class="px-4 py-3 bg-slate-surface border-b border-slate-border flex items-center justify-between gap-2 sticky top-0 z-10">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-[18px] text-accent-cyan" aria-hidden="true">transform</span>
+          <h1 class="font-headline text-headline-md text-ink-primary">Transpose a Map</h1>
+        </div>
+        <button id="btn-close-transpose" type="button" aria-label="Close" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-secondary hover:text-ink-primary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      </header>
+
+      <section class="p-3 border-b border-slate-border flex flex-col gap-2" aria-label="Step 1 Source Selection">
+        <span class="font-label text-label-sm uppercase text-ink-muted">Step 1 • Select Map Source</span>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="p-3 rounded-xl bg-slate-surface border border-slate-border hover:border-accent-cyan flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors">
+            <span class="material-symbols-outlined text-[22px] text-accent-cyan" aria-hidden="true">add_photo_alternate</span>
+            <span class="font-label text-label-sm text-ink-primary">Upload / Insert Image File</span>
+            <input id="file-in" type="file" accept="image/*" class="sr-only" />
+          </label>
+          <label class="p-3 rounded-xl bg-slate-surface border border-slate-border hover:border-accent-cyan flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors">
+            <span class="material-symbols-outlined text-[22px] text-accent-blue" aria-hidden="true">photo_camera</span>
+            <span class="font-label text-label-sm text-ink-primary">Take a Picture</span>
+            <input id="cam-in" type="file" accept="image/*" capture="environment" class="sr-only" />
+          </label>
+        </div>
+        <p id="photo-status" class="font-mono text-mono-sm text-ink-muted px-0.5">No image yet</p>
+      </section>
+
+      <section class="p-3 flex flex-col gap-3" aria-label="Step 2 Pin Calibration">
+        <div class="flex items-center justify-between">
+          <span class="font-label text-label-sm uppercase text-ink-muted">Step 2 • Center-Crosshair Calibration</span>
+          <span id="calibration-status" class="font-mono text-mono-sm text-ink-muted">0 / 2 Pins Ready</span>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <span class="font-label text-label-sm text-ink-primary">1. Map Photo</span>
+            <span class="font-mono text-mono-sm text-ink-muted">Drag or pinch • Zoom <span id="photo-zoom-readout">1.0x</span></span>
+          </div>
+          <div id="photo-viewport" class="relative h-48 rounded-xl overflow-hidden border border-slate-border bg-slate-surface touch-none select-none cursor-grab active:cursor-grabbing">
+            <div id="photo-stage" class="absolute inset-0 origin-center will-change-transform" style="transform: translate(0px, 0px) scale(1);">
+              <img id="calib-photo-img" alt="Uploaded map photo" class="w-full h-full object-contain pointer-events-none hidden" />
+              <div id="photo-pin1-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-route-orange border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none hidden" style="left:50%;top:50%;">
+                <span class="font-label text-[10px] font-bold text-slate-deep leading-none">1</span>
+              </div>
+              <div id="photo-pin2-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-accent-cyan border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none hidden" style="left:50%;top:50%;">
+                <span class="font-label text-[10px] font-bold text-slate-deep leading-none">2</span>
+              </div>
+            </div>
+            <div class="absolute top-2 left-2 right-12 z-10 pointer-events-none">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-deep/90 border border-slate-border backdrop-blur-sm font-label text-label-sm text-ink-primary shadow">
+                <span id="photo-step-dot" class="w-2 h-2 rounded-full bg-route-orange shrink-0"></span>
+                <span id="photo-step-text">Step 1 of 2: Pan photo to Pin 1 (You)</span>
+              </span>
+            </div>
+            <div class="absolute top-2 right-2 z-10 flex flex-col gap-1">
+              <button id="photo-zoom-in" type="button" aria-label="Zoom in" class="w-8 h-8 rounded-lg bg-slate-deep/90 border border-slate-border text-ink-primary hover:border-accent-cyan flex items-center justify-center shadow">
+                <span class="material-symbols-outlined text-[18px]">add</span>
+              </button>
+              <button id="photo-zoom-out" type="button" aria-label="Zoom out" class="w-8 h-8 rounded-lg bg-slate-deep/90 border border-slate-border text-ink-primary hover:border-accent-cyan flex items-center justify-center shadow">
+                <span class="material-symbols-outlined text-[18px]">remove</span>
+              </button>
+            </div>
+            <div id="photo-loupe" class="hidden absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[88px] w-20 h-20 rounded-full border-2 border-route-orange bg-slate-deep overflow-hidden shadow-xl pointer-events-none z-20">
+              <div id="photo-loupe-img" class="w-full h-full bg-no-repeat bg-center" style="background-size: 320px auto;"></div>
+              <div class="absolute inset-0 flex items-center justify-center"><span class="w-3 h-3 rounded-full border border-route-orange/90"></span></div>
+              <span class="absolute bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-slate-deep/90 font-mono text-[9px] text-route-orange">1.8x</span>
+            </div>
+            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
+              <span class="w-8 h-8 rounded-full border-2 border-route-orange shadow-[0_0_0_2px_rgba(15,23,42,0.75)]"></span>
+              <span class="absolute w-10 h-[1.5px] bg-route-orange/90"></span>
+              <span class="absolute h-10 w-[1.5px] bg-route-orange/90"></span>
+              <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
+            </div>
+          </div>
+          <button id="btn-set-photo-pin" type="button" class="w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-route-orange/60 hover:border-route-orange text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors">
+            <span class="material-symbols-outlined text-[16px] text-route-orange">my_location</span>
+            <span id="btn-set-photo-label">Set Pin 1 Here</span>
+          </button>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <span class="font-label text-label-sm text-ink-primary">2. Satellite Map</span>
+            <span class="font-mono text-mono-sm text-ink-muted">Drag • Zoom <span id="sat-zoom-readout">—</span></span>
+          </div>
+          <div id="sat-viewport" class="relative h-48 rounded-xl overflow-hidden border border-slate-border bg-slate-surface">
+            <div id="calib-map" class="absolute inset-0 z-0"></div>
+            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
+              <span class="w-8 h-8 rounded-full border-2 border-accent-cyan shadow-[0_0_0_2px_rgba(15,23,42,0.75)]"></span>
+              <span class="absolute w-10 h-[1.5px] bg-accent-cyan/90"></span>
+              <span class="absolute h-10 w-[1.5px] bg-accent-cyan/90"></span>
+              <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
+            </div>
+            <div class="absolute top-2 left-2 right-12 z-10 pointer-events-none">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-deep/90 border border-slate-border backdrop-blur-sm font-label text-label-sm text-ink-primary shadow">
+                <span id="sat-step-dot" class="w-2 h-2 rounded-full bg-accent-cyan shrink-0"></span>
+                <span id="sat-step-text">Step 2 of 2: Pan map to Pin 2 (Target)</span>
+              </span>
+            </div>
+          </div>
+          <button id="btn-set-sat-pin" type="button" class="w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-accent-cyan/60 hover:border-accent-cyan text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors">
+            <span class="material-symbols-outlined text-[16px] text-accent-cyan">my_location</span>
+            <span id="btn-set-sat-label">Set Pin 2 Here</span>
+          </button>
+        </div>
+
+        <div class="p-2.5 rounded-xl bg-slate-surface border border-slate-border flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-route-orange inline-block"></span>
+              <span class="font-label text-label-sm text-ink-primary">Pin 1 GPS (You)</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span id="live-gps-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-deep border border-gps-emerald/50 text-gps-emerald font-mono text-mono-sm">
+                <span class="w-1.5 h-1.5 rounded-full bg-gps-emerald"></span>
+                Using Live GPS
+              </span>
+              <button id="btn-resync-gps" type="button" class="px-2 py-0.5 rounded-full bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm inline-flex items-center gap-1">
+                <span class="material-symbols-outlined text-[13px]">gps_fixed</span>
+                Re-sync GPS
+              </button>
+            </div>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <input id="pin1-smart" type="text" value="" placeholder="Paste lat, lon or Maps URL..." class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm focus:border-accent-cyan focus:outline-none" />
+            <button id="btn-paste-pin1" type="button" class="px-2.5 h-8 rounded-lg bg-slate-deep border border-slate-border text-accent-cyan font-label text-label-sm flex items-center gap-1 shrink-0">
+              <span class="material-symbols-outlined text-[14px]">content_paste</span>
+              Paste
+            </button>
+            <button id="clear-pin1" type="button" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-muted hover:text-ink-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[15px]">close</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <div class="px-2.5 py-2 rounded-xl bg-slate-surface border border-slate-border flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-route-orange shrink-0"></span>
+              <span class="font-label text-label-sm text-ink-primary shrink-0">Pin 1</span>
+              <span id="summary-pin1" class="font-mono text-mono-sm text-ink-secondary truncate tabular-nums">—</span>
+            </div>
+            <button id="edit-pin1-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-route-orange text-route-orange font-label text-label-sm shrink-0">Edit</button>
+          </div>
+          <div class="px-2.5 py-2 rounded-xl bg-slate-surface border border-slate-border flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-accent-cyan shrink-0"></span>
+              <span class="font-label text-label-sm text-ink-primary shrink-0">Pin 2</span>
+              <span id="summary-pin2" class="font-mono text-mono-sm text-ink-secondary truncate tabular-nums">—</span>
+            </div>
+            <button id="edit-pin2-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm shrink-0">Edit</button>
+          </div>
+        </div>
+
+        <div class="rounded-xl bg-slate-surface border border-slate-border overflow-hidden">
+          <button id="btn-advanced" type="button" aria-expanded="false" class="w-full px-3 py-2 flex items-center justify-between text-ink-secondary hover:text-ink-primary font-label text-label-sm">
+            <span>Advanced (Scale m/px &amp; VLM Key)</span>
+            <span id="adv-chev" class="material-symbols-outlined text-[16px]">expand_more</span>
+          </button>
+          <div id="adv-panel" class="hidden p-3 pt-0 grid grid-cols-2 gap-2">
+            <input id="mpp" type="text" placeholder="Scale m/px (e.g. 0.2)" class="px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm" />
+            <input id="api-key" type="password" placeholder="VLM API Key (opt)" class="px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm" />
+          </div>
+        </div>
+        <p id="scan-msg" class="font-mono text-mono-sm text-ink-muted px-0.5 min-h-[1.2em]"></p>
+      </section>
+    </div>
+
+    <footer class="px-3 py-3 bg-slate-surface border-t border-slate-border flex flex-col gap-2 sticky bottom-0">
+      <button id="btn-transpose-submit" type="button" class="w-full min-h-11 px-4 py-2.5 rounded-xl bg-route-orange text-slate-deep font-label text-label-lg hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5">
+        <span id="transpose-label">Transpose Map</span>
+        <span aria-hidden="true">→</span>
       </button>
-      <span id="map-chip-text" class="chip">park</span>
-    </div>
-    <div
-      id="cypher-body"
-      hidden
-      style="
-        position: absolute;
-        bottom: 48px;
-        left: 10px;
-        right: 10px;
-        z-index: 1100;
-        background: #0f172a;
-        border: 1px solid #334155;
-        border-radius: 8px;
-        padding: 8px;
-        max-height: 30vh;
-        overflow: auto;
-      "
-    >
-      <pre
-        id="cypher-out"
-        style="margin: 0; white-space: pre-wrap; font-size: 11px; color: #cbd5e1"
-      ></pre>
-    </div>
+      <button id="btn-reset-all" type="button" class="w-full py-1 text-center font-label text-label-sm text-ink-muted hover:text-ink-primary">Reset</button>
+    </footer>
+  </div>
 
-    <div id="modal">
-      <div class="modal-card">
-        <div
-          style="
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-          "
-        >
-          <strong id="transpose-label">Transpose Map</strong>
-          <button id="btn-close-modal">Close</button>
-        </div>
-        <p id="calib-hint" style="color: var(--muted); font-size: 12px"></p>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0">
-          <label class="chip"
-            >Photo <input type="file" id="file-in" accept="image/*"
-          /></label>
-          <label class="chip"
-            >Camera
-            <input
-              type="file"
-              id="cam-in"
-              accept="image/*"
-              capture="environment"
-          /></label>
-          <button id="sample-park">Sample park</button>
-          <button id="sample-trail">Sample trail</button>
-          <button id="btn-free-pick">Free-Pick: off</button>
-          <button id="btn-scan-board">Transpose Map</button>
-          <button id="btn-reset">Reset</button>
-          <button id="btn-elevator">Goal: elevator</button>
-          <button id="btn-car-exit">Goal: exit</button>
-        </div>
-        <div id="calib-wrap">
-          <img id="calib-photo-img" alt="calibration photo" />
-        </div>
-        <p id="photo-status">No image yet</p>
-        <div id="calib-map"></div>
-        <div
-          style="
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-            margin-top: 8px;
-          "
-        >
-          <div>
-            <label
-              >Pin 1 coords <input id="pin1-coords" placeholder="lat, lon"
-            /></label>
-            <button id="btn-paste-1">Paste</button>
-            <input id="a1lat" type="number" step="any" placeholder="lat" />
-            <input id="a1lon" type="number" step="any" placeholder="lon" />
-          </div>
-          <div>
-            <label
-              >Pin 2 coords <input id="pin2-coords" placeholder="lat, lon"
-            /></label>
-            <button id="btn-paste-2">Paste</button>
-            <input id="a2lat" type="number" step="any" placeholder="lat" />
-            <input id="a2lon" type="number" step="any" placeholder="lon" />
-          </div>
-        </div>
-        <label>m / px <input id="mpp" type="number" step="any" /></label>
-        <input
-          id="api-key"
-          placeholder="optional VLM API key"
-          style="width: 100%; margin-top: 8px"
-        />
-        <p id="scan-msg"></p>
-        <pre
-          id="cypher-code"
-          style="white-space: pre-wrap; font-size: 11px; color: #94a3b8"
-        ></pre>
-      </div>
-    </div>
-
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.0/Leaflet.ImageOverlay.Rotated.js"></script>
-    <script type="module" src="js/main.js"></script>
-  </body>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
 </html>
