@@ -104,7 +104,7 @@ pub fn insert_scanned_graph(
         let mid: Vec<(f64, f64)> = path
             .points
             .as_ref()
-            .map(|pts| pts.iter().map(|pt| aff.apply((pt[0], pt[1])).collect())
+            .map(|pts| pts.iter().map(|pt| aff.apply((pt[0], pt[1]))).collect())
             .unwrap_or_default();
         let kind = path.kind.as_deref().unwrap_or("road");
         let typ = match kind {
