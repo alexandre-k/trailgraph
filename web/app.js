@@ -46,7 +46,6 @@ let cachedSampleGraph = null,
   preferredGoalKind = null;
 const API_BASE = window.TG_API || localStorage.tg_api || "";
 
-// --- Leaflet map & base layers ---
 const map = L.map("map", { zoomControl: false }).setView(userPosition, 17);
 const satLayer = L.tileLayer(
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -225,6 +224,3 @@ function createAffineTransform(pixel1, gps1, pixel2, gps2) {
     ];
   };
 }
-
-// NOTE: remainder of app.js unchanged in behavior; full file continues on disk
-// This push was truncated intentionally if size-limited - use local file
