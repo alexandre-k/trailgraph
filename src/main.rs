@@ -9,12 +9,12 @@
 //! - `VLM_ENDPOINT`, `VLM_MODEL`, `VLM_API_KEY` for vision extraction
 //! - `CORS_ORIGINS` optional extra comma-separated origins
 
-mod graph;
-mod vlm;
+use trailgraph::{graph, vlm};
+use trailgraph::vlm::ScanRequest;
 
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Query, State},
     http::{header, HeaderValue, Method, StatusCode, Uri},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -29,6 +29,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn data_dir() -> std::path::PathBuf {
@@ -154,6 +155,7 @@ async fn main() {
     let router = Router::new()
         .route("/api/route", get(route_handler))
         .route("/api/scan-map", post(scan_map_handler))
+        .route("/api/maps", get(list_maps_handler))
         .route("/api/billing/credits", get(credits_get_handler))
         .route("/api/billing/topup", post(topup_handler))
         .route("/health", get(|| async { "ok" }))
@@ -281,31 +283,128 @@ async fn topup_handler(
     Json(json!({ "credits": *credits, "added": credits_to_add, "stub": true }))
 }
 
-#[derive(Deserialize)]
-pub struct ScanRequest {
-    pub image_base64: String,
-    pub anchor1_px: Option<[f64; 2]>,
-    pub anchor1_gps: [f64; 2],
-    pub anchor2_px: Option<[f64; 2]>,
-    pub anchor2_gps: Option<[f64; 2]>,
-    pub scale_m_per_px: Option<f64>,
-    pub goal: Option<String>,
-    #[allow(dead_code)]
-    pub api_key: Option<String>,
-    pub img_w: Option<f64>,
-    pub img_h: Option<f64>,
-    pub sample: Option<String>,
-}
-
 fn refund_credit(app_state: &AppState) {
     let mut credits = app_state.credits.lock().unwrap();
     *credits += 1;
     save_credits(*credits);
 }
 
-async fn scan_map_handler(
-    State(app_state): State<AppState>,
-    Json(scan_request): Json<ScanRequest>,
+fn parse_lat_lon(s: &str) -> Result<[f64; 2], String> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() != 2 {
+        return Err(format!("expected lat,lon got {s}"));
+    }
+    let lat: f64 = parts[0].parse().map_err(|e| format!("lat: {e}"))?;
+    let lon: f64 = parts[1].parse().map_err(|e| format!("lon: {e}"))?;
+    Ok([lat, lon])
+}
+
+fn parse_xy(s: &str) -> Result<[f64; 2], String> {
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if parts.len() != 2 {
+        return Err(format!("expected x,y got {s}"));
+    }
+    let x: f64 = parts[0].parse().map_err(|e| format!("x: {e}"))?;
+    let y: f64 = parts[1].parse().map_err(|e| format!("y: {e}"))?;
+    Ok([x, y])
+}
+
+fn new_map_id() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("scan-{secs}")
+}
+
+fn record_map_metadata(
+    database: &Database,
+    map_id: &str,
+    name: &str,
+    center_lat: f64,
+    center_lon: f64,
+) -> Result<(), String> {
+    let mut conn = database.connect().map_err(|e| e.to_string())?;
+    let created = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let q = format!(
+        "CREATE (m:MapRecord {{id: '{}', name: '{}', created_at: {}, center_lat: {:.8}, center_lon: {:.8}, scn: '{}'}}) ",
+        map_id.replace('\'', "\\'"),
+        name.replace('\'', "\\'"),
+        created,
+        center_lat,
+        center_lon,
+        map_id.replace('\'', "\\'"),
+    );
+    conn.query(&q).map_err(|e| e.to_string())?;
+    database.checkpoint().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn list_maps_handler(State(app_state): State<AppState>) -> Response {
+    let database = app_state.database.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut conn = database.connect().map_err(|e| e.to_string())?;
+        let qr = conn
+            .query(
+                "MATCH (m:MapRecord) RETURN m.id AS id, m.name AS name, m.created_at AS created_at, m.center_lat AS center_lat, m.center_lon AS center_lon ORDER BY m.created_at DESC",
+            )
+            .map_err(|e| e.to_string())?;
+        let columns = qr.header.columns;
+        let mut maps = Vec::new();
+        for row in qr.rows {
+            let map: HashMap<String, relate::Value> = columns.iter().cloned().zip(row).collect();
+            let as_str = |key: &str| -> String {
+                map.get(key)
+                    .map(|v| match v {
+                        relate::Value::String(s) => s.to_string(),
+                        other => format!("{other}").trim_matches('"').to_string(),
+                    })
+                    .unwrap_or_default()
+            };
+            let as_i64 = |key: &str| -> i64 {
+                map.get(key)
+                    .and_then(|v| match v {
+                        relate::Value::Int(i) => Some(*i),
+                        relate::Value::Float(f) => Some(*f as i64),
+                        _ => None,
+                    })
+                    .unwrap_or(0)
+            };
+            let as_f64 = |key: &str| -> f64 {
+                map.get(key)
+                    .and_then(|v| match v {
+                        relate::Value::Float(f) => Some(*f),
+                        relate::Value::Int(i) => Some(*i as f64),
+                        _ => None,
+                    })
+                    .unwrap_or(0.0)
+            };
+            maps.push(json!({
+                "id": as_str("id"),
+                "name": as_str("name"),
+                "created_at": as_i64("created_at"),
+                "center_lat": as_f64("center_lat"),
+                "center_lon": as_f64("center_lon"),
+            }));
+        }
+        Ok::<_, String>(maps)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(maps)) => Json(json!({ "maps": maps })).into_response(),
+        Ok(Err(msg)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, msg),
+        Err(e) => error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("list maps: {e}")),
+    }
+}
+
+async fn run_scan(
+    app_state: AppState,
+    scan_request: ScanRequest,
+    map_name: Option<String>,
 ) -> Response {
     {
         let mut credits = app_state.credits.lock().unwrap();
@@ -355,13 +454,10 @@ async fn scan_map_handler(
     };
 
     let you_are_here = extraction.you_are_here_px;
-    let Some(anchor1_pixel) = scan_request.anchor1_px.or(you_are_here) else {
-        refund_credit(&app_state);
-        return error_response(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "no 現在地 marker found; set Pin 1 manually",
-        );
-    };
+    let anchor1_pixel = scan_request
+        .anchor1_px
+        .or(you_are_here)
+        .unwrap_or([0.25 * image_width, 0.5 * image_height]);
     let anchor1_gps = (scan_request.anchor1_gps[0], scan_request.anchor1_gps[1]);
 
     let (anchor2_pixel, anchor2_gps) = match (
@@ -372,6 +468,7 @@ async fn scan_map_handler(
             .filter(|meters| meters.is_finite() && *meters > 0.0),
     ) {
         (Some(pixel), Some(gps), _) => ((pixel[0], pixel[1]), (gps[0], gps[1])),
+        (None, Some(gps), _) => ((0.75 * image_width, 0.5 * image_height), (gps[0], gps[1])),
         (_, _, Some(meters_per_pixel)) => {
             let delta_x = 100.0;
             (
@@ -397,11 +494,15 @@ async fn scan_map_handler(
         }
     };
 
+    let map_id = new_map_id();
+    let display_name = map_name.unwrap_or_else(|| map_id.clone());
     let database = app_state.database.clone();
     let goal = scan_request.goal.clone();
     let landmark_count = extraction.landmarks.len();
     let junction_count = extraction.junctions.len();
     let path_count = extraction.paths.len();
+    let map_id_for_task = map_id.clone();
+    let display_name_for_task = display_name.clone();
 
     let result = tokio::task::spawn_blocking(move || {
         let transform = graph::pixel_to_gps(
@@ -410,31 +511,57 @@ async fn scan_map_handler(
             anchor2_pixel,
             anchor2_gps,
         )?;
-        graph::insert_scanned_graph(
+        let cypher_diff = graph::insert_scanned_graph(
             &database,
             &extraction,
             &transform,
             anchor1_gps,
             source,
             goal.as_deref(),
-            "scan",
-        )
+            &map_id_for_task,
+        )?;
+        let center_lat = (anchor1_gps.0 + anchor2_gps.0) / 2.0;
+        let center_lon = (anchor1_gps.1 + anchor2_gps.1) / 2.0;
+        record_map_metadata(
+            &database,
+            &map_id_for_task,
+            &display_name_for_task,
+            center_lat,
+            center_lon,
+        )?;
+        let mut geo_nodes = Vec::new();
+        for lm in &extraction.landmarks {
+            let (lat, lon) = transform.apply((lm.x, lm.y));
+            geo_nodes.push(json!({
+                "id": lm.id, "name": lm.name, "kind": lm.kind, "lat": lat, "lon": lon,
+            }));
+        }
+        for j in &extraction.junctions {
+            let (lat, lon) = transform.apply((j.x, j.y));
+            geo_nodes.push(json!({
+                "id": j.id, "name": j.id, "kind": "junction", "lat": lat, "lon": lon,
+            }));
+        }
+        Ok::<_, String>((cypher_diff, geo_nodes))
     })
     .await;
 
     match result {
-        Ok(Ok(cypher_diff)) => {
+        Ok(Ok((cypher_diff, geo_nodes))) => {
             eprintln!(
-                "[scan] insert OK: engine={engine} landmarks={landmark_count} junctions={junction_count} paths={path_count}"
+                "[scan] insert OK: map_id={map_id} engine={engine} landmarks={landmark_count} junctions={junction_count} paths={path_count}"
             );
             Json(json!({
                 "engine": engine,
-                "scenario": "scan",
+                "map_id": map_id,
+                "scenario": map_id,
+                "name": display_name,
                 "credits_left": *app_state.credits.lock().unwrap(),
                 "landmarks": landmark_count,
                 "junctions": junction_count,
                 "paths": path_count,
                 "cypher_diff": cypher_diff,
+                "network": { "nodes": geo_nodes },
                 "you_are_here_px": you_are_here,
                 "anchor1_px": anchor1_pixel,
                 "needs_pin2": false,
@@ -455,4 +582,135 @@ async fn scan_map_handler(
             )
         }
     }
+}
+
+async fn scan_map_handler(
+    State(app_state): State<AppState>,
+    request: Request<Body>,
+) -> Response {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if content_type.starts_with("multipart/form-data") {
+        return scan_map_multipart(app_state, request).await;
+    }
+
+    let body_bytes = match axum::body::to_bytes(request.into_body(), 40 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(e) => {
+            return error_response(StatusCode::BAD_REQUEST, format!("read body: {e}"));
+        }
+    };
+    let scan_request: ScanRequest = match serde_json::from_slice(&body_bytes) {
+        Ok(r) => r,
+        Err(e) => {
+            return error_response(StatusCode::BAD_REQUEST, format!("json: {e}"));
+        }
+    };
+    run_scan(app_state, scan_request, None).await
+}
+
+async fn scan_map_multipart(app_state: AppState, request: Request<Body>) -> Response {
+    let mut multipart = match Multipart::from_request(request, &app_state).await {
+        Ok(m) => m,
+        Err(e) => {
+            return error_response(StatusCode::BAD_REQUEST, format!("multipart parse: {e}"));
+        }
+    };
+
+    let mut image_bytes: Option<Vec<u8>> = None;
+    let mut pin1_gps: Option<[f64; 2]> = None;
+    let mut pin2_gps: Option<[f64; 2]> = None;
+    let mut pin1_px: Option<[f64; 2]> = None;
+    let mut pin2_px: Option<[f64; 2]> = None;
+    let mut name: Option<String> = None;
+    let mut goal: Option<String> = None;
+    let mut sample: Option<String> = None;
+
+    loop {
+        match multipart.next_field().await {
+            Ok(Some(field)) => {
+                let field_name = field.name().unwrap_or("").to_string();
+                match field_name.as_str() {
+                    "image" => match field.bytes().await {
+                        Ok(b) => image_bytes = Some(b.to_vec()),
+                        Err(e) => {
+                            return error_response(
+                                StatusCode::BAD_REQUEST,
+                                format!("image field: {e}"),
+                            );
+                        }
+                    },
+                    "pin1_gps" | "anchor1_gps" => {
+                        let text = field.text().await.unwrap_or_default();
+                        match parse_lat_lon(&text) {
+                            Ok(v) => pin1_gps = Some(v),
+                            Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+                        }
+                    }
+                    "pin2_gps" | "anchor2_gps" => {
+                        let text = field.text().await.unwrap_or_default();
+                        match parse_lat_lon(&text) {
+                            Ok(v) => pin2_gps = Some(v),
+                            Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+                        }
+                    }
+                    "pin1_px" | "anchor1_px" => {
+                        let text = field.text().await.unwrap_or_default();
+                        match parse_xy(&text) {
+                            Ok(v) => pin1_px = Some(v),
+                            Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+                        }
+                    }
+                    "pin2_px" | "anchor2_px" => {
+                        let text = field.text().await.unwrap_or_default();
+                        match parse_xy(&text) {
+                            Ok(v) => pin2_px = Some(v),
+                            Err(e) => return error_response(StatusCode::BAD_REQUEST, e),
+                        }
+                    }
+                    "name" => name = Some(field.text().await.unwrap_or_default()),
+                    "goal" => goal = Some(field.text().await.unwrap_or_default()),
+                    "sample" => sample = Some(field.text().await.unwrap_or_default()),
+                    _ => {}
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                return error_response(StatusCode::BAD_REQUEST, format!("multipart field: {e}"));
+            }
+        }
+    }
+
+    let Some(bytes) = image_bytes else {
+        return error_response(StatusCode::BAD_REQUEST, "multipart field 'image' is required");
+    };
+    let Some(a1_gps) = pin1_gps else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "multipart field 'pin1_gps' is required (lat,lon)",
+        );
+    };
+
+    use base64::Engine as _;
+    let image_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+
+    let scan_request = ScanRequest {
+        image_base64,
+        anchor1_px: pin1_px,
+        anchor1_gps: a1_gps,
+        anchor2_px: pin2_px,
+        anchor2_gps: pin2_gps,
+        scale_m_per_px: None,
+        goal,
+        api_key: None,
+        img_w: None,
+        img_h: None,
+        sample,
+    };
+    run_scan(app_state, scan_request, name).await
 }
