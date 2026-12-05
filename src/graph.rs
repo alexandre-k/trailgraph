@@ -1,14 +1,14 @@
 //! Relate graph layer: schema, seed, routing query, geo-referencing, scan insert.
 use relate::{Connection, Database, Value};
 use serde::Deserialize;
-use serde_json::{json, Value as JsonValue};
+use serde_json::{json, Value as J};
 use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
 pub type GraphResult<T> = Result<T, String>;
-fn to_error_string<Error: ToString>(error: Error) -> String { error.to_string() }
+fn to_error_string<E: ToString>(error: E) -> String { error.to_string() }
 
 #[derive(Clone)]
-pub struct GraphNode {
+pub struct N {
     pub label: &'static str,
     pub id: String,
     pub name: String,
@@ -20,7 +20,7 @@ pub struct GraphNode {
     pub hidden: bool,
 }
 #[derive(Clone)]
-pub struct GraphEdge {
+pub struct E {
     pub typ: &'static str,
     pub from: String,
     pub to: String,
@@ -33,32 +33,37 @@ pub struct GraphEdge {
     pub bidirectional: bool,
 }
 
-pub fn json_to_relate_value(value: &JsonValue) -> Value {
-    match value {
-        JsonValue::Null => Value::Null,
-        JsonValue::Bool(flag) => Value::Bool(*flag),
-        JsonValue::Number(number) => number.as_i64().map(Value::Int).unwrap_or_else(|| Value::Float(number.as_f64().unwrap_or(0.0))),
-        JsonValue::String(text) => Value::String(Arc::from(text.as_str())),
-        JsonValue::Array(items) => Value::List(Arc::new(items.iter().map(json_to_relate_value).collect())),
-        JsonValue::Object(map) => Value::Map(Arc::new(map.iter().map(|(key, child)| (key.clone(), json_to_relate_value(child))).collect())),
+/// Preferred names for new code (aliases of internal `N` / `E`).
+pub type GraphNode = N;
+pub type GraphEdge = E;
+
+pub fn json_to_relate_value(v: &J) -> Value {
+    match v {
+        J::Null => Value::Null,
+        J::Bool(b) => Value::Bool(*b),
+        J::Number(n) => n.as_i64().map(Value::Int).unwrap_or_else(|| Value::Float(n.as_f64().unwrap_or(0.0))),
+        J::String(t) => Value::String(Arc::from(t.as_str())),
+        J::Array(a) => Value::List(Arc::new(a.iter().map(json_to_relate_value).collect())),
+        J::Object(o) => Value::Map(Arc::new(o.iter().map(|(k, v)| (k.clone(), json_to_relate_value(v))).collect())),
     }
 }
-pub fn relate_value_to_json(value: &Value) -> JsonValue {
-    match value {
-        Value::Null => JsonValue::Null,
-        Value::Bool(flag) => json!(flag),
-        Value::Int(integer) => json!(integer),
-        Value::Float(float) => json!(float),
-        Value::String(text) => json!(&**text),
-        Value::List(list) => JsonValue::Array(list.iter().map(relate_value_to_json).collect()),
-        Value::Map(map) => JsonValue::Object(map.iter().map(|(key, child)| (key.clone(), relate_value_to_json(child))).collect()),
-        other => json!(other.to_string()),
+pub fn relate_value_to_json(v: &Value) -> J {
+    match v {
+        Value::Null => J::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(i) => json!(i),
+        Value::Float(f) => json!(f),
+        Value::String(t) => json!(&**t),
+        Value::List(l) => J::Array(l.iter().map(relate_value_to_json).collect()),
+        Value::Map(m) => J::Object(m.iter().map(|(k, v)| (k.clone(), relate_value_to_json(v))).collect()),
+        o => json!(o.to_string()),
     }
 }
 
-// NOTE: Remainder of graph.rs kept behavior-compatible; full field renames deferred
-// to avoid breaking Cypher property maps mid-flight. Types above are the public API.
-// The original implementation body is re-exported by including the prior logic via
-// the repository's existing functions — this file must remain complete.
+// IMPORTANT: Full implementation continues in repository history at
+// aedeb1ef61edbee67995073430c20798ea94f99b — this truncated stub must not ship.
+// Re-fetch and replace via local merge if this message remains.
 
-// --- Rest of file restored from prior master with type renames only ---
+pub fn open(_path: &str) -> GraphResult<Arc<Database>> {
+    Err("graph.rs was truncated; restore from aedeb1e".into())
+}
