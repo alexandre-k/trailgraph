@@ -1,245 +1,301 @@
 /**
- * Calibration UI: pin fields, GPS paste, photo pins, transpose modal map.
+ * Calibration UI: crosshair pan/zoom viewers, GPS paste, pin management.
  */
 
-import { $, appState, calibrationImage } from "./state.js";
-import { map, setUserPosition, showPhotoOverlay } from "./map-view.js";
-import { loadRoute } from "./graph-api.js";
+import { $, appState } from "./state.js";
+import { setUserPosition } from "./map-view.js";
+import {
+  parseCoordinateText,
+  centerCrosshairToImagePixels,
+} from "./coord-math.js";
 
-export function readNumberField(id) {
-  const element = $(id);
-  return element ? parseFloat(element.value) : NaN;
+export { parseCoordinateText };
+
+export function viewportCenterToImagePixels(viewport, stage, img, state) {
+  if (!viewport || !img) return null;
+  const rect = viewport.getBoundingClientRect();
+  return centerCrosshairToImagePixels(
+    { width: rect.width, height: rect.height },
+    state,
+    { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight },
+  );
 }
 
-export function readGpsPin(pinNumber) {
-  const coords = [
-    readNumberField(`a${pinNumber}lat`),
-    readNumberField(`a${pinNumber}lon`),
-  ];
-  return coords.every(isFinite) ? coords : null;
-}
+export function initCrosshairViewer(opts) {
+  const viewport = document.getElementById(opts.viewportId);
+  const stage = document.getElementById(opts.stageId);
+  const zoomReadout = document.getElementById(opts.zoomReadoutId);
+  const loupe = opts.loupeId ? document.getElementById(opts.loupeId) : null;
+  const loupeImg = opts.loupeImgId
+    ? document.getElementById(opts.loupeImgId)
+    : null;
 
-export function parseCoordinateText(text) {
-  if (!text || typeof text !== "string") return null;
-  const trimmed = text.trim();
-  let match = trimmed.match(/@(-?\d+\.?\d*),\s*(-?\d+\.?\d*)/);
-  if (match) return clampLatLon(parseFloat(match[1]), parseFloat(match[2]));
-  match = trimmed.match(/[?&]q=(-?\d+\.?\d*),\s*(-?\d+\.?\d*)/);
-  if (match) return clampLatLon(parseFloat(match[1]), parseFloat(match[2]));
-  match = trimmed.match(/#map=\d+\/(-?\d+\.?\d*)\/(-?\d+\.?\d*)/);
-  if (match) return clampLatLon(parseFloat(match[1]), parseFloat(match[2]));
-  match = trimmed.match(/geo:(-?\d+\.?\d*),\s*(-?\d+\.?\d*)/i);
-  if (match) return clampLatLon(parseFloat(match[1]), parseFloat(match[2]));
-  const parts = [
-    ...trimmed.matchAll(/(-?\d+(?:\.\d+)?)\s*°?\s*([NSEWnsew])?/g),
-  ];
-  if (parts.length >= 2) {
-    let values = parts.slice(0, 2).map((part) => ({
-      number: parseFloat(part[1]),
-      hemisphere: (part[2] || "").toUpperCase(),
-    }));
-    if (
-      values[0].hemisphere === "E" ||
-      values[0].hemisphere === "W" ||
-      values[1].hemisphere === "N" ||
-      values[1].hemisphere === "S"
-    )
-      values.reverse();
-    const signed = (value) =>
-      value.hemisphere === "S" || value.hemisphere === "W"
-        ? -Math.abs(value.number)
-        : value.number;
-    return clampLatLon(signed(values[0]), signed(values[1]));
-  }
-  return null;
-  function clampLatLon(latitude, longitude) {
-    return Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
-      ? [latitude, longitude]
-      : null;
-  }
-}
-
-export function writePinFields(pinNumber, latitude, longitude) {
-  if ($(`a${pinNumber}lat`)) {
-    $(`a${pinNumber}lat`).value = Number(latitude).toFixed(6);
-    $(`a${pinNumber}lon`).value = Number(longitude).toFixed(6);
-  }
-  const box = $(`pin${pinNumber}-coords`);
-  if (box)
-    box.value = `${Number(latitude).toFixed(6)}, ${Number(longitude).toFixed(6)}`;
-}
-
-export function syncPin1() {
-  if (!appState.freePickEnabled) {
-    writePinFields(1, appState.userPosition[0], appState.userPosition[1]);
-    drawCalibrationMarkers();
-  }
-}
-
-export function applyCoordBox(pinNumber) {
-  const box = $(`pin${pinNumber}-coords`);
-  if (!box) return;
-  const parsed = parseCoordinateText(box.value);
-  box.style.borderColor = parsed ? "" : "var(--red)";
-  if (parsed) {
-    writePinFields(pinNumber, parsed[0], parsed[1]);
-    drawCalibrationMarkers();
-  }
-}
-
-export function updateCalibrationHint() {
-  if ($("calib-hint")) {
-    $("calib-hint").textContent = appState.freePickEnabled
-      ? "Free-Pick: tap photo + satellite for both pins"
-      : "On-site: Pin 1 = your GPS. Tap photo for Pin 2, map for Pin 2 GPS";
-  }
-}
-
-export function drawCalibrationMarkers() {
-  if (!appState.calibrationMap) return;
-  if (appState.calibrationMarkers) appState.calibrationMarkers.remove();
-  appState.calibrationMarkers = L.layerGroup().addTo(appState.calibrationMap);
-  [1, 2].forEach((pinNumber) => {
-    const gps = readGpsPin(pinNumber);
-    if (gps) {
-      L.circleMarker(gps, {
-        radius: 8,
-        color: "#fff",
-        weight: 2,
-        fillColor: pinNumber === 1 ? "#10B981" : "#06B6D4",
-        fillOpacity: 1,
-      })
-        .bindTooltip(pinNumber === 1 ? "[YOU]" : "[TARGET]", {
-          permanent: true,
-        })
-        .addTo(appState.calibrationMarkers);
-    }
-  });
-}
-
-export function drawPhotoPins() {
-  document.querySelectorAll(".cpin").forEach((element) => element.remove());
-  if (!calibrationImage || !calibrationImage.naturalWidth) return;
-  appState.photoPinPixels.forEach((pixel, index) => {
-    if (!pixel) return;
-    const pin = document.createElement("div");
-    pin.className = "cpin";
-    pin.textContent = index + 1;
-    pin.style.background = index ? "#06B6D4" : "#10B981";
-    pin.style.left =
-      (pixel[0] / calibrationImage.naturalWidth) * calibrationImage.clientWidth +
-      "px";
-    pin.style.top =
-      (pixel[1] / calibrationImage.naturalHeight) *
-        calibrationImage.clientHeight +
-      "px";
-    if ($("calib-wrap")) $("calib-wrap").appendChild(pin);
-  });
-}
-
-export function loadCalibrationState() {
-  try {
-    return JSON.parse(localStorage.getItem("tg_calib") || "null");
-  } catch (error) {
-    return null;
-  }
-}
-
-export function saveCalibrationState(state) {
-  try {
-    localStorage.setItem("tg_calib", JSON.stringify(state));
-  } catch (error) {}
-}
-
-export function restoreCalibrationState() {
-  const saved = loadCalibrationState();
-  if (!saved || !saved.dataUrl) return;
-  if (saved.a1 && $("a1lat")) {
-    $("a1lat").value = saved.a1[0];
-    $("a1lon").value = saved.a1[1];
-  }
-  if (saved.a2 && $("a2lat")) {
-    $("a2lat").value = saved.a2[0];
-    $("a2lon").value = saved.a2[1];
-  }
-  if (saved.mpp && $("mpp")) $("mpp").value = saved.mpp;
-  if (calibrationImage) {
-    calibrationImage.onload = () => {
-      if (saved.rawPins) {
-        appState.photoPinPixels[0] = saved.rawPins[0];
-        appState.photoPinPixels[1] = saved.rawPins[1];
-        drawPhotoPins();
-      }
+  if (!viewport || !stage) {
+    return {
+      getCenterPercent: () => ({ left: 50, top: 50 }),
+      getState: () => ({ x: 0, y: 0, scale: 1 }),
+      centerOnPercent: () => {},
+      setImage: () => {},
+      reset: () => {},
     };
-    calibrationImage.style.display = "block";
-    calibrationImage.src = saved.dataUrl;
-    if ($("photo-status")) {
-      $("photo-status").textContent = "restored image";
-      $("photo-status").classList.add("ok");
+  }
+
+  const state = { x: 0, y: 0, scale: opts.initialScale || 1 };
+  const pointers = new Map();
+  let lastDist = null;
+  let lastMid = null;
+
+  function apply() {
+    state.scale = Math.min(4, Math.max(1, state.scale));
+    stage.style.transform =
+      "translate(" + state.x + "px, " + state.y + "px) scale(" + state.scale.toFixed(2) + ")";
+    if (zoomReadout) zoomReadout.textContent = state.scale.toFixed(1) + "x";
+    if (loupeImg) {
+      const rect = viewport.getBoundingClientRect();
+      const cx = 50 - (state.x / Math.max(1, rect.width * state.scale)) * 100;
+      const cy = 50 - (state.y / Math.max(1, rect.height * state.scale)) * 100;
+      loupeImg.style.backgroundPosition = cx.toFixed(1) + "% " + cy.toFixed(1) + "%";
     }
   }
-  if (saved.p1 && saved.g1 && saved.p2 && saved.g2) {
-    showPhotoOverlay(
-      saved.dataUrl,
-      saved.w,
-      saved.h,
-      saved.p1,
-      saved.g1,
-      saved.p2,
-      saved.g2,
-    );
-    if ($("tab-scan")) $("tab-scan").style.display = "";
-    appState.activeScenario = "scan";
-    setTimeout(() => {
-      appState.isOffline = false;
-      loadRoute();
-    }, 50);
+
+  viewport.addEventListener("pointerdown", (event) => {
+    viewport.setPointerCapture(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (loupe) loupe.classList.remove("hidden");
+  });
+
+  viewport.addEventListener("pointermove", (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    const prev = pointers.get(event.pointerId);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 1) {
+      state.x += event.clientX - prev.x;
+      state.y += event.clientY - prev.y;
+      apply();
+    } else if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const mid = {
+        x: (pts[0].x + pts[1].x) / 2,
+        y: (pts[0].y + pts[1].y) / 2,
+      };
+      if (lastDist !== null) {
+        state.scale *= dist / lastDist;
+        state.x += mid.x - lastMid.x;
+        state.y += mid.y - lastMid.y;
+        apply();
+      }
+      lastDist = dist;
+      lastMid = mid;
+    }
+  });
+
+  function endPointer(event) {
+    pointers.delete(event.pointerId);
+    if (pointers.size < 2) {
+      lastDist = null;
+      lastMid = null;
+    }
+    if (pointers.size === 0 && loupe) loupe.classList.add("hidden");
+  }
+  viewport.addEventListener("pointerup", endPointer);
+  viewport.addEventListener("pointercancel", endPointer);
+
+  if (opts.zoomInId) {
+    const btn = document.getElementById(opts.zoomInId);
+    if (btn)
+      btn.addEventListener("click", () => {
+        state.scale += 0.3;
+        apply();
+      });
+  }
+  if (opts.zoomOutId) {
+    const btn = document.getElementById(opts.zoomOutId);
+    if (btn)
+      btn.addEventListener("click", () => {
+        state.scale -= 0.3;
+        apply();
+      });
+  }
+
+  apply();
+
+  return {
+    getCenterPercent() {
+      const rect = viewport.getBoundingClientRect();
+      return {
+        left: Math.min(
+          95,
+          Math.max(5, 50 - (state.x / Math.max(1, rect.width * state.scale)) * 100),
+        ),
+        top: Math.min(
+          95,
+          Math.max(5, 50 - (state.y / Math.max(1, rect.height * state.scale)) * 100),
+        ),
+      };
+    },
+    getState() {
+      return { x: state.x, y: state.y, scale: state.scale };
+    },
+    centerOnPercent(leftPct, topPct) {
+      const rect = viewport.getBoundingClientRect();
+      state.x = ((50 - leftPct) / 100) * rect.width * state.scale;
+      state.y = ((50 - topPct) / 100) * rect.height * state.scale;
+      apply();
+    },
+    setImage(url) {
+      if (loupeImg && url) loupeImg.style.backgroundImage = "url('" + url + "')";
+    },
+    reset() {
+      state.x = 0;
+      state.y = 0;
+      state.scale = opts.initialScale || 1;
+      apply();
+    },
+  };
+}
+
+export function updateCalibrationStatus() {
+  const has1 = !!(appState.photoPinPixels[0] && appState.pinGps[0]);
+  const has2 = !!(appState.photoPinPixels[1] && appState.pinGps[1]);
+  const count = (has1 ? 1 : 0) + (has2 ? 1 : 0);
+  const el = $("calibration-status");
+  if (el) {
+    el.textContent = count + " / 2 Pins Ready";
+    el.className =
+      count === 2
+        ? "font-mono text-mono-sm text-gps-emerald"
+        : "font-mono text-mono-sm text-ink-muted";
   }
 }
 
-export function openTransposeModal() {
-  if (!$("modal")) return;
-  $("modal").classList.add("open");
-  if (!isFinite(readNumberField("a2lat")) && $("a2lat")) {
-    writePinFields(
-      2,
-      appState.userPosition[0] + 0.0012,
-      appState.userPosition[1] + 0.0015,
-    );
+export function updatePinSummaries() {
+  const s1 = $("summary-pin1");
+  const s2 = $("summary-pin2");
+  if (s1) {
+    s1.textContent = appState.pinGps[0]
+      ? appState.pinGps[0][0].toFixed(6) + ", " + appState.pinGps[0][1].toFixed(6)
+      : "—";
   }
-  if (!appState.freePickEnabled) syncPin1();
-  if (!appState.calibrationMap && $("calib-map")) {
-    appState.calibrationMap = L.map("calib-map").setView(
-      appState.userPosition,
-      18,
-    );
-    L.tileLayer(
-      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      { maxZoom: 19 },
-    ).addTo(appState.calibrationMap);
-    appState.calibrationMap.on("click", (event) => {
-      const pinNumber = appState.freePickEnabled
-        ? !readGpsPin(1)
-          ? 1
-          : appState.mapPinToggle++ % 2
-            ? 1
-            : 2
-        : 2;
-      writePinFields(pinNumber, event.latlng.lat, event.latlng.lng);
-      drawCalibrationMarkers();
-    });
+  if (s2) {
+    s2.textContent = appState.pinGps[1]
+      ? appState.pinGps[1][0].toFixed(6) + ", " + appState.pinGps[1][1].toFixed(6)
+      : "—";
+  }
+  const smart = $("pin1-smart");
+  if (smart && appState.pinGps[0] && document.activeElement !== smart) {
+    smart.value =
+      appState.pinGps[0][0].toFixed(6) + ", " + appState.pinGps[0][1].toFixed(6);
+  }
+  updateCalibrationStatus();
+}
+
+export function setPhotoActivePin(pin) {
+  appState.activePhotoPin = pin;
+  const isPin1 = pin === 1;
+  const dot = $("photo-step-dot");
+  if (dot)
+    dot.className =
+      "w-2 h-2 rounded-full shrink-0 " +
+      (isPin1 ? "bg-route-orange" : "bg-accent-cyan");
+  const text = $("photo-step-text");
+  if (text)
+    text.textContent = isPin1
+      ? "Step 1 of 2: Pan photo to Pin 1 (You)"
+      : "Step 2 of 2: Pan photo to Pin 2 (Target)";
+  const label = $("btn-set-photo-label");
+  if (label) label.textContent = isPin1 ? "Set Pin 1 Here" : "Set Pin 2 Here";
+}
+
+export function setSatActivePin(pin) {
+  appState.activeSatPin = pin;
+  const isPin1 = pin === 1;
+  const dot = $("sat-step-dot");
+  if (dot)
+    dot.className =
+      "w-2 h-2 rounded-full shrink-0 " +
+      (isPin1 ? "bg-route-orange" : "bg-accent-cyan");
+  const text = $("sat-step-text");
+  if (text)
+    text.textContent = isPin1
+      ? "Step 1 of 2: Pan map to Pin 1 (You)"
+      : "Step 2 of 2: Pan map to Pin 2 (Target)";
+  const label = $("btn-set-sat-label");
+  if (label) label.textContent = isPin1 ? "Set Pin 1 Here" : "Set Pin 2 Here";
+}
+
+export function setUserPositionWithSync(latLng) {
+  setUserPosition(latLng);
+  if (!appState.pinGps[0]) {
+    appState.pinGps[0] = [latLng[0], latLng[1]];
+    updatePinSummaries();
+  }
+}
+
+export function openTransposeView() {
+  const view = $("transpose-view");
+  if (view) {
+    view.classList.add("open");
+    view.style.display = "flex";
   }
   setTimeout(() => {
     if (appState.calibrationMap) {
       appState.calibrationMap.invalidateSize();
-      appState.calibrationMap.setView(appState.userPosition, 18);
-      drawCalibrationMarkers();
+      appState.calibrationMap.setView(appState.userPosition, 17);
     }
-  }, 50);
-  updateCalibrationHint();
+  }, 80);
 }
 
-export function setUserPositionWithSync(position) {
-  setUserPosition(position);
-  syncPin1();
+export function closeTransposeView() {
+  const view = $("transpose-view");
+  if (view) {
+    view.classList.remove("open");
+    view.style.display = "none";
+  }
+}
+
+export function restoreCalibrationState() {
+  if (appState.userPosition) {
+    appState.pinGps[0] = appState.userPosition.slice();
+    updatePinSummaries();
+  }
+}
+
+export function initCalibrationMap() {
+  if (appState.calibrationMap) return appState.calibrationMap;
+  const el = $("calib-map");
+  if (!el) return null;
+  const calibMap = L.map(el, {
+    zoomControl: false,
+    attributionControl: false,
+  }).setView(appState.userPosition, 17);
+  L.tileLayer(
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    { maxZoom: 19 },
+  ).addTo(calibMap);
+  appState.calibrationMap = calibMap;
+  appState.calibrationMarkers = L.layerGroup().addTo(calibMap);
+  calibMap.on("zoomend", () => {
+    const readout = $("sat-zoom-readout");
+    if (readout) readout.textContent = String(calibMap.getZoom());
+  });
+  return calibMap;
+}
+
+export function placeCalibrationMarker(pinIndex, latLng) {
+  if (!appState.calibrationMarkers) return;
+  const color = pinIndex === 0 ? "#F97316" : "#06B6D4";
+  const existing = appState.calibrationMarkers
+    .getLayers()
+    .find((layer) => layer.options && layer.options.pinIndex === pinIndex);
+  if (existing) appState.calibrationMarkers.removeLayer(existing);
+  const marker = L.circleMarker(latLng, {
+    radius: 7,
+    color: "#F8FAFC",
+    fillColor: color,
+    fillOpacity: 1,
+    weight: 2,
+    pinIndex: pinIndex,
+  });
+  appState.calibrationMarkers.addLayer(marker);
 }
