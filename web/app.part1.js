@@ -1,5 +1,5 @@
 /**
- * TrailGraph frontend (Leaflet) — part 1/3
+ * TrailGraph frontend (Leaflet).
  *
  * Responsibilities:
  *  - Main map: scenarios (park/ski/forest/subway/scan), route + network layers
@@ -7,6 +7,8 @@
  *  - Offline: sample-graph.json when /api/* is unreachable
  *
  * API base override: window.TG_API or localStorage.tg_api
+ *
+ * Loaded as app.part1.js + app.part2.js + app.part3.js (sequential classic scripts).
  */
 
 const byId = (id) => document.getElementById(id);
@@ -20,6 +22,7 @@ let isOffline = false;
 let cachedSampleGraph = null, lastScanResult = null, preferredGoalKind = null;
 const API_BASE = window.TG_API || localStorage.tg_api || '';
 
+// --- Leaflet map & base layers ---
 const map = L.map('map', { zoomControl: false }).setView(userPosition, 17);
 const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, attribution: 'Esri World Imagery' });
 const streetLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO' });
@@ -112,3 +115,86 @@ function createAffineTransform(pixel1, gps1, pixel2, gps2) {
     return [mapped[1] + translation[1], (mapped[0] + translation[0]) / cosLatitude];
   };
 }
+
+function showPhotoOverlay(dataUrl, width, height, pixel1, gps1, pixel2, gps2) {
+  if (photoOverlay) { map.removeLayer(photoOverlay); photoOverlay = null; }
+  const toGps = createAffineTransform(pixel1, gps1, pixel2, gps2);
+  const topLeft = toGps([0, 0]);
+  const topRight = toGps([width, 0]);
+  const bottomLeft = toGps([0, height]);
+  photoOverlay = L.imageOverlay.rotated(dataUrl, topLeft, topRight, bottomLeft, { opacity: photoOpacity, pane: 'photo' }).addTo(map);
+  map.fitBounds(L.latLngBounds([topLeft, topRight, bottomLeft, toGps([width, height])]));
+}
+
+function loadCalibrationState() {
+  try { return JSON.parse(localStorage.getItem('tg_calib') || 'null'); } catch (error) { return null; }
+}
+function saveCalibrationState(state) {
+  try { localStorage.setItem('tg_calib', JSON.stringify(state)); } catch (error) {}
+}
+
+let selectedGoalId = '';
+let selectedStartId = '';
+
+async function loadRoute() {
+  const startLabel = selectedStartId || 'You (GPS)';
+  if ($('map-chip-text')) $('map-chip-text').textContent = activeScenario + (isOffline ? ' · offline' : '');
+  const stepFree = $('chk-step-free') && $('chk-step-free').checked;
+  const fromParam = selectedStartId ? `&from=${encodeURIComponent(selectedStartId)}` : '';
+  const toParam = selectedGoalId ? `&to=${encodeURIComponent(selectedGoalId)}` : '';
+  const query = `/api/route?scenario=${encodeURIComponent(activeScenario)}&lat=${userPosition[0]}&lon=${userPosition[1]}${stepFree ? '&step_free=1' : ''}${fromParam}${toParam}`;
+  let routeResponse = await fetchJson(query);
+  if (!routeResponse) {
+    isOffline = true;
+    if (!cachedSampleGraph) {
+      try { cachedSampleGraph = await fetch('sample-graph.json').then((response) => response.json()); } catch (error) { cachedSampleGraph = null; }
+    }
+    if (cachedSampleGraph) {
+      const sample = cachedSampleGraph[activeScenario] || cachedSampleGraph.park || cachedSampleGraph;
+      routeResponse = { ok: true, json: sample };
+    } else {
+      routeResponse = { ok: false, json: { error: 'server unreachable — is cargo run active?' } };
+    }
+  }
+  const routeJson = routeResponse.json;
+  if (!routeResponse.ok) {
+    if ($('status')) $('status').textContent = (routeJson && routeJson.error) || 'route failed';
+    return;
+  }
+  if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+  routeLayer = L.layerGroup().addTo(map);
+  const activeStartNodeId = routeJson.start_id || null;
+  (routeJson.network || []).forEach((edge) => {
+    const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
+    if (latlngs.length < 2) return;
+    const color = edge.color || EDGE_TYPE_COLORS[edge.type] || PATH_KIND_COLORS[edge.kind] || '#94a3b8';
+    L.polyline(latlngs, { color, weight: 4, opacity: 0.75 }).addTo(routeLayer);
+  });
+  (routeJson.edges || []).forEach((edge) => {
+    const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
+    if (latlngs.length < 2) return;
+    L.polyline(latlngs, { color: '#F59E0B', weight: 6, opacity: 0.95 }).addTo(routeLayer);
+  });
+  (routeJson.nodes || []).forEach((node) => {
+    if (node.id === 'user') return;
+    const isStart = node.id === activeStartNodeId || node.id === selectedStartId;
+    const marker = L.circleMarker([node.lat, node.lon], {
+      radius: node.goal || isStart ? 8 : 5,
+      color: node.goal ? '#EF4444' : isStart ? '#10B981' : '#0EA5E9',
+      fillColor: node.goal ? '#FCA5A5' : isStart ? '#6EE7B7' : '#7DD3FC',
+      fillOpacity: 0.9, weight: 2,
+    }).addTo(routeLayer);
+    marker.bindPopup((node.name || node.id) + (node.goal ? ' (goal)' : ''));
+    marker.on('click', () => { selectedGoalId = node.id; loadRoute(); });
+  });
+  puck.setLatLng(userPosition);
+  if ($('status')) {
+    $('status').textContent =
+      (routeJson.total_m != null ? routeJson.total_m + ' m' : '') +
+      (routeJson.snap_m != null ? ' · snap ' + routeJson.snap_m + ' m' : '');
+  }
+  if (routeJson.cypher && $('cypher-out')) $('cypher-out').textContent = routeJson.cypher;
+}
+
+window._setStart = (id) => { selectedStartId = id; loadRoute(); };
+window._setGoal = (id) => { selectedGoalId = id; loadRoute(); };
