@@ -39,6 +39,48 @@ MATCH (a)-[r]->(b) WHERE r.step_free = false RETURN a.name, type(r), b.name, r.d
 MATCH (n {scn:'scan'}) RETURN labels(n)[0], n.name, n.lat, n.lon;
 ```
 
+## Library crate & Jupyter notebook
+
+The project is both a binary and a library (`src/lib.rs`). High-level entry point:
+
+```rust
+pub async fn transpose_map_from_file(
+    image_path: &str,
+    anchor1_px: [f64; 2],
+    anchor1_gps: [f64; 2],
+    anchor2_px: [f64; 2],
+    anchor2_gps: [f64; 2],
+    db_path: Option<&str>,
+) -> Result<TransposeResult, String>
+```
+
+Open the evcxr notebook (requires the [evcxr_jupyter](https://github.com/evcxr/evcxr) Rust kernel):
+
+```bash
+jupyter notebook notebooks/test_transpose.ipynb
+```
+
+Math of the transform: [docs/transposition-math.md](docs/transposition-math.md).
+
+## Scan map via curl (multipart)
+
+`POST /api/scan-map` accepts JSON (UI) **or** `multipart/form-data`:
+
+```bash
+curl -X POST http://localhost:3000/api/scan-map \
+  -F "image=@web/samples/park-map.svg" \
+  -F "pin1_gps=35.71737,139.97467" \
+  -F "pin2_gps=35.71571,139.98020" \
+  -F "name=Test Map"
+```
+
+Optional: `pin1_px`, `pin2_px` as `x,y`. Each scan is stored as `scan-<unix_ts>`.
+
+```bash
+curl http://localhost:3000/api/maps
+curl "http://localhost:3000/api/route?scenario=scan-1730000000"
+```
+
 ## Layout
 - `src/graph/`: Relate graph layer (`types_and_helpers`, `seed_demo`, `routing`, `scan_insert`)
 - `web/js/`: frontend ES modules (`main.js` entry, `state`, `map-view`, `graph-api`, `calibration-ui`, `map-scanner`)
