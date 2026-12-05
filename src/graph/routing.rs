@@ -27,6 +27,26 @@ fn value_as_bool(row: &HashMap<String, Value>, key: &str) -> Option<bool> {
     })
 }
 
+/// Execute Cypher and map result rows onto column-name maps for local helpers.
+fn query_rows(
+    connection: &mut relate::Connection,
+    cypher: &str,
+) -> GraphResult<Vec<HashMap<String, Value>>> {
+    let result = connection.query(cypher).map_err(to_error_string)?;
+    let columns = result.header.columns;
+    Ok(result
+        .rows
+        .into_iter()
+        .map(|row| {
+            columns
+                .iter()
+                .cloned()
+                .zip(row)
+                .collect::<HashMap<String, Value>>()
+        })
+        .collect())
+}
+
 pub fn route(
     database: &Database,
     scenario: &str,
@@ -42,7 +62,7 @@ pub fn route(
         "MATCH (n) WHERE n.scn = '{}' RETURN n.id AS id, n.name AS name, n.kind AS kind, n.lat AS lat, n.lon AS lon, n.goal AS goal, n.hidden AS hidden, labels(n)[0] AS label",
         scenario.replace('\'', "\\'")
     );
-    let node_rows = connection.run(&nodes_query, None).map_err(to_error_string)?;
+    let node_rows = query_rows(&mut connection, &nodes_query)?;
     let mut all_nodes = vec![];
     for row in node_rows {
         let id = value_as_string(&row, "id").unwrap_or_default();
@@ -63,7 +83,7 @@ pub fn route(
         "MATCH (a)-[r]->(b) WHERE a.scn = '{s}' AND b.scn = '{s}' RETURN type(r) AS type, a.id AS from_id, b.id AS to_id, a.lat AS a_lat, a.lon AS a_lon, b.lat AS b_lat, b.lon AS b_lon, r.mid AS mid, r.difficulty AS difficulty, r.step_free AS step_free, r.source AS source, r.color AS color",
         s = scenario.replace('\'', "\\'")
     );
-    let edge_rows = connection.run(&network_query, None).map_err(to_error_string)?;
+    let edge_rows = query_rows(&mut connection, &network_query)?;
     let mut network = vec![];
     for row in edge_rows {
         let edge_type = value_as_string(&row, "type").unwrap_or_else(|| "PATH_TO".into());
