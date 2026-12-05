@@ -24,16 +24,12 @@ use axum::{
 use axum::http::Request;
 use relate::Database;
 use serde::Deserialize;
-use serde_json::{json, Value as J};
+use serde_json::{json, Value as JsonValue};
 use std::{
     collections::HashMap,
     path::Path,
     sync::{Arc, Mutex},
 };
-
-// ---------------------------------------------------------------------------
-// Paths & shared state
-// ---------------------------------------------------------------------------
 
 fn data_dir() -> std::path::PathBuf {
     std::env::var("DATA_DIR")
@@ -41,7 +37,7 @@ fn data_dir() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
 }
 
-fn db_path() -> std::path::PathBuf {
+fn database_path() -> std::path::PathBuf {
     data_dir().join("trailgraph.rl")
 }
 
@@ -50,66 +46,68 @@ fn credits_path() -> std::path::PathBuf {
 }
 
 #[derive(Clone)]
-struct App {
-    db: Arc<Database>,
+struct AppState {
+    database: Arc<Database>,
     credits: Arc<Mutex<i64>>,
 }
 
-fn save_credits(c: i64) {
-    let _ = std::fs::write(credits_path(), c.to_string());
+fn save_credits(credits: i64) {
+    let _ = std::fs::write(credits_path(), credits.to_string());
 }
 
-fn err(code: StatusCode, m: impl ToString) -> Response {
-    (code, Json(json!({ "error": m.to_string() }))).into_response()
+fn error_response(status: StatusCode, message: impl ToString) -> Response {
+    (status, Json(json!({ "error": message.to_string() }))).into_response()
 }
 
-// ---------------------------------------------------------------------------
-// CORS (browser / GitHub Pages / Capacitor)
-// ---------------------------------------------------------------------------
-
-async fn cors_middleware(req: Request<Body>, next: Next) -> Response {
-    let origin = req
+async fn cors_middleware(request: Request<Body>, next: Next) -> Response {
+    let origin = request
         .headers()
         .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let allowed = cors_origin_allowed(&origin);
-    if req.method() == Method::OPTIONS {
-        let mut res = StatusCode::NO_CONTENT.into_response();
-        apply_cors(res.headers_mut(), allowed.then_some(origin.as_str()));
-        return res;
+    let origin_allowed = cors_origin_allowed(&origin);
+    if request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_cors(
+            response.headers_mut(),
+            origin_allowed.then_some(origin.as_str()),
+        );
+        return response;
     }
-    let mut res = next.run(req).await;
-    apply_cors(res.headers_mut(), allowed.then_some(origin.as_str()));
-    res
+    let mut response = next.run(request).await;
+    apply_cors(
+        response.headers_mut(),
+        origin_allowed.then_some(origin.as_str()),
+    );
+    response
 }
 
 fn cors_origin_allowed(origin: &str) -> bool {
     if origin.is_empty() {
         return true;
     }
-    let o = origin.to_lowercase();
-    if o.starts_with("http://localhost")
-        || o.starts_with("http://127.0.0.1")
-        || o.starts_with("https://localhost")
-        || o.starts_with("capacitor://")
-        || o.starts_with("ionic://")
-        || o.ends_with(".github.io")
-        || o.contains(".fly.dev")
+    let origin_lower = origin.to_lowercase();
+    if origin_lower.starts_with("http://localhost")
+        || origin_lower.starts_with("http://127.0.0.1")
+        || origin_lower.starts_with("https://localhost")
+        || origin_lower.starts_with("capacitor://")
+        || origin_lower.starts_with("ionic://")
+        || origin_lower.ends_with(".github.io")
+        || origin_lower.contains(".fly.dev")
     {
         return true;
     }
-    if let Ok(extra) = std::env::var("CORS_ORIGINS") {
-        return extra.split(',').any(|x| x.trim() == origin);
+    if let Ok(extra_origins) = std::env::var("CORS_ORIGINS") {
+        return extra_origins.split(',').any(|entry| entry.trim() == origin);
     }
     false
 }
 
 fn apply_cors(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
-    let allow = origin.unwrap_or("*");
-    if let Ok(v) = HeaderValue::from_str(allow) {
-        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
+    let allow_origin = origin.unwrap_or("*");
+    if let Ok(header_value) = HeaderValue::from_str(allow_origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, header_value);
     }
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -125,64 +123,70 @@ fn apply_cors(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Startup
-// ---------------------------------------------------------------------------
-
 #[tokio::main]
 async fn main() {
-    let dir = data_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let data_directory = data_dir();
+    let _ = std::fs::create_dir_all(&data_directory);
 
-    let db_file = db_path();
-    let fresh = !db_file.exists();
-    let db = graph::open(db_file.to_str().unwrap_or("trailgraph.rl")).expect("open trailgraph.rl");
-    if fresh {
-        let d = graph::seed_demo(&db).expect("seed_demo");
-        println!("seeded {}: {} cypher statements", db_file.display(), d.len());
+    let database_file = database_path();
+    let is_fresh_database = !database_file.exists();
+    let database =
+        graph::open(database_file.to_str().unwrap_or("trailgraph.rl")).expect("open trailgraph.rl");
+    if is_fresh_database {
+        let statements = graph::seed_demo(&database).expect("seed_demo");
+        println!(
+            "seeded {}: {} cypher statements",
+            database_file.display(),
+            statements.len()
+        );
     }
 
     let credits = std::fs::read_to_string(credits_path())
         .ok()
-        .and_then(|t| t.trim().parse().ok())
+        .and_then(|text| text.trim().parse().ok())
         .unwrap_or(50);
 
-    let app = App {
-        db,
+    let app_state = AppState {
+        database,
         credits: Arc::new(Mutex::new(credits)),
     };
 
     let router = Router::new()
-        .route("/api/route", get(route))
-        .route("/api/scan-map", post(scan_map))
-        .route("/api/billing/credits", get(credits_get))
-        .route("/api/billing/topup", post(topup))
+        .route("/api/route", get(route_handler))
+        .route("/api/scan-map", post(scan_map_handler))
+        .route("/api/billing/credits", get(credits_get_handler))
+        .route("/api/billing/topup", post(topup_handler))
         .route("/health", get(|| async { "ok" }))
-        .fallback(static_file)
+        .fallback(static_file_handler)
         .layer(middleware::from_fn(cors_middleware))
         .layer(DefaultBodyLimit::max(40 * 1024 * 1024))
-        .with_state(app);
+        .with_state(app_state);
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".into());
-    let addr = format!("0.0.0.0:{port}");
-    let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
-    println!("TrailGraph on http://{addr} (data_dir={})", dir.display());
+    let listen_address = format!("0.0.0.0:{port}");
+    let listener = tokio::net::TcpListener::bind(&listen_address)
+        .await
+        .expect("bind");
+    println!(
+        "TrailGraph on http://{listen_address} (data_dir={})",
+        data_directory.display()
+    );
     axum::serve(listener, router).await.unwrap();
 }
 
-// ---------------------------------------------------------------------------
-// Static files from ./web
-// ---------------------------------------------------------------------------
-
-async fn static_file(uri: Uri) -> Response {
-    let p = uri.path().trim_start_matches('/');
-    let p = if p.is_empty() { "index.html" } else { p };
-    if p.contains("..") {
-        return err(StatusCode::BAD_REQUEST, "bad path");
+async fn static_file_handler(uri: Uri) -> Response {
+    let relative_path = uri.path().trim_start_matches('/');
+    let relative_path = if relative_path.is_empty() {
+        "index.html"
+    } else {
+        relative_path
+    };
+    if relative_path.contains("..") {
+        return error_response(StatusCode::BAD_REQUEST, "bad path");
     }
-    match tokio::fs::read(Path::new("web").join(p)).await {
+    match tokio::fs::read(Path::new("web").join(relative_path)).await {
         Ok(bytes) => {
-            let content_type = match p.rsplit('.').next().unwrap_or("") {
+            let content_type = match relative_path.rsplit('.').next().unwrap_or("") {
                 "html" => "text/html; charset=utf-8",
                 "js" => "text/javascript",
                 "css" => "text/css",
@@ -197,71 +201,88 @@ async fn static_file(uri: Uri) -> Response {
                 .body(Body::from(bytes))
                 .unwrap()
         }
-        Err(_) => err(StatusCode::NOT_FOUND, "not found"),
+        Err(_) => error_response(StatusCode::NOT_FOUND, "not found"),
     }
 }
 
-// ---------------------------------------------------------------------------
-// GET /api/route — shortest path + full network for the UI
-// ---------------------------------------------------------------------------
-
-async fn route(State(a): State<App>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let scn = q.get("scenario").cloned().unwrap_or_else(|| "park".into());
-    let default = match scn.as_str() {
+async fn route_handler(
+    State(app_state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let scenario = query
+        .get("scenario")
+        .cloned()
+        .unwrap_or_else(|| "park".into());
+    let default_coordinates = match scenario.as_str() {
         "ski" => (36.69800, 137.83300),
         "forest" => (35.78700, 139.02950),
         "subway" => (35.68925, 139.70010),
         "scan" => (35.71737, 139.97467),
         _ => (35.66905, 139.69850),
     };
-    let lat = q.get("lat").and_then(|v| v.parse().ok()).unwrap_or(default.0);
-    let lon = q.get("lon").and_then(|v| v.parse().ok()).unwrap_or(default.1);
-    let step_free = q.get("step_free").map(|v| v == "1" || v == "true");
-    let to = q.get("to").cloned();
-    let from = q.get("from").cloned();
+    let latitude = query
+        .get("lat")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default_coordinates.0);
+    let longitude = query
+        .get("lon")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default_coordinates.1);
+    let require_step_free = query
+        .get("step_free")
+        .map(|value| value == "1" || value == "true");
+    let destination_id = query.get("to").cloned();
+    let origin_id = query.get("from").cloned();
 
-    // RelateDB is sync; keep the async runtime free with spawn_blocking.
-    let db = a.db.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        graph::route(&db, &scn, lat, lon, step_free, to.as_deref(), from.as_deref())
+    let database = app_state.database.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        graph::route(
+            &database,
+            &scenario,
+            latitude,
+            longitude,
+            require_step_free,
+            destination_id.as_deref(),
+            origin_id.as_deref(),
+        )
     })
     .await;
 
-    match res {
-        Ok(Ok(j)) => Json(j).into_response(),
-        Ok(Err(e)) => err(StatusCode::NOT_FOUND, e),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("route task: {e}")),
+    match result {
+        Ok(Ok(json_body)) => Json(json_body).into_response(),
+        Ok(Err(message)) => error_response(StatusCode::NOT_FOUND, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("route task: {join_error}"),
+        ),
     }
 }
 
-// ---------------------------------------------------------------------------
-// Billing stubs (scan credit counter)
-// ---------------------------------------------------------------------------
-
-async fn credits_get(State(a): State<App>) -> Json<J> {
-    Json(json!({ "credits": *a.credits.lock().unwrap() }))
+async fn credits_get_handler(State(app_state): State<AppState>) -> Json<JsonValue> {
+    Json(json!({ "credits": *app_state.credits.lock().unwrap() }))
 }
 
 #[derive(Deserialize)]
-struct TopUp {
+struct TopUpRequest {
     credits: Option<i64>,
 }
 
-async fn topup(State(a): State<App>, body: Option<Json<TopUp>>) -> Json<J> {
-    let add = body.and_then(|b| b.0.credits).unwrap_or(10).clamp(1, 1000);
-    let mut c = a.credits.lock().unwrap();
-    *c += add;
-    save_credits(*c);
-    Json(json!({ "credits": *c, "added": add, "stub": true }))
+async fn topup_handler(
+    State(app_state): State<AppState>,
+    body: Option<Json<TopUpRequest>>,
+) -> Json<JsonValue> {
+    let credits_to_add = body
+        .and_then(|payload| payload.0.credits)
+        .unwrap_or(10)
+        .clamp(1, 1000);
+    let mut credits = app_state.credits.lock().unwrap();
+    *credits += credits_to_add;
+    save_credits(*credits);
+    Json(json!({ "credits": *credits, "added": credits_to_add, "stub": true }))
 }
 
-// ---------------------------------------------------------------------------
-// POST /api/scan-map — VLM topology extract + graph insert
-// ---------------------------------------------------------------------------
-
-/// Request body from the Transpose Map modal / API clients.
 #[derive(Deserialize)]
-pub struct Scan {
+pub struct ScanRequest {
     pub image_base64: String,
     pub anchor1_px: Option<[f64; 2]>,
     pub anchor1_gps: [f64; 2],
@@ -273,48 +294,55 @@ pub struct Scan {
     pub api_key: Option<String>,
     pub img_w: Option<f64>,
     pub img_h: Option<f64>,
-    /// When set to "park" or "trail", a demo fallback graph is allowed.
     pub sample: Option<String>,
 }
 
-fn refund(a: &App) {
-    let mut c = a.credits.lock().unwrap();
-    *c += 1;
-    save_credits(*c);
+fn refund_credit(app_state: &AppState) {
+    let mut credits = app_state.credits.lock().unwrap();
+    *credits += 1;
+    save_credits(*credits);
 }
 
-async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
-    // Consume one credit up front; refund on recoverable failure.
+async fn scan_map_handler(
+    State(app_state): State<AppState>,
+    Json(scan_request): Json<ScanRequest>,
+) -> Response {
     {
-        let mut c = a.credits.lock().unwrap();
-        if *c <= 0 {
-            return err(
+        let mut credits = app_state.credits.lock().unwrap();
+        if *credits <= 0 {
+            return error_response(
                 StatusCode::PAYMENT_REQUIRED,
                 "no scan credits left; POST /api/billing/topup",
             );
         }
-        *c -= 1;
-        save_credits(*c);
+        *credits -= 1;
+        save_credits(*credits);
     }
 
-    let (w, h) = (r.img_w.unwrap_or(1024.0), r.img_h.unwrap_or(768.0));
+    let (image_width, image_height) = (
+        scan_request.img_w.unwrap_or(1024.0),
+        scan_request.img_h.unwrap_or(768.0),
+    );
 
-    let (extraction, engine) = match vlm::call_vlm(&r, w, h).await {
-        Ok(e) => (e, "llama-server"),
-        Err(why) => {
-            eprintln!("[VLM error] {why:#}");
-            let is_sample = r
+    let (extraction, engine) = match vlm::call_vlm(&scan_request, image_width, image_height).await {
+        Ok(extraction) => (extraction, "llama-server"),
+        Err(reason) => {
+            eprintln!("[VLM error] {reason:#}");
+            let is_sample = scan_request
                 .sample
                 .as_deref()
-                .map(|s| s == "park" || s == "trail")
+                .map(|name| name == "park" || name == "trail")
                 .unwrap_or(false);
             if is_sample {
-                (vlm::fallback(r.sample.as_deref(), w, h), "fallback")
+                (
+                    vlm::fallback(scan_request.sample.as_deref(), image_width, image_height),
+                    "fallback",
+                )
             } else {
-                refund(&a);
-                return err(
+                refund_credit(&app_state);
+                return error_response(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("VLM extraction failed: {why}. Tap Retry Scan."),
+                    format!("VLM extraction failed: {reason}. Tap Retry Scan."),
                 );
             }
         }
@@ -327,92 +355,102 @@ async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
     };
 
     let you_are_here = extraction.you_are_here_px;
-    let Some(pin1_px) = r.anchor1_px.or(you_are_here) else {
-        refund(&a);
-        return err(
+    let Some(anchor1_pixel) = scan_request.anchor1_px.or(you_are_here) else {
+        refund_credit(&app_state);
+        return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             "no 現在地 marker found; set Pin 1 manually",
         );
     };
-    let pin1_gps = (r.anchor1_gps[0], r.anchor1_gps[1]);
+    let anchor1_gps = (scan_request.anchor1_gps[0], scan_request.anchor1_gps[1]);
 
-    // Need a second anchor (pixel + GPS) or a scale to finish geo-referencing.
-    let (pin2_px, pin2_gps) = match (
-        r.anchor2_px,
-        r.anchor2_gps,
-        r.scale_m_per_px.filter(|m| m.is_finite() && *m > 0.0),
+    let (anchor2_pixel, anchor2_gps) = match (
+        scan_request.anchor2_px,
+        scan_request.anchor2_gps,
+        scan_request
+            .scale_m_per_px
+            .filter(|meters| meters.is_finite() && *meters > 0.0),
     ) {
-        (Some(p), Some(g), _) => ((p[0], p[1]), (g[0], g[1])),
-        (_, _, Some(meters_per_px)) => {
-            let dx = 100.0;
+        (Some(pixel), Some(gps), _) => ((pixel[0], pixel[1]), (gps[0], gps[1])),
+        (_, _, Some(meters_per_pixel)) => {
+            let delta_x = 100.0;
             (
-                (pin1_px[0] + dx, pin1_px[1]),
+                (anchor1_pixel[0] + delta_x, anchor1_pixel[1]),
                 (
-                    pin1_gps.0,
-                    pin1_gps.1 + dx * meters_per_px / (111_320.0 * pin1_gps.0.to_radians().cos()),
+                    anchor1_gps.0,
+                    anchor1_gps.1
+                        + delta_x * meters_per_pixel
+                            / (111_320.0 * anchor1_gps.0.to_radians().cos()),
                 ),
             )
         }
         _ => {
-            refund(&a);
+            refund_credit(&app_state);
             return Json(json!({
                 "engine": engine,
                 "needs_pin2": true,
                 "you_are_here_px": you_are_here,
-                "anchor1_px": pin1_px,
-                "credits_left": *a.credits.lock().unwrap(),
+                "anchor1_px": anchor1_pixel,
+                "credits_left": *app_state.credits.lock().unwrap(),
             }))
             .into_response();
         }
     };
 
-    let db = a.db.clone();
-    let goal = r.goal.clone();
+    let database = app_state.database.clone();
+    let goal = scan_request.goal.clone();
     let landmark_count = extraction.landmarks.len();
     let junction_count = extraction.junctions.len();
     let path_count = extraction.paths.len();
 
-    let res = tokio::task::spawn_blocking(move || {
-        let aff = graph::pixel_to_gps(
-            (pin1_px[0], pin1_px[1]),
-            pin1_gps,
-            pin2_px,
-            pin2_gps,
+    let result = tokio::task::spawn_blocking(move || {
+        let transform = graph::pixel_to_gps(
+            (anchor1_pixel[0], anchor1_pixel[1]),
+            anchor1_gps,
+            anchor2_pixel,
+            anchor2_gps,
         )?;
-        graph::insert_scanned_graph(&db, &extraction, &aff, pin1_gps, source, goal.as_deref())
+        graph::insert_scanned_graph(
+            &database,
+            &extraction,
+            &transform,
+            anchor1_gps,
+            source,
+            goal.as_deref(),
+        )
     })
     .await;
 
-    match res {
-        Ok(Ok(diff)) => {
+    match result {
+        Ok(Ok(cypher_diff)) => {
             eprintln!(
-                "[scan] insert OK: engine={engine} lm={landmark_count} jn={junction_count} paths={path_count}"
+                "[scan] insert OK: engine={engine} landmarks={landmark_count} junctions={junction_count} paths={path_count}"
             );
             Json(json!({
                 "engine": engine,
                 "scenario": "scan",
-                "credits_left": *a.credits.lock().unwrap(),
+                "credits_left": *app_state.credits.lock().unwrap(),
                 "landmarks": landmark_count,
                 "junctions": junction_count,
                 "paths": path_count,
-                "cypher_diff": diff,
+                "cypher_diff": cypher_diff,
                 "you_are_here_px": you_are_here,
-                "anchor1_px": pin1_px,
+                "anchor1_px": anchor1_pixel,
                 "needs_pin2": false,
             }))
             .into_response()
         }
-        Ok(Err(e)) => {
-            eprintln!("[scan] insert FAILED: {e}");
-            refund(&a);
-            err(StatusCode::UNPROCESSABLE_ENTITY, e)
+        Ok(Err(message)) => {
+            eprintln!("[scan] insert FAILED: {message}");
+            refund_credit(&app_state);
+            error_response(StatusCode::UNPROCESSABLE_ENTITY, message)
         }
-        Err(e) => {
-            eprintln!("[scan] insert task FAILED: {e}");
-            refund(&a);
-            err(
+        Err(join_error) => {
+            eprintln!("[scan] insert task FAILED: {join_error}");
+            refund_credit(&app_state);
+            error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("insert task: {e}"),
+                format!("insert task: {join_error}"),
             )
         }
     }
