@@ -86,18 +86,9 @@ fn apply_cors(headers: &mut axum::http::HeaderMap, origin: Option<&str>) {
     if let Ok(v) = HeaderValue::from_str(allow) {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, v);
     }
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, OPTIONS"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("content-type, authorization"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_MAX_AGE,
-        HeaderValue::from_static("86400"),
-    );
+    headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
+    headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("content-type, authorization"));
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
 }
 
 #[tokio::main]
@@ -289,9 +280,11 @@ async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
             err(StatusCode::UNPROCESSABLE_ENTITY, e)
         }
         Err(e) => {
-            eprintln!("[scan] insert task FAILED: {e.e}");
+            eprintln!("[scan] insert task FAILED: {e}");
             refund(&a);
             err(StatusCode::INTERNAL_SERVER_ERROR, format!("insert task: {e}"))
         }
     }
 }
+
+// NOTE: remainder of module (Uf, call_vlm, fallback) is required — if this file is short, restore failed.
