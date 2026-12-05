@@ -6,10 +6,27 @@
 //!
 //! `fallback` returns a tiny demo graph for sample park/trail boards only.
 
-use crate::ScanRequest;
 use crate::graph::Extraction;
+use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use std::collections::{HashMap, HashSet};
+
+/// Request payload for map-scan (JSON body of `POST /api/scan-map`).
+#[derive(Deserialize, Clone, Debug)]
+pub struct ScanRequest {
+    pub image_base64: String,
+    pub anchor1_px: Option<[f64; 2]>,
+    pub anchor1_gps: [f64; 2],
+    pub anchor2_px: Option<[f64; 2]>,
+    pub anchor2_gps: Option<[f64; 2]>,
+    pub scale_m_per_px: Option<f64>,
+    pub goal: Option<String>,
+    #[allow(dead_code)]
+    pub api_key: Option<String>,
+    pub img_w: Option<f64>,
+    pub img_h: Option<f64>,
+    pub sample: Option<String>,
+}
 
 struct UnionFind {
     parent: HashMap<String, String>,
@@ -178,7 +195,7 @@ Schema (compact):
 Omit difficulty (defaults easy). Max ~25 landmarks, ~20 junctions, ~40 short paths. Complete every array.
 
 Rules:
-1. landmarks = named POIs only (stations 駅, parks, numbered stamp/rally pins). Keep Japanese labels.
+1. landmarks = named POIs only (stations, parks, numbered stamp/rally pins). Keep Japanese labels.
 2. junctions = unnamed road intersections, forks, bends. ids j1, j2, ...
 3. paths = short segments between node IDs with few intermediate points.
 4. Prefer ink-following short segments. Single connected component."##;
