@@ -1,6 +1,5 @@
 /**
- * Shared application state and constants for TrailGraph.
- * Mutated by map-view, calibration-ui, graph-api, map-scanner, and main.
+ * Shared application state and constants for TrailGraph v2 UI.
  */
 
 export const byId = (id) => document.getElementById(id);
@@ -15,7 +14,7 @@ export const SCENARIO_STARTS = {
 };
 
 export const EDGE_TYPE_COLORS = {
-  PATH_TO: "#D9531E",
+  PATH_TO: "#F97316",
   LIFT_TO: "#3B82F6",
   SKI_RUN: "#10B981",
   EXIT_TO: "#F27D52",
@@ -33,8 +32,8 @@ export const PATH_KIND_COLORS = {
 };
 
 export const API_BASE = window.TG_API || localStorage.tg_api || "";
+export const HISTORY_STORAGE_KEY = "trailgraph_map_history_v2";
 
-/** Mutable runtime state (single shared object). */
 export const appState = {
   activeScenario: "park",
   userPosition: SCENARIO_STARTS.park.slice(),
@@ -47,9 +46,10 @@ export const appState = {
   lastScanResult: null,
   preferredGoalKind: null,
   photoOverlay: null,
-  mapViewMode: "map",
+  mapViewMode: "sat",
   photoOpacity: 0.85,
   photoPinPixels: [null, null],
+  pinGps: [null, null],
   activeSampleId: null,
   freePickEnabled: false,
   photoPinToggle: 0,
@@ -58,10 +58,43 @@ export const appState = {
   calibrationMarkers: null,
   selectedGoalId: "",
   selectedStartId: "",
+  mapHistory: [],
+  activeHistoryId: null,
+  activePhotoPin: 1,
+  activeSatPin: 2,
 };
 
-export const calibrationImage = $("calib-photo-img");
-
 export function setScanMessage(text) {
-  if ($("scan-msg")) $("scan-msg").textContent = text;
+  const el = $("scan-msg");
+  if (el) el.textContent = text || "";
+}
+
+export function setStatusLine(text) {
+  const el = $("status-line");
+  if (!el) return;
+  if (text) {
+    el.textContent = text;
+    el.classList.remove("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
+}
+
+export function loadHistoryFromStorage() {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHistoryToStorage(items) {
+  try {
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items || []));
+  } catch {
+    /* quota or private mode */
+  }
 }
