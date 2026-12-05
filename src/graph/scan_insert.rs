@@ -1,13 +1,13 @@
-//! Map-scan extraction types and graph insert into the `scan` scenario.
+//! Map-scan extraction types and graph insert into a named scenario.
 
 use super::types_and_helpers::{
     commit_graph, make_bidirectional_edge, make_directed_edge, make_hidden_node, make_node,
     to_error_string, AffineTransform, GraphResult,
 };
 use relate::Database;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Landmark {
     pub id: String,
     pub name: Option<String>,
@@ -17,14 +17,14 @@ pub struct Landmark {
     pub y: f64,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Junction {
     pub id: String,
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct PathSegment {
     pub from: String,
     pub to: String,
@@ -35,7 +35,7 @@ pub struct PathSegment {
     pub points: Option<Vec<[f64; 2]>>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Extraction {
     pub landmarks: Vec<Landmark>,
     #[serde(default)]
@@ -52,8 +52,8 @@ pub fn insert_scanned_graph(
     _anchor_gps: (f64, f64),
     source: &str,
     goal: Option<&str>,
+    scenario: &str,
 ) -> GraphResult<Vec<String>> {
-    let scenario = "scan";
     let mut nodes = vec![];
     let mut edges = vec![];
 
@@ -76,7 +76,7 @@ pub fn insert_scanned_graph(
         nodes.push(make_node(
             scenario,
             label,
-            &format!("scan-{}", landmark.id),
+            &format!("{}-{}", scenario, landmark.id),
             &name,
             &kind,
             latitude,
@@ -89,7 +89,7 @@ pub fn insert_scanned_graph(
         nodes.push(make_hidden_node(
             scenario,
             "Waypoint",
-            &format!("scan-{}", junction.id),
+            &format!("{}-{}", scenario, junction.id),
             &junction.id,
             "junction",
             latitude,
@@ -104,8 +104,8 @@ pub fn insert_scanned_graph(
     }
 
     for path in &extraction.paths {
-        let from_id = format!("scan-{}", path.from);
-        let to_id = format!("scan-{}", path.to);
+        let from_id = format!("{}-{}", scenario, path.from);
+        let to_id = format!("{}-{}", scenario, path.to);
         if from_id == to_id {
             continue;
         }
@@ -165,9 +165,13 @@ pub fn insert_scanned_graph(
     }
 
     let mut connection = database.connect().map_err(to_error_string)?;
+    let delete_query = format!(
+        "MATCH (x {{scn: '{}'}}) DETACH DELETE x",
+        scenario.replace('\'', "\\'")
+    );
     let statements = commit_graph(
         &mut connection,
-        &["MATCH (x {scn: 'scan'}) DETACH DELETE x"],
+        &[delete_query.as_str()],
         &nodes,
         &edges,
     )?;
