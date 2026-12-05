@@ -1,28 +1,32 @@
-# STATUS (handoff)
+# TrailGraph status
 
-## Topology upgrade (2026-12-04 → 2026-12-05)
+## Naming refactor (in progress)
 
-### Done
-- [x] **VLM full network extraction** (`src/main.rs`): landmarks + junctions + multi-vertex paths (kind/color/difficulty/points); compact schema; `max_tokens: 8192`
-- [x] **Truncation-aware JSON repair**: rewind to last complete element, close brackets; keep partial graphs instead of discarding the scan
-- [x] **No silent park fallback** on real photos — `422` + Retry message; park/trail samples only use demo fallback
-- [x] **Union-Find** bridges disconnected components; orphan POIs snap to nearest network node
-- [x] **Graph storage** (`src/graph.rs`): hidden junction nodes; bidirectional `PATH_TO`; polyline arc-length distances; GPS snaps to nearest networked node
-- [x] **Route API**: optional `from=` / `to=`; always returns `all_nodes` + `network` even when path search fails; path hops `*1..10`; DB work on `spawn_blocking`
-- [x] **Frontend** (`web/app.js`): 1024px JPEG scan; network base layer; Start/Destination selectors; paste-anything GPS; scan progress ticker; longer API timeouts; always hit live `/api/route` after scan
-- [x] **Docs**: `ARCHITECTURE.md` refreshed; `AGENTS.md` added (no stubs / atomic complete changes)
+- **`web/app.js`**: descriptive `camelCase` / `UPPER_SNAKE_CASE` (e.g. `activeScenario`, `userPosition`, `runMapScan`, `SCENARIO_STARTS`). API JSON and `localStorage` keys unchanged.
+- **`AGENTS.md`**: Code Style & Naming Conventions section added.
+- **`src/graph.rs`**: **must be restored** from commit `aedeb1ef61edbee67995073430c20798ea94f99b` if the working tree still has a truncated or `graph_parts` shim. Prefer a single complete `src/graph.rs` with:
+  - `GraphResult` (was `R`)
+  - `to_error_string` (was `s`)
+  - `json_to_relate_value` / `relate_value_to_json` (were `jv` / `vj`)
+  - `type GraphNode = N` / `type GraphEdge = E` aliases
+- Remove any broken `src/graph_parts/` includes if restoring the monolithic file.
 
-### Verified
-- VLM returns complete topology (e.g. 14 landmarks, 13 junctions, 28 paths) and insert succeeds
-- `GET /api/route?scenario=scan&lat=...&lon=...` returns Japanese POIs, full `network`, and a real path (e.g. You → 行田公園 → イオンモール)
+## Restore command
 
-### Known UI pitfall
-If the chip shows repeated `OFFLINE` while curl returns good JSON:
-1. Clear `localStorage.tg_api`
-2. Use one origin only (`http://127.0.0.1:3000`)
-3. Hard-refresh, click **Scan** tab (no need to re-run VLM if insert already succeeded)
+```bash
+cd ~/Documents/trailgraph
+git fetch origin
+git show aedeb1ef61edbee67995073430c20798ea94f99b:src/graph.rs > src/graph.rs
+rm -rf src/graph_parts
+# optional: apply GraphResult / to_error_string renames, then:
+cargo check
+git add src/graph.rs && git commit -m "Restore complete graph.rs" && git push
+```
 
-### Next (optional)
-- Streamlined map-first UI (slim Start/Destination bar, calibration drawer) — not shipped yet
-- Server-side POI snap onto nearest edge geometry for tighter road following
-- Prefer denser intermediate polyline points when the model has token headroom
+## Working features (when graph.rs is complete)
+
+- VLM topology extract (landmarks, junctions, paths)
+- Truncation-aware JSON repair
+- Network layer + route geometry
+- Transpose Map modal, paste-anything GPS
+- Fly.io Dockerfile / fly.toml (Rust multi-stage, nrt, volume)

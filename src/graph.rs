@@ -1,7 +1,3 @@
-//! Relate graph layer: schema, seed, routing, geo-referencing, and scan insert.
-//! Prefer `GraphResult`, `GraphNode`, and `GraphEdge` in new code.
-
-include!("graph_parts/a.rs");
-include!("graph_parts/b.rs");
-include!("graph_parts/c.rs");
-include!("graph_parts/d.rs");
+//! TEMPORARY SHIM — replace with full graph.rs from aedeb1e (see STATUS.md).
+//! This file intentionally fails compile so a broken deploy is obvious.
+compile_error!("src/graph.rs was truncated; restore from git show aedeb1ef61edbee67995073430c20798ea94f99b:src/graph.rs — see STATUS.md");
