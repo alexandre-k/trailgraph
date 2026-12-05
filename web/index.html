@@ -1,235 +1,143 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>TrailGraph GIS</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet">
-<style>
-:root{
-  --deep:#0F172A;--panel:#1E293B;--elev:#1E293B;--border:#334155;--border2:#334155;
-  --ink:#F8FAFC;--ink2:#CBD5E1;--muted:#94A3B8;
-  --orange:#F97316;--orange-t:#F97316;--cobalt:#06B6D4;--cobalt-t:#06B6D4;
-  --emerald:#10B981;--red:#EF4444;--start:#10B981;--dest:#06B6D4;
-}
-*{box-sizing:border-box}
-body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--deep);color:var(--ink);font:13px/18px Inter,system-ui,sans-serif}
-button,input,label{font:inherit;color:inherit;border-radius:8px}
-button{background:var(--panel);border:1px solid var(--border);padding:8px 12px;cursor:pointer}
-button:hover{border-color:var(--muted)}
-button.on{background:var(--orange);border-color:var(--orange);color:var(--deep);font-weight:600}
-header{display:flex;gap:8px;align-items:center;padding:10px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
-header h1{font-size:16px;margin:0 8px 0 0;font-weight:600}
-.badge{margin-left:auto;font:500 11px "JetBrains Mono",monospace;background:var(--deep);border:1px solid var(--border);padding:4px 8px;border-radius:8px;color:var(--emerald)}
-#mobile-map-pane{flex:1;position:relative;min-height:200px}
-#map{position:absolute;inset:0;background:var(--deep)}
-#map-chip{position:absolute;z-index:500;left:10px;top:10px;background:var(--panel);border:1px solid var(--border);padding:6px 10px;border-radius:8px;font-size:12px;max-width:70vw}
-#btn-map-photo{position:absolute;z-index:500;right:10px;top:10px;background:var(--orange);border-color:var(--orange);color:var(--deep);font-weight:600}
-#view-switch{position:absolute;z-index:500;left:10px;bottom:10px;display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--border);padding:4px 8px;border-radius:8px;font-size:11px}
-#view-switch .seg{display:flex}#view-switch .seg button{padding:4px 8px;border-radius:6px}
-#view-switch input{width:90px;padding:0}
-#btn-mobile-recenter{position:absolute;z-index:500;right:10px;top:52px}
-.puck{width:16px;height:16px;border-radius:50%;background:var(--cobalt);border:3px solid #fff;box-shadow:0 0 0 8px rgba(6,182,212,.3)}
-#bottom-sheet{background:var(--panel);border-top:1px solid var(--border);max-height:42vh;overflow:auto;padding:12px}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.muted{color:var(--muted)}
-.stat{font:500 11px "JetBrains Mono",monospace;color:var(--ink2)}
-#route-list div{padding:4px 0;border-bottom:1px solid var(--border)}
-.tag{font:600 11px "JetBrains Mono",monospace;padding:1px 5px;border-radius:4px;background:var(--deep);border:1px solid var(--border)}
-pre#cypher-code{margin:6px 0 0;padding:8px;background:var(--deep);border:1px solid var(--border);color:var(--cobalt);font:11px/14px "JetBrains Mono",monospace;overflow:auto;max-height:200px;white-space:pre-wrap}
-
-/* —— Transpose / scan modal —— */
-#modal{position:fixed;inset:0;background:rgba(15,23,42,.85);z-index:2000;display:none;align-items:stretch;justify-content:center}
-#modal.open{display:flex}
-#modal .card{
-  background:var(--deep);border-left:1px solid var(--border);border-right:1px solid var(--border);
-  width:min(390px,100vw);max-height:100vh;display:flex;flex-direction:column;overflow:hidden;
-}
-#modal .card-scroll{flex:1;overflow:auto;min-height:0}
-#modal .card-header{
-  padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--border);
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-}
-#modal .card-header h2{margin:0;font-size:16px;font-weight:600;display:flex;align-items:center;gap:8px}
-#modal .card-header h2 .material-symbols-outlined{color:var(--orange);font-size:18px}
-#btn-close-modal{width:36px;height:36px;padding:0;display:flex;align-items:center;justify-content:center;background:var(--deep)}
-.step{padding:12px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:10px}
-.step-label{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink2)}
-.step-meta{font:500 11px "JetBrains Mono",monospace;color:var(--muted)}
-.step-meta.ok{color:var(--emerald)}
-.upload-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.upload-btn{
-  min-height:44px;padding:8px 12px;display:flex;align-items:center;justify-content:center;gap:8px;
-  background:var(--panel);border:1px solid var(--border);border-radius:8px;cursor:pointer;font-weight:600;font-size:12px;
-}
-.upload-btn:hover{border-color:var(--orange)}
-.upload-btn .material-symbols-outlined{font-size:18px}
-.upload-btn .orange{color:var(--orange)}
-.upload-btn .cyan{color:var(--dest)}
-#photo-preview-wrap{position:relative;height:144px;border-radius:8px;overflow:hidden;border:1px solid var(--border);background:var(--panel)}
-#calib-photo-img{width:100%;height:100%;object-fit:cover;display:block;cursor:crosshair}
-#calib-wrap{position:relative;width:100%;height:100%}
-.cpin{
-  position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;
-  border:2px solid #fff;color:var(--deep);font:700 11px/18px Inter,sans-serif;text-align:center;
-}
-#calib-map-wrap{position:relative;height:176px;border-radius:8px;overflow:hidden;border:1px solid var(--border);background:var(--panel)}
-#calib-map{position:absolute;inset:0;cursor:crosshair}
-.coord-field{display:flex;flex-direction:column;gap:4px}
-.coord-field label{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600}
-.coord-field label .dot{width:8px;height:8px;border-radius:50%}
-.coord-field label .dot.start{background:var(--start)}
-.coord-field label .dot.dest{background:var(--dest)}
-.coord-field .label-start{color:var(--start)}
-.coord-field .label-dest{color:var(--dest)}
-.coord-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.coord-field input[type=text]{
-  width:100%;min-height:40px;padding:8px 12px;background:var(--panel);border:1px solid var(--border);
-  color:var(--ink);font:500 11px "JetBrains Mono",monospace;border-radius:8px;
-}
-.coord-field input:focus{outline:none;border-color:var(--start)}
-.btn-paste{padding:2px 8px;font-size:11px;font-weight:600;background:var(--panel);border:1px solid var(--border)}
-#modal .card-footer{
-  padding:12px;background:var(--panel);border-top:1px solid var(--border);
-  display:flex;align-items:center;justify-content:space-between;gap:12px;
-}
-#btn-reset{min-height:44px;padding:8px 16px;background:var(--deep);border:1px solid var(--border);color:var(--ink2);font-weight:600}
-#btn-scan-board{
-  min-height:44px;padding:10px 20px;background:var(--orange);border:none;color:var(--deep);
-  font-weight:600;display:flex;align-items:center;gap:8px;margin-left:auto;
-}
-#btn-scan-board:hover{opacity:.95}
-#scan-msg{font-size:12px;color:var(--muted);padding:0 12px 8px}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
-.material-symbols-outlined{font-variation-settings:'FILL' 0,'wght' 400,'GRAD' 0,'opsz' 24;vertical-align:middle}
-/* hidden legacy fields kept for app.js */
-.legacy-hidden{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
-#quick{display:none}
-input[type=number]{background:var(--deep);border:1px solid var(--border);padding:4px 6px;width:120px;border-radius:6px}
-</style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>TrailGraph</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: #111827;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
+    #map { position: absolute; inset: 0; }
+    .topbar, .bottombar {
+      position: absolute; left: 0; right: 0; z-index: 1000;
+      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+      padding: 8px 10px; background: rgba(11, 18, 32, 0.88); backdrop-filter: blur(6px);
+    }
+    .topbar { top: 0; }
+    .bottombar { bottom: 0; }
+    button, .chip {
+      border: 1px solid #334155; background: #1e293b; color: var(--text);
+      border-radius: 8px; padding: 6px 10px; cursor: pointer; font-size: 13px;
+    }
+    button.on, .chip.on { border-color: var(--accent); color: var(--accent); }
+    input, select {
+      background: #0f172a; border: 1px solid #334155; color: var(--text);
+      border-radius: 8px; padding: 6px 8px; font-size: 13px;
+    }
+    #status, #scan-msg, #photo-status { color: var(--muted); font-size: 12px; }
+    #modal {
+      display: none; position: absolute; inset: 0; z-index: 2000;
+      background: rgba(0,0,0,0.55); padding: 16px;
+    }
+    #modal.open { display: flex; align-items: center; justify-content: center; }
+    .modal-card {
+      width: min(960px, 100%); max-height: 92vh; overflow: auto;
+      background: var(--panel); border: 1px solid #334155; border-radius: 12px; padding: 14px;
+    }
+    #calib-wrap { position: relative; display: inline-block; max-width: 100%; }
+    #calib-photo-img { max-width: 100%; display: none; }
+    .cpin {
+      position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+      border-radius: 50%; color: #041016; font-size: 12px; font-weight: 700;
+      display: grid; place-items: center; pointer-events: none;
+    }
+    #calib-map { height: 220px; border-radius: 8px; margin-top: 8px; }
+    .puck {
+      width: 14px; height: 14px; border-radius: 50%;
+      background: #22d3ee; border: 2px solid #fff; box-shadow: 0 0 0 4px rgba(34,211,238,0.35);
+    }
+  </style>
 </head>
 <body>
-<header>
-  <h1>TrailGraph</h1>
-  <div class="row" id="scenario-tabs">
-    <button data-scn="park" class="on">Park</button><button data-scn="ski">Ski</button>
-    <button data-scn="forest">Forest</button><button data-scn="subway">Subway</button>
-    <button data-scn="scan" id="tab-scan" style="display:none">Scan</button>
-  </div>
-  <div class="row" id="gps-override"><input type="text" id="gps-in" placeholder="35.7214, 139.9821 or map URL" style="width:min(230px,38vw);background:var(--deep);border:1px solid var(--border);padding:6px 8px"><button id="btn-gps-apply">Apply</button><button id="btn-device-gps">Use Device GPS: off</button></div>
-  <span class="badge" title="Free map-photo scans">SCANS <span id="scans-left">5</span> <button id="btn-top-up" style="padding:0 6px;margin-left:4px">+ top up</button></span>
-</header>
-<div id="mobile-map-pane">
   <div id="map"></div>
-  <div id="map-chip"><span id="map-chip-text">Park</span></div>
-  <button id="btn-map-photo">Scan Map Photo</button>
-  <button id="btn-mobile-recenter">Recenter</button>
-  <div id="view-switch"><div class="seg"><button data-view="photo" class="on">Photo</button><button data-view="sat">Satellite</button><button data-view="map">Map</button></div>
-    <label>Photo Opacity <input type="range" id="photo-opacity" min="0" max="100" value="85"> <span id="photo-opacity-val">85%</span></label></div>
-</div>
-<div id="bottom-sheet">
-  <div class="row"><b id="route-title">Route</b><span class="stat" id="route-stat"></span>
-    <button id="btn-live" style="margin-left:auto">Live GPS: off</button></div>
-  <div id="route-list"></div>
-  <div class="row" style="margin-top:8px"><button id="btn-toggle-cypher">Cypher query <span id="cypher-chevron">▾</span></button></div>
-  <div id="cypher-body"><pre id="cypher-code">…</pre></div>
-</div>
-
-<!-- Transpose Map modal (mobile-first) -->
-<div id="modal">
-  <div class="card">
-    <div class="card-header">
-      <h2><span class="material-symbols-outlined" aria-hidden="true">map</span> Transpose Map</h2>
-      <button id="btn-close-modal" type="button" aria-label="Close"><span class="material-symbols-outlined">close</span></button>
+  <div class="topbar">
+    <div id="scenario-tabs">
+      <button data-scn="park" class="on">Park</button>
+      <button data-scn="ski">Ski</button>
+      <button data-scn="forest">Forest</button>
+      <button data-scn="subway">Subway</button>
+      <button data-scn="scan" id="tab-scan" style="display:none">Scan</button>
     </div>
+    <div id="view-switch">
+      <button data-view="map" class="on">Map</button>
+      <button data-view="sat">Sat</button>
+    </div>
+    <button id="btn-live">Live GPS: off</button>
+    <button id="btn-device-gps">Use Device GPS: off</button>
+    <input id="gps-in" placeholder="paste lat,lon or maps URL" style="min-width:220px" />
+    <button id="btn-gps-apply">Apply GPS</button>
+    <button id="btn-map-photo">Transpose Map</button>
+    <span id="scans-left">∞</span>
+    <button id="btn-top-up">Top up</button>
+    <span id="status"></span>
+  </div>
+  <div class="bottombar">
+    <label><input type="checkbox" id="chk-step-free" /> step-free</label>
+    <button id="btn-mobile-recenter">Recenter</button>
+    <button id="btn-toggle-cypher">Cypher <span id="cypher-chevron">▸</span></button>
+    <span id="map-chip-text" class="chip">park</span>
+  </div>
+  <div id="cypher-body" hidden style="position:absolute;bottom:48px;left:10px;right:10px;z-index:1100;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:8px;max-height:30vh;overflow:auto">
+    <pre id="cypher-out" style="margin:0;white-space:pre-wrap;font-size:11px;color:#cbd5e1"></pre>
+  </div>
 
-    <div class="card-scroll">
-      <!-- 1. Map Photo -->
-      <section class="step" aria-label="Map Photo Upload">
-        <div class="row" style="justify-content:space-between">
-          <span class="step-label">1. Map Photo</span>
-          <span id="photo-status" class="step-meta">No image yet</span>
-        </div>
-        <div class="upload-row">
-          <label class="upload-btn">
-            <span class="material-symbols-outlined orange" aria-hidden="true">upload_file</span>
-            <span>Upload Image</span>
-            <input id="file-in" type="file" accept="image/*" class="sr-only">
-          </label>
-          <label class="upload-btn">
-            <span class="material-symbols-outlined cyan" aria-hidden="true">photo_camera</span>
-            <span>Take Photo</span>
-            <input id="cam-in" type="file" accept="image/*" capture="environment" class="sr-only">
-          </label>
-        </div>
-        <div id="photo-preview-wrap">
-          <div id="calib-wrap">
-            <img id="calib-photo-img" alt="Uploaded map photo" style="display:none">
-          </div>
-        </div>
-        <div class="step-meta">Tap photo to place Pin 1 (green) then Pin 2 (cyan)</div>
-      </section>
-
-      <!-- 2. Satellite -->
-      <section class="step" aria-label="Satellite Map Alignment">
-        <div class="row" style="justify-content:space-between">
-          <span class="step-label">2. Satellite Map</span>
-          <span class="step-meta" id="calib-hint">Tap map for Pin 2 GPS</span>
-        </div>
-        <div id="calib-map-wrap"><div id="calib-map"></div></div>
-      </section>
-
-      <!-- 3. GPS paste -->
-      <section class="step" aria-label="GPS Coordinates" style="border-bottom:none">
-        <div class="coord-field">
-          <div class="coord-row">
-            <label for="pin1-coords"><span class="dot start"></span><span class="label-start">Pin 1 GPS (You)</span></label>
-            <button type="button" class="btn-paste" id="btn-paste-1">Paste</button>
-          </div>
-          <input id="pin1-coords" type="text" placeholder="35.66905, 139.69850 or map URL">
-        </div>
-        <div class="coord-field">
-          <div class="coord-row">
-            <label for="pin2-coords"><span class="dot dest"></span><span class="label-dest">Pin 2 GPS (Target)</span></label>
-            <button type="button" class="btn-paste" id="btn-paste-2">Paste</button>
-          </div>
-          <input id="pin2-coords" type="text" placeholder="35.67025, 139.70000 or map URL">
-        </div>
-        <div class="row" style="gap:6px;margin-top:4px">
-          <button type="button" id="btn-free-pick" style="font-size:11px">Free-Pick: off</button>
-          <button type="button" id="sample-park" style="font-size:11px">Sample Park</button>
-          <button type="button" id="sample-trail" style="font-size:11px">Sample Trail</button>
-        </div>
-      </section>
-
-      <div id="scan-msg" class="muted"></div>
-
-      <!-- Legacy fields for app.js GPS helpers -->
-      <div class="legacy-hidden" aria-hidden="true">
-        <input type="number" step="any" id="a1lat"><input type="number" step="any" id="a1lon">
-        <input type="number" step="any" id="a2lat"><input type="number" step="any" id="a2lon">
-        <input type="number" step="any" id="mpp" placeholder="m/px">
-        <input type="text" id="api-key">
-        <span id="photo-pin1-text">not set</span><span id="photo-pin2-text">not set</span>
-        <button id="btn-snap"></button><button id="btn-elevator" data-goal="elevator"></button><button id="btn-car-exit" data-goal="exit"></button>
+  <div id="modal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <strong id="transpose-label">Transpose Map</strong>
+        <button id="btn-close-modal">Close</button>
       </div>
-      <div id="quick"></div>
-    </div>
-
-    <div class="card-footer">
-      <button type="button" id="btn-reset">Reset</button>
-      <button type="button" id="btn-scan-board">
-        <span id="transpose-label">Transpose Map</span>
-        <span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
-      </button>
+      <p id="calib-hint" style="color:var(--muted);font-size:12px"></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+        <label class="chip">Photo <input type="file" id="file-in" accept="image/*" /></label>
+        <label class="chip">Camera <input type="file" id="cam-in" accept="image/*" capture="environment" /></label>
+        <button id="sample-park">Sample park</button>
+        <button id="sample-trail">Sample trail</button>
+        <button id="btn-free-pick">Free-Pick: off</button>
+        <button id="btn-scan-board">Transpose Map</button>
+        <button id="btn-reset">Reset</button>
+        <button id="btn-elevator">Goal: elevator</button>
+        <button id="btn-car-exit">Goal: exit</button>
+      </div>
+      <div id="calib-wrap">
+        <img id="calib-photo-img" alt="calibration photo" />
+      </div>
+      <p id="photo-status">No image yet</p>
+      <div id="calib-map"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+        <div>
+          <label>Pin 1 coords <input id="pin1-coords" placeholder="lat, lon" /></label>
+          <button id="btn-paste-1">Paste</button>
+          <input id="a1lat" type="number" step="any" placeholder="lat" />
+          <input id="a1lon" type="number" step="any" placeholder="lon" />
+        </div>
+        <div>
+          <label>Pin 2 coords <input id="pin2-coords" placeholder="lat, lon" /></label>
+          <button id="btn-paste-2">Paste</button>
+          <input id="a2lat" type="number" step="any" placeholder="lat" />
+          <input id="a2lon" type="number" step="any" placeholder="lon" />
+        </div>
+      </div>
+      <label>m / px <input id="mpp" type="number" step="any" /></label>
+      <input id="api-key" placeholder="optional VLM API key" style="width:100%;margin-top:8px" />
+      <p id="scan-msg"></p>
+      <pre id="cypher-code" style="white-space:pre-wrap;font-size:11px;color:#94a3b8"></pre>
     </div>
   </div>
-</div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.0/Leaflet.ImageOverlay.Rotated.js"></script>
-<script src="app.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.0/Leaflet.ImageOverlay.Rotated.js"></script>
+  <script src="app.part1.js"></script>
+  <script src="app.part2.js"></script>
+  <script src="app.part3.js"></script>
 </body>
 </html>
