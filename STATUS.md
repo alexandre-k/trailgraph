@@ -1,17 +1,28 @@
 # STATUS (handoff)
 
-## Topology upgrade (2026-12-04)
+## Topology upgrade (2026-12-04 → 2026-12-05)
 
 ### Done
-- [x] `src/main.rs`: VLM extracts landmarks + junctions + multi-vertex paths (kind/difficulty/color/points); Union-Find connectivity; max_tokens 8192; `from=` route param
-- [x] `src/graph.rs`: junctions as hidden Waypoints; bidirectional PATH_TO; network layer in route response; color on edges; `route(..., from_id)`
-- [x] `web/app.js`: 1024px / JPEG 0.85 scan; subtle network base layer; selectable Start + Destination (popup buttons); hide junction labels; junctions count in scan message
+- [x] **VLM full network extraction** (`src/main.rs`): landmarks + junctions + multi-vertex paths (kind/color/difficulty/points); compact schema; `max_tokens: 8192`
+- [x] **Truncation-aware JSON repair**: rewind to last complete element, close brackets; keep partial graphs instead of discarding the scan
+- [x] **No silent park fallback** on real photos — `422` + Retry message; park/trail samples only use demo fallback
+- [x] **Union-Find** bridges disconnected components; orphan POIs snap to nearest network node
+- [x] **Graph storage** (`src/graph.rs`): hidden junction nodes; bidirectional `PATH_TO`; polyline arc-length distances; GPS snaps to nearest networked node
+- [x] **Route API**: optional `from=` / `to=`; always returns `all_nodes` + `network` even when path search fails; path hops `*1..10`; DB work on `spawn_blocking`
+- [x] **Frontend** (`web/app.js`): 1024px JPEG scan; network base layer; Start/Destination selectors; paste-anything GPS; scan progress ticker; longer API timeouts; always hit live `/api/route` after scan
+- [x] **Docs**: `ARCHITECTURE.md` refreshed; `AGENTS.md` added (no stubs / atomic complete changes)
 
-### How to verify
-1. `cargo run`
-2. Open http://127.0.0.1:3000 → Scan Map Photo → upload the Funabashi map
-3. Expect: roads follow drawn lines (not crow-flies), network layer visible under route, Set as Start / Route here on POIs
+### Verified
+- VLM returns complete topology (e.g. 14 landmarks, 13 junctions, 28 paths) and insert succeeds
+- `GET /api/route?scenario=scan&lat=...&lon=...` returns Japanese POIs, full `network`, and a real path (e.g. You → 行田公園 → イオンモール)
 
-### Next
-- Live VLM quality depends on model (qwen2.5-vl / openrouter); fallback still uses simple sample graphs
-- Optional: snap POIs onto nearest edge geometry (server-side projection) for even tighter road following
+### Known UI pitfall
+If the chip shows repeated `OFFLINE` while curl returns good JSON:
+1. Clear `localStorage.tg_api`
+2. Use one origin only (`http://127.0.0.1:3000`)
+3. Hard-refresh, click **Scan** tab (no need to re-run VLM if insert already succeeded)
+
+### Next (optional)
+- Streamlined map-first UI (slim Start/Destination bar, calibration drawer) — not shipped yet
+- Server-side POI snap onto nearest edge geometry for tighter road following
+- Prefer denser intermediate polyline points when the model has token headroom
