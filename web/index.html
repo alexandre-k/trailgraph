@@ -169,10 +169,10 @@
 
         <div class="flex flex-col gap-1.5">
           <div class="flex items-center justify-between px-0.5">
-            <span class="font-label text-label-sm text-ink-primary">1. Map Photo</span>
+            <span class="font-label text-label-sm text-ink-primary">Map Photo</span>
             <span class="font-mono text-mono-sm text-ink-muted">Drag or pinch • Zoom <span id="photo-zoom-readout">1.0x</span></span>
           </div>
-          <div id="photo-viewport" class="relative h-48 rounded-xl overflow-hidden border border-slate-border bg-slate-surface touch-none select-none cursor-grab active:cursor-grabbing">
+          <div id="photo-viewport" class="relative h-56 rounded-xl overflow-hidden border border-slate-border bg-slate-surface touch-none select-none cursor-grab active:cursor-grabbing">
             <div id="photo-stage" class="absolute inset-0 origin-center will-change-transform" style="transform: translate(0px, 0px) scale(1);">
               <img id="calib-photo-img" alt="Uploaded map photo" class="w-full h-full object-contain pointer-events-none hidden" />
               <div id="photo-pin1-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-route-orange border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none hidden" style="left:50%;top:50%;">
@@ -185,7 +185,7 @@
             <div class="absolute top-2 left-2 right-12 z-10 pointer-events-none">
               <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-deep/90 border border-slate-border backdrop-blur-sm font-label text-label-sm text-ink-primary shadow">
                 <span id="photo-step-dot" class="w-2 h-2 rounded-full bg-route-orange shrink-0"></span>
-                <span id="photo-step-text">Step 1 of 2: Pan photo to Pin 1 (You)</span>
+                <span id="photo-step-text">Active: Pin 1 — pan photo under crosshair</span>
               </span>
             </div>
             <div class="absolute top-2 right-2 z-10 flex flex-col gap-1">
@@ -197,11 +197,15 @@
               </button>
             </div>
             <div id="photo-loupe" class="hidden absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[88px] w-20 h-20 rounded-full border-2 border-route-orange bg-slate-deep overflow-hidden shadow-xl pointer-events-none z-20">
-              <div id="photo-loupe-img" class="w-full h-full bg-no-repeat bg-center" style="background-size: 320px auto;"></div>
-              <div class="absolute inset-0 flex items-center justify-center"><span class="w-3 h-3 rounded-full border border-route-orange/90"></span></div>
+              <div id="photo-loupe-img" class="w-full h-full bg-no-repeat" style="background-size: auto; background-position: 0 0;"></div>
+              <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <span class="w-3 h-3 rounded-full border border-route-orange/90"></span>
+                <span class="absolute w-6 h-[1px] bg-route-orange/80"></span>
+                <span class="absolute h-6 w-[1px] bg-route-orange/80"></span>
+              </div>
               <span class="absolute bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-slate-deep/90 font-mono text-[9px] text-route-orange">1.8x</span>
             </div>
-            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
+            <div id="photo-crosshair" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
               <span class="w-8 h-8 rounded-full border-2 border-route-orange shadow-[0_0_0_2px_rgba(15,23,42,0.75)]"></span>
               <span class="absolute w-10 h-[1.5px] bg-route-orange/90"></span>
               <span class="absolute h-10 w-[1.5px] bg-route-orange/90"></span>
@@ -214,77 +218,53 @@
           </button>
         </div>
 
-        <div class="flex flex-col gap-1.5">
-          <div class="flex items-center justify-between px-0.5">
-            <span class="font-label text-label-sm text-ink-primary">2. Satellite Map</span>
-            <span class="font-mono text-mono-sm text-ink-muted">Drag • Zoom <span id="sat-zoom-readout">—</span></span>
-          </div>
-          <div id="sat-viewport" class="relative h-48 rounded-xl overflow-hidden border border-slate-border bg-slate-surface">
-            <div id="calib-map" class="absolute inset-0 z-0"></div>
-            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
-              <span class="w-8 h-8 rounded-full border-2 border-accent-cyan shadow-[0_0_0_2px_rgba(15,23,42,0.75)]"></span>
-              <span class="absolute w-10 h-[1.5px] bg-accent-cyan/90"></span>
-              <span class="absolute h-10 w-[1.5px] bg-accent-cyan/90"></span>
-              <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
-            </div>
-            <div class="absolute top-2 left-2 right-12 z-10 pointer-events-none">
-              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-deep/90 border border-slate-border backdrop-blur-sm font-label text-label-sm text-ink-primary shadow">
-                <span id="sat-step-dot" class="w-2 h-2 rounded-full bg-accent-cyan shrink-0"></span>
-                <span id="sat-step-text">Step 2 of 2: Pan map to Pin 2 (Target)</span>
-              </span>
-            </div>
-          </div>
-          <button id="btn-set-sat-pin" type="button" class="w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-accent-cyan/60 hover:border-accent-cyan text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors">
-            <span class="material-symbols-outlined text-[16px] text-accent-cyan">my_location</span>
-            <span id="btn-set-sat-label">Set Pin 2 Here</span>
-          </button>
-        </div>
-
-        <div class="p-2.5 rounded-xl bg-slate-surface border border-slate-border flex flex-col gap-2">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="flex items-center gap-1.5">
-              <span class="w-2.5 h-2.5 rounded-full bg-route-orange inline-block"></span>
-              <span class="font-label text-label-sm text-ink-primary">Pin 1 GPS (You)</span>
+        <div class="flex flex-col gap-2">
+          <div id="pin1-card" class="p-2.5 rounded-xl bg-slate-surface border border-route-orange/40 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="w-2.5 h-2.5 rounded-full bg-route-orange shrink-0"></span>
+                <span class="font-label text-label-sm text-ink-primary">Pin 1</span>
+                <span id="pin1-pixel-badge" class="font-mono text-mono-sm text-ink-muted truncate">photo —</span>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button id="btn-resync-gps" type="button" class="px-2 py-0.5 rounded-full bg-slate-deep border border-slate-border hover:border-gps-emerald text-gps-emerald font-label text-label-sm inline-flex items-center gap-1" title="Use current GPS for Pin 1">
+                  <span class="material-symbols-outlined text-[13px]">gps_fixed</span>
+                  Live GPS
+                </button>
+                <button id="edit-pin1-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-route-orange text-route-orange font-label text-label-sm">Edit photo</button>
+              </div>
             </div>
             <div class="flex items-center gap-1.5">
-              <span id="live-gps-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-deep border border-gps-emerald/50 text-gps-emerald font-mono text-mono-sm">
-                <span class="w-1.5 h-1.5 rounded-full bg-gps-emerald"></span>
-                Using Live GPS
-              </span>
-              <button id="btn-resync-gps" type="button" class="px-2 py-0.5 rounded-full bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm inline-flex items-center gap-1">
-                <span class="material-symbols-outlined text-[13px]">gps_fixed</span>
-                Re-sync GPS
+              <input id="pin1-smart" type="text" value="" placeholder="lat, lon or Maps URL…" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm focus:border-accent-cyan focus:outline-none" />
+              <button id="btn-paste-pin1" type="button" class="px-2.5 h-8 rounded-lg bg-slate-deep border border-slate-border text-accent-cyan font-label text-label-sm flex items-center gap-1 shrink-0">
+                <span class="material-symbols-outlined text-[14px]">content_paste</span>
+                Paste
+              </button>
+              <button id="clear-pin1" type="button" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-muted hover:text-ink-primary flex items-center justify-center shrink-0" aria-label="Clear Pin 1 GPS">
+                <span class="material-symbols-outlined text-[15px]">close</span>
               </button>
             </div>
           </div>
-          <div class="flex items-center gap-1.5">
-            <input id="pin1-smart" type="text" value="" placeholder="Paste lat, lon or Maps URL..." class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm focus:border-accent-cyan focus:outline-none" />
-            <button id="btn-paste-pin1" type="button" class="px-2.5 h-8 rounded-lg bg-slate-deep border border-slate-border text-accent-cyan font-label text-label-sm flex items-center gap-1 shrink-0">
-              <span class="material-symbols-outlined text-[14px]">content_paste</span>
-              Paste
-            </button>
-            <button id="clear-pin1" type="button" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-muted hover:text-ink-primary flex items-center justify-center shrink-0">
-              <span class="material-symbols-outlined text-[15px]">close</span>
-            </button>
-          </div>
-        </div>
 
-        <div class="flex flex-col gap-1.5">
-          <div class="px-2.5 py-2 rounded-xl bg-slate-surface border border-slate-border flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="w-2.5 h-2.5 rounded-full bg-route-orange shrink-0"></span>
-              <span class="font-label text-label-sm text-ink-primary shrink-0">Pin 1</span>
-              <span id="summary-pin1" class="font-mono text-mono-sm text-ink-secondary truncate tabular-nums">—</span>
+          <div id="pin2-card" class="p-2.5 rounded-xl bg-slate-surface border border-accent-cyan/40 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="w-2.5 h-2.5 rounded-full bg-accent-cyan shrink-0"></span>
+                <span class="font-label text-label-sm text-ink-primary">Pin 2</span>
+                <span id="pin2-pixel-badge" class="font-mono text-mono-sm text-ink-muted truncate">photo —</span>
+              </div>
+              <button id="edit-pin2-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm shrink-0">Edit photo</button>
             </div>
-            <button id="edit-pin1-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-route-orange text-route-orange font-label text-label-sm shrink-0">Edit</button>
-          </div>
-          <div class="px-2.5 py-2 rounded-xl bg-slate-surface border border-slate-border flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="w-2.5 h-2.5 rounded-full bg-accent-cyan shrink-0"></span>
-              <span class="font-label text-label-sm text-ink-primary shrink-0">Pin 2</span>
-              <span id="summary-pin2" class="font-mono text-mono-sm text-ink-secondary truncate tabular-nums">—</span>
+            <div class="flex items-center gap-1.5">
+              <input id="pin2-smart" type="text" value="" placeholder="lat, lon or Maps URL…" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm focus:border-accent-cyan focus:outline-none" />
+              <button id="btn-paste-pin2" type="button" class="px-2.5 h-8 rounded-lg bg-slate-deep border border-slate-border text-accent-cyan font-label text-label-sm flex items-center gap-1 shrink-0">
+                <span class="material-symbols-outlined text-[14px]">content_paste</span>
+                Paste
+              </button>
+              <button id="clear-pin2" type="button" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-muted hover:text-ink-primary flex items-center justify-center shrink-0" aria-label="Clear Pin 2 GPS">
+                <span class="material-symbols-outlined text-[15px]">close</span>
+              </button>
             </div>
-            <button id="edit-pin2-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm shrink-0">Edit</button>
           </div>
         </div>
 
