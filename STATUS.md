@@ -1,25 +1,34 @@
 # TrailGraph status
 
-## Naming refactor (complete)
+## Done
 
-- **`web/app.js`**: descriptive `camelCase` / `UPPER_SNAKE_CASE` (e.g. `activeScenario`, `userPosition`, `runMapScan`, `SCENARIO_STARTS`). API JSON and `localStorage` keys unchanged.
-- **`AGENTS.md`**: Code Style & Naming Conventions section.
-- **`src/graph.rs`**: includes complete units from `graph_parts/{a,b,c,d}.rs` (not stubs):
-  - `GraphResult`, `to_error_string`, `json_to_relate_value` / `relate_value_to_json`
-  - `type GraphNode = N` / `type GraphEdge = E` aliases
-  - Public API: `open`, `seed_demo`, `route`, `pixel_to_gps`, `insert_scanned_graph`, `Extraction`
-  - Cypher property keys and JSON wire format unchanged
-- **`src/main.rs` / `src/vlm.rs`**: descriptive locals preferred (`app`, `query`, `scan`, `error_response`, `refund_credit`, `image_width`, `scan_request`, …); HTTP JSON shapes unchanged.
+### Step 1 — Graph module rename
+- `src/graph_parts/{a,b,c,d}.rs` removed
+- New modules: `types_and_helpers`, `seed_demo`, `routing`, `scan_insert`
+- `N`/`E` → `GraphNode`/`GraphEdge` with expanded fields
+- Cypher/JSON wire keys unchanged (`lat`, `lon`, `scn`, …)
 
-## Working features
+### Step 2 — Server naming
+- `main.rs`: `AppState`, `ScanRequest`, `error_response`, descriptive locals
+- `vlm.rs`: `scan_request`, `image_width`/`image_height`, `JsonValue`, clearer Union-Find
 
-- VLM topology extract (landmarks, junctions, paths)
-- Truncation-aware JSON repair
-- Network layer + route geometry (BFS path search)
-- Transpose Map modal, paste-anything GPS
-- Demo seeds for park / ski / forest / subway
-- Fly.io Dockerfile / fly.toml (Rust multi-stage, volume)
+### Step 3 — Format + JS + cargo check (partial)
+- Installed rustc **1.100.1** (edition 2024 OK)
+- `cargo check`: dependency download mostly OK; **sandbox blocks build-script execution** (`Permission denied` on `proc-macro2` build)
+- Static review of Rust sources: symbol graph consistent (`ScanRequest`, `graph::route`, `AffineTransform`, …)
+- JS: expanded `el` → `element`, complex-math params, `fetchJson` returns `.json`
+- **CRITICAL:** `web/app.js` was truncated during a large push. Partial recovery files `web/app.part1.js` / `web/app.part2.js` exist but are incomplete vs full UI. **Restore `web/app.js` from commit `e475872` (or re-apply the small renames to that file) before relying on the frontend.**
 
-## Note on graph layout
+## Recommended local fix for app.js
 
-`src/graph.rs` is a thin `include!` of four complete part files so the full module can be pushed atomically without intermediate broken states. Prefer inlining into a single `graph.rs` in a follow-up if tool/size limits allow; do not reintroduce partial stubs.
+```bash
+git show e475872:web/app.js > web/app.js
+# then apply:
+# el → element in readNumberField
+# complexMultiply(left, right) / complexDivide(numerator, denominator)
+# fetchJson return key j → json (and all .j usages)
+```
+
+## Cargo / fmt
+- `edition = "2024"` in Cargo.toml (intentional)
+- Full `cargo check` / `cargo fmt` needs a normal host (not this sandbox)
