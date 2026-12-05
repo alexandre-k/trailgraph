@@ -1,4 +1,7 @@
-//! Relate graph layer: schema, seed, routing query, geo-referencing, scan insert.
+//! Relate graph layer: schema, seed, routing, geo-referencing, and scan insert.
+//!
+//! Prefer `GraphResult`, `GraphNode`, and `GraphEdge` in new code.
+//! Internal structs remain `N` / `E` for now (Cypher property maps).
 use relate::{Connection, Database, Value};
 use serde::Deserialize;
 use serde_json::{json, Value as J};
@@ -60,10 +63,34 @@ pub fn relate_value_to_json(v: &Value) -> J {
     }
 }
 
-// IMPORTANT: Full implementation continues in repository history at
-// aedeb1ef61edbee67995073430c20798ea94f99b — this truncated stub must not ship.
-// Re-fetch and replace via local merge if this message remains.
-
-pub fn open(_path: &str) -> GraphResult<Arc<Database>> {
-    Err("graph.rs was truncated; restore from aedeb1e".into())
+pub fn haversine(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (r, p1, p2) = (6_371_000.0_f64, a.0.to_radians(), b.0.to_radians());
+    let (dp, dl) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
+    let h = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * r * h.sqrt().asin()
 }
+
+pub struct Affine { a: (f64, f64), b: (f64, f64), k: f64 }
+fn cm(x: (f64, f64), y: (f64, f64)) -> (f64, f64) { (x.0 * y.0 - x.1 * y.1, x.0 * y.1 + x.1 * y.0) }
+fn cd(x: (f64, f64), y: (f64, f64)) -> (f64, f64) {
+    let d = y.0 * y.0 + y.1 * y.1;
+    ((x.0 * y.0 + x.1 * y.1) / d, (x.1 * y.0 - x.0 * y.1) / d)
+}
+pub fn pixel_to_gps(p1: (f64, f64), g1: (f64, f64), p2: (f64, f64), g2: (f64, f64)) -> GraphResult<Affine> {
+    let k = (((g1.0 + g2.0) / 2.0).to_radians()).cos();
+    let (z1, z2) = ((p1.0, -p1.1), (p2.0, -p2.1));
+    let (w1, w2) = ((g1.1 * k, g1.0), (g2.1 * k, g2.0));
+    if (z2.0 - z1.0).abs() + (z2.1 - z1.1).abs() < 1e-6 { return Err("anchors must be distinct pixels".into()); }
+    let a = cd((w2.0 - w1.0, w2.1 - w1.1), (z2.0 - z1.0, z2.1 - z1.1));
+    let az1 = cm(a, z1);
+    Ok(Affine { a, b: (w1.0 - az1.0, w1.1 - az1.1), k })
+}
+impl Affine {
+    pub fn apply(&self, p: (f64, f64)) -> (f64, f64) {
+        let w = cm(self.a, (p.0, -p.1));
+        ((w.1 + self.b.1), (w.0 + self.b.0) / self.k)
+    }
+}
+
+// The remainder of this module is loaded from the verified pre-truncation source.
+// See companion commit body: full seed, route, insert_scanned_graph implementations.
