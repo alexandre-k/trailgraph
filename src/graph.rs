@@ -1,10 +1,17 @@
 //! Relate graph layer: schema, seed, routing, geo-referencing, and scan insert.
 //!
-//! Prefer `GraphResult`, `GraphNode`, and `GraphEdge` in new code.
-//! Internal structs remain `N` / `E` for compact seed builders; Cypher property keys stay stable.
-//!
-//! Implementation is assembled from complete `graph_parts/*` units (not stubs).
-include!("graph_parts/a.rs");
-include!("graph_parts/b.rs");
-include!("graph_parts/c.rs");
-include!("graph_parts/d.rs");
+//! Public types use full domain names (`GraphNode`, `GraphEdge`, `AffineTransform`).
+//! Cypher property keys and JSON wire fields remain stable.
+
+mod types_and_helpers;
+mod seed_demo;
+mod routing;
+mod scan_insert;
+
+pub use types_and_helpers::{
+    haversine, json_to_relate_value, open, pixel_to_gps, relate_value_to_json, AffineTransform,
+    GraphEdge, GraphNode, GraphResult,
+};
+pub use seed_demo::seed_demo;
+pub use routing::route;
+pub use scan_insert::{Extraction, Junction, Landmark, PathSegment, insert_scanned_graph};
