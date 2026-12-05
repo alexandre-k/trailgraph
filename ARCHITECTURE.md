@@ -1,42 +1,85 @@
 # ARCHITECTURE (context map)
 
 ## (a) Files
-- Cargo.toml: relate=1.2.0 (1.5.0 needs rustc 1.99), axum 0.8, tokio, serde, serde_json, reqwest 0.13 (json, no TLS)
-- src/main.rs: axum server :3000, static web/, credits (credits.txt, default 5), VLM proxy, deterministic fallback
-- src/graph.rs: open(), seed_demo(), commit() (1 txn), route(), pixel_to_gps()/Affine, insert_scanned_graph()
-- web/index.html + web/app.js: Leaflet UI (Esri World Imagery + OpenTopoMap 30% overlay)
-- web/sample-graph.json: bundled offline data {routes{park,ski,forest,subway}: /api/route snapshots, samples{park,trail}: fractional extraction + yha}
-- capacitor.config.json, package.json, scripts/build-apk.mjs, BUILD_APK.md: Capacitor Android wrapper (webDir=web; injects ACCESS_FINE_LOCATION/CAMERA)
-- web/samples/park-map.svg, trail-map.svg (800x600; match fallback() fractions)
-- design-reference/*/code.html: Stitch mockups (tailwind)
-- trailgraph.rl (generated), credits.txt (generated)
+- `Cargo.toml`: relate=1.2.0, axum 0.8, tokio, serde, serde_json, reqwest 0.13 (json)
+- `src/main.rs`: axum on `:3000`, static `web/`, credits (`credits.txt`), VLM proxy, truncation-aware JSON repair, Union-Find connectivity, deterministic sample fallback (samples only)
+- `src/graph.rs`: `open()`, `seed_demo()`, `commit()` (1 txn), `route()`, `pixel_to_gps()` / Affine, `insert_scanned_graph()`
+- `web/index.html` + `web/app.js` + `web/style.css`: Leaflet UI, network layer, Start/Destination selectors, paste-anything GPS parser, scan progress ticker
+- `web/sample-graph.json`: offline demo routes (park/ski/forest/subway)
+- `capacitor.config.json`, `package.json`, `scripts/build-apk.mjs`, `BUILD_APK.md`: Capacitor Android wrapper
+- `web/samples/park-map.svg`, `trail-map.svg`: sample boards for fallback demos
+- `trailgraph.rl` (generated), `credits.txt` (generated)
+- `AGENTS.md`: agent coding guidelines (no stubs; atomic complete changes)
 
-## (b) Graph (Relate; ids unique per scn)
-- Node props (all labels): id, name, kind, lat, lon, goal:bool, scn
-- Labels: Waypoint | Amenity | TransitDoor | UserLocation
-- Edges: PATH_TO | LIFT_TO | SKI_RUN | EXIT_TO
-- Edge props: dist_m:int (haversine of polyline), difficulty: easy|moderate|hard, step_free:bool, source: osm|survey|vlm-scan|fallback-scan, polyline: JSON string [[lat,lon],..], scn
-- scn: park | ski | forest | subway | scan (scan replaced on each scan)
-- Start nodes: park-gate, ski-base, for-head, sub-car, scan-you (UserLocation). Goals: goal=true
-- Route Cypher = graph::ROUTE_CYPHER; params $scn $lat $lon $step_free(park,subway) $allowed=['easy','moderate']
-- Scan landmark kinds: waypoint|amenity|transit_door|exit|elevator|stairs|platform|checkpoint (exit/elevator/transit_door -> label TransitDoor; others Waypoint/Amenity). insert_scanned_graph(.., goal:Option<&str>): goal "elevator"|"exit" = nearest such kind to anchor1_gps; scan-you links to nearest landmark
-- Edge create: UNWIND $rows AS e MATCH (a {id:e.from,scn:e.scn}) MATCH (b {id:e.to,scn:e.scn}) CREATE (a)-[:TYPE {...}]->(b)
+## (b) Graph (Relate; ids unique per `scn`)
+- **Node props**: `id`, `name`, `kind`, `lat`, `lon`, `goal:bool`, `scn`, `hidden:bool`
+- **Labels**: `Waypoint` | `Amenity` | `TransitDoor` | `UserLocation`
+- **Edges**: `PATH_TO` | `LIFT_TO` | `SKI_RUN` | `EXIT_TO`
+- **Edge props**: `dist_m` (haversine arc-length of polyline), `difficulty`, `step_free`, `source`, `polyline` (JSON `[[lat,lon],...]`), `color`, `scn`
+- **Scenarios**: `park` | `ski` | `forest` | `subway` | `scan` (`scan` replaced on each successful scan)
+- **Starts**: `park-gate`, `ski-base`, `for-head`, `sub-car`, `scan-you` (`UserLocation`)
+- **Goals**: nodes with `goal=true`
+- **Scan topology**:
+  - Named POIs → visible landmarks (`scan-p1`, …)
+  - Network junctions → hidden Waypoints (`scan-j1`, …, `hidden=true`, `kind=junction`)
+  - Paths → multi-vertex polylines with `kind` / `color` / `difficulty`; `PATH_TO` is bidirectional
+  - GPS attaches to nearest networked node (prefers nodes that appear in extracted paths, including junctions)
+- **Route Cypher**: variable-length `PATH_TO|LIFT_TO|SKI_RUN|EXIT_TO*1..10` (path search is non-fatal; failures still return `all_nodes` + `network`)
 
 ## (c) HTTP
-- GET /api/route?scenario=park|ski|forest|subway|scan&lat&lon&step_free?(1|true overrides default) -> {scenario,nodes[{id,name,kind,lat,lon,goal,scn,label}],edges[{type,from,to,dist_m,difficulty,step_free,source,polyline}],polyline,total_m,snap_m,cypher,cypher_executed}; 404 {error}
-- POST /api/scan-map {image_base64,anchor1_gps[lat,lon],anchor1_px?[x,y] (default=VLM you_are_here_px),anchor2_px?,anchor2_gps? (or scale_m_per_px? => north-up synthetic 2nd anchor),goal?("elevator"|"exit"),api_key?,img_w?,img_h?,sample?("park"|"trail")} -> {engine:"llama-server"|"fallback",scenario:"scan",credits_left,landmarks,paths,cypher_diff[str],you_are_here_px:[x,y]|null,anchor1_px,needs_pin2:false}; no pin 2/scale -> 200 {needs_pin2:true,you_are_here_px,anchor1_px,engine,credits_left} (credit refunded, nothing written); 402 no credits; 422 bad extraction or no 現在地 and no anchor1_px (credit refunded). Fallback sample extraction reports you_are_here_px = first landmark
-- GET /api/billing/credits -> {credits}
-- POST /api/billing/topup {credits?=10} -> {credits,added,stub:true}
-- VLM prompt asks for 現在地/"You Are Here" as top-level you_are_here_px:[x,y]|null (parsed leniently, out-of-bounds/malformed -> None, never fails extraction)
-- VLM: POST http://127.0.0.1:8080/v1/chat/completions model smolvlm2-500m-instruct (env VLM_MODEL/VLM_ENDPOINT, 60s); VLM JSON {landmarks[{name,type station|toilet|shelter|checkpoint|exit,px}],you_are_here_px}; Rust builds ids + paths deterministically
-- `/` and other paths -> web/ files
-- Static/offline: web/app.js api() treats network error or non-JSON (static host 404) as offline -> bundled sample-graph.json routes + JS affine (mirror of graph::pixel_to_gps) + sample-only client scan (no VLM). API base override: window.TG_API or localStorage.tg_api
 
-## (d) UI tokens (design-reference)
-- #121214 stone-deep (body) | #18181B panel | #202024 elevated | #27272A border | #3F3F46 border-strong
-- #F4F4F5 ink | #D4D4D8 ink2 | #A1A1AA muted | #D9531E safety-orange (#F27D52 text) | #3B82F6 cobalt (#60A5FA text) | #10B981 emerald | #EF4444 red
-- Fonts IBM Plex Sans / JetBrains Mono; radius 3px
-- Ref DOM IDs: mobile-map-pane, btn-map-photo, map-chip-text, btn-mobile-recenter, bottom-sheet, btn-toggle-cypher, cypher-chevron, cypher-body, cypher-code, scans-left, btn-top-up, calib-photo-img, photo-pin1-text, photo-pin2-text, btn-scan-board
-- GPS/calib IDs: gps-in, btn-gps-apply, btn-device-gps (btn-live same toggle), btn-free-pick, calib-map (Leaflet satellite), calib-hint, mpp, cam-in, btn-snap, btn-elevator, btn-car-exit. On-site: a1 inputs disabled+synced to pos; Free-Pick enables them; photo tap fills pin1 px then pin2; map tap sets pin2 gps (free: pin1 then alternate)
-- App-only IDs: map, scenario-tabs(data-scn), tab-scan, route-title, route-stat, route-list, btn-live, modal, btn-close-modal, sample-park, sample-trail, file-in, a1lat a1lon a2lat a2lon, api-key, scan-msg, scan-diff
-- Edge colors: PATH_TO orange, LIFT_TO cobalt, SKI_RUN emerald, EXIT_TO orange-text
+### `GET /api/route`
+Query: `scenario`, `lat`, `lon`, optional `from=<node_id>`, `to=<node_id>`, `step_free`
+
+Response:
+```json
+{
+  "scenario": "scan",
+  "nodes": [...],
+  "all_nodes": [...],
+  "edges": [...],
+  "network": [{ "from", "to", "type", "dist_m", "difficulty", "color", "polyline" }],
+  "polyline": [[lat, lon], ...],
+  "total_m": 0,
+  "snap_m": 0,
+  "route_found": true,
+  "cypher": "...",
+  "cypher_executed": "..."
+}
+```
+
+DB work runs on `tokio::task::spawn_blocking` so slow path queries cannot freeze static file serving.
+
+### `POST /api/scan-map`
+Body: `image_base64`, `anchor1_gps`, optional `anchor1_px` / `anchor2_px` / `anchor2_gps` / `scale_m_per_px`, `goal`, `api_key`, `img_w`, `img_h`, `sample`
+
+VLM extraction:
+- Compact JSON schema: `landmarks`, `junctions`, `paths` (object form or compact tuples)
+- Coordinates normalized 0..1000 → image pixels
+- `max_tokens: 8192`; OpenRouter uses `reasoning.effort=low` + `response_format=json_object`
+- Truncation-aware `repair_json`: rewind to last complete element, close brackets, parse partial graph
+- Union-Find bridges disconnected components; orphan landmarks snap to nearest network node
+- **No silent park fallback** for real photos — only when `sample` is `park`/`trail`; otherwise `422` with retry message
+
+Success: `{ engine, scenario:"scan", landmarks, junctions, paths, cypher_diff, credits_left, ... }`
+
+### Billing
+- `GET /api/billing/credits` → `{ credits }`
+- `POST /api/billing/topup` → `{ credits, added, stub: true }`
+
+### Static
+- `/` and other paths → `web/` files
+- Offline: if API unreachable, park/ski/forest/subway use `sample-graph.json`; scan requires a live server after insert
+
+## (d) Frontend (`web/app.js`)
+- Scan image downscale: max width 1024px, JPEG quality 0.85
+- Paste-anything GPS parser: decimal pairs, DMS, `geo:`, Google/OSM URLs
+- After successful scan: force `offline=false`, load `/api/route?scenario=scan`
+- Map layers: subtle `network` polylines (color by kind/color) under bright active route
+- POI markers from `all_nodes` (hide `hidden` / junctions); popups: Set as Start / Route here
+- Scan progress ticker while VLM runs (30–120s typical on free models)
+- API base override: `window.TG_API` or `localStorage.tg_api` (clear if stuck offline against a live server)
+
+## (e) UI tokens
+- Stone/ink palette; safety-orange PATH_TO; cobalt LIFT_TO; emerald SKI_RUN
+- Fonts: IBM Plex Sans / JetBrains Mono
