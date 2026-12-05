@@ -23,6 +23,8 @@
 
 ### Recent fix
 - Restored `escapeHtml` in `main.js` after a push path corrupted `&amp;` / `&quot;` escapes into invalid JS (`"""`), which broke the module and disabled all UI controls
+- Relate 1.2 rejects list-of-map edge properties: `mid` is now written as a flat `[lat, lon, …]` list (routing/read-back still accept the old shape), so `seed_demo` and scanned graphs insert successfully
+- Gyoda Park Rust notebook: screenshot rotation/crop, ten-anchor affine calibration, VLM + `gyoda_reference` fallback, RelateDB read-back, Esri satellite overlay
 
 ## Open
 - Playwright E2E against live Axum server

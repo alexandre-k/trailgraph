@@ -1,1 +1,7 @@
 target/
+
+# Notebook-generated artifacts
+notebooks/gyoda_rotated_cw90.png
+notebooks/gyoda_board_cropped.png
+notebooks/gyoda_satellite_overlay.png
+notebooks/gyoda_scan.rl

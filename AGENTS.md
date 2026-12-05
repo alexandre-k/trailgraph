@@ -31,7 +31,12 @@ Single-letter or cryptic abbreviations are **forbidden** in new or refactored co
 - Avoid `cfg`, `ctx`, `buf`, `req`, `res`, `pos`, `idx` unless the scope is a one-line closure where the type is obvious.
 - When renaming serde fields, keep the **JSON wire format** stable with `#[serde(rename = "...")]` or `rename_all`.
 - Cypher execution uses relate 1.2 `Connection::query` / `query_with_params` (not `.run`).
+- Relate 1.2 rejects lists of maps as property values. Store edge intermediate points as a flat `[lat, lon, lat, lon, …]` list and keep readers tolerant of the old list-of-maps shape.
 - Never push incomplete `graph.rs` or partial module trees; prefer full-file restores.
+
+### Notebooks (`notebooks/`)
+- `test_transpose.ipynb` uses the `evcxr` Rust kernel; run it from `notebooks/` so `:dep trailgraph = { path = ".." }` resolves.
+- Set `VLM_ENDPOINT` / `VLM_MODEL` / `VLM_API_KEY` for live vision extraction; without a working endpoint the pipeline falls back to `vlm::gyoda_reference`.
 
 ### Documentation
 - Code samples in Markdown must use the same naming style as the live code.

@@ -10,7 +10,10 @@
 - `src/graph/seed_demo.rs`: `seed_demo()` demo graph
 - `src/graph/routing.rs`: BFS `route()` over a scenario network (`Connection::query`)
 - `src/graph/scan_insert.rs`: `Extraction`, `Landmark` / `Junction` / `PathSegment`, `insert_scanned_graph`
-- `src/vlm.rs`: VLM proxy, truncation-aware JSON repair, Union-Find connectivity, deterministic sample fallback
+- `src/graph/query.rs`: `StoredNode` / `StoredEdge` / `StoredGraph`, read-back helper for scanned scenarios
+- `src/map_image.rs`: image dimension probe, clockwise rotation, board cropping
+- `src/satellite_overlay.rs`: Esri tile fetch, map-photo overlay, road/anchor rendering to PNG
+- `src/vlm.rs`: VLM proxy, truncation-aware JSON repair, Union-Find connectivity, deterministic `gyoda_reference` / sample fallbacks
 
 ### Frontend (`web/`)
 - `web/index.html`: shell, Leaflet CDN, `<script type="module" src="js/main.js">`
@@ -36,11 +39,12 @@ Cypher **property keys** on the wire stay short and stable (`lat`, `lon`, `scn`,
 - **Node props**: `id`, `name`, `kind`, `lat`, `lon`, `goal:bool`, `scn`, `hidden:bool`
 - **Labels**: `Waypoint` | `Amenity` | `TransitDoor` | `UserLocation` | `Platform` | `Exit`
 - **Edges**: `PATH_TO` | `LIFT_TO` | `SKI_RUN` | `EXIT_TO`
-- **Edge props**: `mid` (list of `{lat,lon}`), `difficulty`, `step_free`
+- **Edge props**: `mid` (flat `[lat, lon, lat, lon, …]` list; Relate 1.2 rejects lists of maps), `difficulty`, `step_free`, `source`, `color`, `bidirectional`
 
 ### Scan pipeline
 - VLM (or sample fallback) → landmarks / junctions / path segments
 - Junctions become hidden network nodes; paths become multi-vertex polylines
+- `notebooks/test_transpose.ipynb` (evcxr Rust): rotates the Gyoda Park screenshot clockwise 90°, crops the board, fits a multi-anchor affine transform, runs VLM/reference extraction, writes scenario `gyoda`, reads the RelateDB objects back, and renders an Esri satellite overlay
 - GPS attaches to nearest networked node (prefers visible nodes)
 - **Route search**: in-memory BFS over the network graph (step-free filter optional); path search is non-fatal — failures still return `all_nodes` + `network`
 

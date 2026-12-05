@@ -8,7 +8,7 @@
 
 use crate::graph::Extraction;
 use serde::Deserialize;
-use serde_json::{json, Value as JsonValue};
+use serde_json::{Value as JsonValue, json};
 use std::collections::{HashMap, HashSet};
 
 /// Request payload for map-scan (JSON body of `POST /api/scan-map`).
@@ -45,7 +45,11 @@ impl UnionFind {
     }
 
     fn find(&mut self, node_id: &str) -> String {
-        let parent_id = self.parent.get(node_id).cloned().unwrap_or_else(|| node_id.to_string());
+        let parent_id = self
+            .parent
+            .get(node_id)
+            .cloned()
+            .unwrap_or_else(|| node_id.to_string());
         if parent_id != node_id {
             let root = self.find(&parent_id);
             self.parent.insert(node_id.to_string(), root.clone());
@@ -140,7 +144,8 @@ fn repair_json(input: &str) -> String {
         if last_good > 0 && last_good < output.len() {
             output.truncate(last_good);
         }
-        while output.ends_with(',') || output.ends_with(|character: char| character.is_whitespace()) {
+        while output.ends_with(',') || output.ends_with(|character: char| character.is_whitespace())
+        {
             output.pop();
         }
         brace_depth = 0;
@@ -177,11 +182,22 @@ fn repair_json(input: &str) -> String {
     output
 }
 
-pub async fn call_vlm(scan_request: &ScanRequest, image_width: f64, image_height: f64) -> Result<Extraction, String> {
+pub async fn call_vlm(
+    scan_request: &ScanRequest,
+    image_width: f64,
+    image_height: f64,
+) -> Result<Extraction, String> {
     let url = if scan_request.image_base64.starts_with("data:") {
         scan_request.image_base64.clone()
     } else {
-        format!("data:image/jpeg;base64,{}", scan_request.image_base64)
+        let mime_type = if scan_request.image_base64.starts_with("iVBORw0KGgo") {
+            "image/png"
+        } else if scan_request.image_base64.starts_with("UklGR") {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
+        format!("data:{mime_type};base64,{}", scan_request.image_base64)
     };
 
     let prompt = r##"Analyze this map image (town/area map, ski piste map, hiking trail board, or transit/station diagram).
@@ -241,7 +257,10 @@ Rules:
     if !api_key.is_empty() {
         http_request = http_request.bearer_auth(api_key);
     }
-    let response = http_request.send().await.map_err(|e| format!("http send: {e:?}"))?;
+    let response = http_request
+        .send()
+        .await
+        .map_err(|e| format!("http send: {e:?}"))?;
     let status = response.status();
     let response_json: JsonValue = response
         .json()
@@ -262,8 +281,9 @@ Rules:
                 "[VLM] primary parse failed ({first_error}); retrying repaired ({} chars)",
                 repaired.len()
             );
-            serde_json::from_str(&repaired)
-                .map_err(|second_error| format!("json parse: {first_error}; repair also failed: {second_error}"))?
+            serde_json::from_str(&repaired).map_err(|second_error| {
+                format!("json parse: {first_error}; repair also failed: {second_error}")
+            })?
         }
     };
 
@@ -287,7 +307,9 @@ Rules:
     let mut landmarks: Vec<(String, String, String, [f64; 2])> = vec![];
     if let Some(arr) = parsed["landmarks"].as_array() {
         for (index, landmark_entry) in arr.iter().enumerate() {
-            let Some(px) = to_px(&landmark_entry["x"], &landmark_entry["y"]) else { continue; };
+            let Some(px) = to_px(&landmark_entry["x"], &landmark_entry["y"]) else {
+                continue;
+            };
             let raw_id = landmark_entry["id"]
                 .as_str()
                 .map(str::to_string)
@@ -314,7 +336,9 @@ Rules:
     let mut junctions: Vec<(String, [f64; 2])> = vec![];
     if let Some(arr) = parsed["junctions"].as_array() {
         for (index, junction_entry) in arr.iter().enumerate() {
-            let Some(px) = to_px(&junction_entry["x"], &junction_entry["y"]) else { continue; };
+            let Some(px) = to_px(&junction_entry["x"], &junction_entry["y"]) else {
+                continue;
+            };
             let raw_id = junction_entry["id"]
                 .as_str()
                 .map(str::to_string)
@@ -347,18 +371,32 @@ Rules:
         for path_entry in arr {
             let (from, to, kind, color, points_raw) = if path_entry.is_array() {
                 let arr = path_entry.as_array().unwrap();
-                let from = arr.get(0).and_then(|v| v.as_str()).map(str::to_string)
+                let from = arr
+                    .get(0)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
                     .or_else(|| arr.get(0).and_then(|v| v.as_i64()).map(|n| n.to_string()));
-                let to = arr.get(1).and_then(|v| v.as_str()).map(str::to_string)
+                let to = arr
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
                     .or_else(|| arr.get(1).and_then(|v| v.as_i64()).map(|n| n.to_string()));
-                let kind = arr.get(2).and_then(|v| v.as_str()).unwrap_or("road").to_string();
+                let kind = arr
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("road")
+                    .to_string();
                 let color = arr.get(3).and_then(|v| v.as_str()).map(str::to_string);
                 let points_raw = arr.get(4).cloned();
                 (from, to, kind, color, points_raw)
             } else {
-                let from = path_entry["from"].as_str().map(str::to_string)
+                let from = path_entry["from"]
+                    .as_str()
+                    .map(str::to_string)
                     .or_else(|| path_entry["from"].as_i64().map(|n| n.to_string()));
-                let to = path_entry["to"].as_str().map(str::to_string)
+                let to = path_entry["to"]
+                    .as_str()
+                    .map(str::to_string)
                     .or_else(|| path_entry["to"].as_i64().map(|n| n.to_string()));
                 let kind = path_entry["kind"].as_str().unwrap_or("road").to_string();
                 let color = path_entry["color"].as_str().map(str::to_string);
@@ -372,12 +410,18 @@ Rules:
                         .and_then(|v| v.as_array())
                         .map(|pts| {
                             pts.iter()
-                                .filter_map(|pt| pt.as_array().and_then(|a| to_px(a.first()?, a.get(1)?)))
+                                .filter_map(|pt| {
+                                    pt.as_array().and_then(|a| to_px(a.first()?, a.get(1)?))
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let difficulty = path_entry.get("difficulty").and_then(|v| v.as_str()).unwrap_or("easy");
-                    let step_free = matches!(kind.as_str(), "road" | "walkway" | "path") && difficulty == "easy";
+                    let difficulty = path_entry
+                        .get("difficulty")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("easy");
+                    let step_free = matches!(kind.as_str(), "road" | "walkway" | "path")
+                        && difficulty == "easy";
                     union_find.union(&from, &to);
                     paths.push(json!({
                         "from": from, "to": to, "kind": kind, "difficulty": difficulty,
@@ -427,7 +471,9 @@ Rules:
         if !connected.contains(id) {
             let mut best = (f64::MAX, String::new());
             for (other_id, other_px) in &node_pixels {
-                if other_id == id { continue; }
+                if other_id == id {
+                    continue;
+                }
                 let dist = pixel_distance(*px, *other_px);
                 if dist < best.0 {
                     best = (dist, other_id.clone());
@@ -451,7 +497,8 @@ Rules:
         })).collect::<Vec<_>>(),
         "paths": paths,
     });
-    let mut extraction: Extraction = serde_json::from_value(extraction_json).map_err(|e| e.to_string())?;
+    let mut extraction: Extraction =
+        serde_json::from_value(extraction_json).map_err(|e| e.to_string())?;
     extraction.you_are_here_px = you_are_here;
     eprintln!(
         "[VLM] parsed OK: {} landmarks, {} junctions, {} paths",
@@ -466,7 +513,8 @@ type LandmarkFraction = (&'static str, &'static str, &'static str, f64, f64);
 type PathFraction = (&'static str, &'static str, f64, f64);
 
 pub fn fallback(sample: Option<&str>, image_width: f64, image_height: f64) -> Extraction {
-    let (landmarks, paths): (Vec<LandmarkFraction>, Vec<PathFraction>) = if sample == Some("trail") {
+    let (landmarks, paths): (Vec<LandmarkFraction>, Vec<PathFraction>) = if sample == Some("trail")
+    {
         (
             vec![
                 ("head", "Trailhead", "waypoint", 0.15, 0.85),
@@ -502,6 +550,183 @@ pub fn fallback(sample: Option<&str>, image_width: f64, image_height: f64) -> Ex
         })).collect::<Vec<_>>(),
     });
     let mut extraction: Extraction = serde_json::from_value(extraction_json).unwrap();
-    extraction.you_are_here_px = extraction.landmarks.first().map(|landmark| [landmark.x, landmark.y]);
+    extraction.you_are_here_px = extraction
+        .landmarks
+        .first()
+        .map(|landmark| [landmark.x, landmark.y]);
+    extraction
+}
+
+/// Deterministic reference road network for the Gyoda Park stamp-rally board.
+///
+/// The screenshot is a stylised paper map, so this fallback is used when no
+/// vision endpoint is configured. Coordinates are expressed in the cropped
+/// 1580x1030 board and scaled to the image actually passed to the pipeline.
+pub fn gyoda_reference(image_width: f64, image_height: f64) -> Extraction {
+    const BOARD_WIDTH: f64 = 1580.0;
+    const BOARD_HEIGHT: f64 = 1030.0;
+
+    let point = |x: f64, y: f64| -> [f64; 2] {
+        [
+            x / BOARD_WIDTH * image_width,
+            y / BOARD_HEIGHT * image_height,
+        ]
+    };
+
+    let landmarks = vec![
+        ("gyoda", "行田公園", "park", 185.0, 300.0),
+        ("tsukada", "塚田駅", "station", 750.0, 150.0),
+        ("shinfuna", "新船橋駅", "station", 640.0, 840.0),
+        ("natsumidai", "夏見台近隣公園", "park", 1400.0, 265.0),
+        ("haiei", "八栄小学校", "waypoint", 1365.0, 895.0),
+        ("funajhs", "船橋中学校", "waypoint", 990.0, 955.0),
+        ("funahosp", "船橋総合病院", "waypoint", 695.0, 835.0),
+        ("aeon", "イオンモール船橋", "shop", 360.0, 865.0),
+        ("kitahoncho", "北本町公園", "park", 710.0, 630.0),
+        ("dcm", "DCM", "shop", 340.0, 635.0),
+    ];
+
+    let junctions = vec![
+        ("j_gyoda_north", 300.0, 200.0),
+        ("j_gyoda_east", 420.0, 330.0),
+        ("j_gyoda_south", 260.0, 520.0),
+        ("j_suwa", 430.0, 440.0),
+        ("j_tsukada_south", 720.0, 300.0),
+        ("j_tsukada_east", 900.0, 200.0),
+        ("j_rail_mid", 690.0, 500.0),
+        ("j_rail_low", 660.0, 700.0),
+        ("j_shinfuna_north", 650.0, 780.0),
+        ("j_aeon_west", 300.0, 780.0),
+        ("j_aeon_north", 380.0, 750.0),
+        ("j_dcm_south", 380.0, 720.0),
+        ("j_kitahoncho_w", 560.0, 650.0),
+        ("j_kitahoncho_e", 850.0, 640.0),
+        ("j_hosp_w", 650.0, 820.0),
+        ("j_hosp_e", 820.0, 820.0),
+        ("j_funajhs_w", 880.0, 900.0),
+        ("j_funajhs_e", 1050.0, 940.0),
+        ("j_natsumidai_w", 1150.0, 280.0),
+        ("j_natsumidai_s", 1300.0, 500.0),
+        ("j_haiei_n", 1350.0, 720.0),
+        ("j_haiei_w", 1200.0, 850.0),
+        ("j_nishijin", 1050.0, 790.0),
+        ("j_mid_east", 1000.0, 550.0),
+        ("j_central", 950.0, 450.0),
+        ("j_north_central", 900.0, 350.0),
+    ];
+
+    let paths: Vec<(&str, &str, Vec<(f64, f64)>)> = vec![
+        (
+            "tsukada",
+            "shinfuna",
+            vec![
+                (720.0, 300.0),
+                (690.0, 500.0),
+                (660.0, 700.0),
+                (650.0, 780.0),
+            ],
+        ),
+        (
+            "tsukada",
+            "natsumidai",
+            vec![
+                (900.0, 200.0),
+                (900.0, 350.0),
+                (950.0, 450.0),
+                (1000.0, 550.0),
+                (1150.0, 280.0),
+            ],
+        ),
+        (
+            "gyoda",
+            "j_tsukada_south",
+            vec![(420.0, 330.0), (430.0, 440.0)],
+        ),
+        ("gyoda", "j_gyoda_south", vec![(260.0, 520.0)]),
+        (
+            "j_gyoda_south",
+            "kitahoncho",
+            vec![(380.0, 720.0), (340.0, 635.0), (560.0, 650.0)],
+        ),
+        (
+            "aeon",
+            "j_shinfuna_north",
+            vec![(380.0, 750.0), (650.0, 780.0)],
+        ),
+        ("aeon", "j_dcm_south", vec![(380.0, 750.0)]),
+        ("dcm", "kitahoncho", vec![(560.0, 650.0)]),
+        (
+            "kitahoncho",
+            "j_mid_east",
+            vec![(850.0, 640.0), (1000.0, 550.0)],
+        ),
+        (
+            "shinfuna",
+            "funajhs",
+            vec![(650.0, 820.0), (820.0, 820.0), (880.0, 900.0)],
+        ),
+        ("shinfuna", "funahosp", vec![(650.0, 820.0)]),
+        (
+            "funahosp",
+            "j_nishijin",
+            vec![(820.0, 820.0), (1050.0, 790.0)],
+        ),
+        ("funajhs", "j_funajhs_e", vec![(1050.0, 940.0)]),
+        ("j_nishijin", "haiei", vec![(1200.0, 850.0)]),
+        ("j_nishijin", "j_haiei_w", vec![(1200.0, 850.0)]),
+        ("natsumidai", "j_natsumidai_s", vec![(1300.0, 500.0)]),
+        ("j_natsumidai_s", "j_haiei_n", vec![(1350.0, 720.0)]),
+        ("j_haiei_n", "haiei", vec![(1200.0, 850.0)]),
+        ("j_mid_east", "j_natsumidai_w", vec![(1150.0, 280.0)]),
+        ("j_central", "j_mid_east", vec![(1000.0, 550.0)]),
+        ("j_north_central", "j_tsukada_east", vec![]),
+        ("j_tsukada_east", "j_tsukada_south", vec![(720.0, 300.0)]),
+        ("j_gyoda_north", "gyoda", vec![]),
+        ("j_gyoda_north", "j_suwa", vec![]),
+        ("j_suwa", "j_tsukada_south", vec![]),
+        ("j_rail_mid", "j_kitahoncho_w", vec![]),
+        ("j_rail_low", "j_hosp_w", vec![]),
+        ("j_kitahoncho_w", "j_hosp_w", vec![]),
+    ];
+
+    let landmark_json: Vec<JsonValue> = landmarks
+        .iter()
+        .map(|(id, name, kind, x, y)| {
+            let pixel = point(*x, *y);
+            json!({"id": id, "name": name, "type": kind, "x": pixel[0], "y": pixel[1]})
+        })
+        .collect();
+    let junction_json: Vec<JsonValue> = junctions
+        .iter()
+        .map(|(id, x, y)| {
+            let pixel = point(*x, *y);
+            json!({"id": id, "x": pixel[0], "y": pixel[1]})
+        })
+        .collect();
+    let path_json: Vec<JsonValue> = paths
+        .iter()
+        .map(|(from, to, points)| {
+            let pixel_points: Vec<[f64; 2]> = points.iter().map(|(x, y)| point(*x, *y)).collect();
+            json!({
+                "from": from,
+                "to": to,
+                "kind": "road",
+                "difficulty": "easy",
+                "step_free": true,
+                "points": pixel_points
+            })
+        })
+        .collect();
+
+    let extraction_json = json!({
+        "landmarks": landmark_json,
+        "junctions": junction_json,
+        "paths": path_json,
+    });
+    let mut extraction: Extraction = serde_json::from_value(extraction_json).unwrap();
+    extraction.you_are_here_px = extraction
+        .landmarks
+        .first()
+        .map(|landmark| [landmark.x, landmark.y]);
     extraction
 }

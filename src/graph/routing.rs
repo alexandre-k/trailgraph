@@ -1,9 +1,17 @@
 //! Shortest-path routing over a scenario network (BFS).
 
-use super::types_and_helpers::{haversine, to_error_string, GraphResult};
+use super::types_and_helpers::{GraphResult, haversine, to_error_string};
 use relate::{Database, Value};
-use serde_json::{json, Value as JsonValue};
+use serde_json::{Value as JsonValue, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+
+fn relate_number(value: &Value) -> f64 {
+    match value {
+        Value::Float(float) => *float,
+        Value::Int(integer) => *integer as f64,
+        _ => 0.0,
+    }
+}
 
 fn value_as_string(row: &HashMap<String, Value>, key: &str) -> Option<String> {
     row.get(key).and_then(|value| match value {
@@ -95,19 +103,24 @@ pub fn route(
         let to_longitude = value_as_f64(&row, "b_lon").unwrap_or(0.0);
         let mut polyline = vec![[from_latitude, from_longitude]];
         if let Some(Value::List(midpoints)) = row.get("mid") {
-            for midpoint in midpoints.iter() {
-                if let Value::Map(midpoint_map) = midpoint {
-                    let midpoint_latitude = midpoint_map.get("lat").and_then(|value| match value {
-                        Value::Float(float) => Some(*float),
-                        Value::Int(integer) => Some(*integer as f64),
-                        _ => None,
-                    }).unwrap_or(0.0);
-                    let midpoint_longitude = midpoint_map.get("lon").and_then(|value| match value {
-                        Value::Float(float) => Some(*float),
-                        Value::Int(integer) => Some(*integer as f64),
-                        _ => None,
-                    }).unwrap_or(0.0);
-                    polyline.push([midpoint_latitude, midpoint_longitude]);
+            // Current rows use a flat [lat, lon, ...] list; keep reading the
+            // old list-of-maps shape so databases written before this change
+            // still route correctly.
+            if midpoints.iter().any(|value| matches!(value, Value::Map(_))) {
+                for midpoint in midpoints.iter() {
+                    if let Value::Map(midpoint_map) = midpoint {
+                        let midpoint_latitude =
+                            midpoint_map.get("lat").map(relate_number).unwrap_or(0.0);
+                        let midpoint_longitude =
+                            midpoint_map.get("lon").map(relate_number).unwrap_or(0.0);
+                        polyline.push([midpoint_latitude, midpoint_longitude]);
+                    }
+                }
+            } else {
+                for pair in midpoints.chunks(2) {
+                    if pair.len() == 2 {
+                        polyline.push([relate_number(&pair[0]), relate_number(&pair[1])]);
+                    }
                 }
             }
         }
@@ -146,7 +159,9 @@ pub fn route(
     } else {
         let mut best = (f64::MAX, String::new());
         for node in result["all_nodes"].as_array().cloned().unwrap_or_default() {
-            if node["hidden"].as_bool().unwrap_or(false) { continue; }
+            if node["hidden"].as_bool().unwrap_or(false) {
+                continue;
+            }
             let node_latitude = node["lat"].as_f64().unwrap_or(0.0);
             let node_longitude = node["lon"].as_f64().unwrap_or(0.0);
             let distance = haversine((latitude, longitude), (node_latitude, node_longitude));
@@ -162,9 +177,18 @@ pub fn route(
         destination.to_string()
     } else {
         let nodes_array = result["all_nodes"].as_array().cloned().unwrap_or_default();
-        nodes_array.iter()
-            .find(|node| node["goal"].as_bool().unwrap_or(false) && node["id"].as_str() != Some(start_id.as_str()))
-            .or_else(|| nodes_array.iter().find(|node| !node["hidden"].as_bool().unwrap_or(false) && node["id"].as_str() != Some(start_id.as_str())))
+        nodes_array
+            .iter()
+            .find(|node| {
+                node["goal"].as_bool().unwrap_or(false)
+                    && node["id"].as_str() != Some(start_id.as_str())
+            })
+            .or_else(|| {
+                nodes_array.iter().find(|node| {
+                    !node["hidden"].as_bool().unwrap_or(false)
+                        && node["id"].as_str() != Some(start_id.as_str())
+                })
+            })
             .and_then(|node| node["id"].as_str().map(str::to_string))
             .unwrap_or_default()
     };
@@ -177,8 +201,13 @@ pub fn route(
     for (edge_index, edge) in network.iter().enumerate() {
         let from_id = edge["from"].as_str().unwrap_or("").to_string();
         let to_id = edge["to"].as_str().unwrap_or("").to_string();
-        if require_step_free == Some(true) && edge["step_free"].as_bool() == Some(false) { continue; }
-        adjacency.entry(from_id).or_default().push((to_id, edge_index));
+        if require_step_free == Some(true) && edge["step_free"].as_bool() == Some(false) {
+            continue;
+        }
+        adjacency
+            .entry(from_id)
+            .or_default()
+            .push((to_id, edge_index));
     }
 
     let mut previous: HashMap<String, (String, usize)> = HashMap::new();
@@ -188,7 +217,10 @@ pub fn route(
     visited.insert(start_id.clone());
     let mut found = false;
     while let Some(current) = queue.pop_front() {
-        if current == goal_id { found = true; break; }
+        if current == goal_id {
+            found = true;
+            break;
+        }
         for (next_id, edge_index) in adjacency.get(&current).cloned().unwrap_or_default() {
             if visited.insert(next_id.clone()) {
                 previous.insert(next_id.clone(), (current.clone(), edge_index));
@@ -197,7 +229,9 @@ pub fn route(
         }
     }
 
-    if !found { return Ok(result); }
+    if !found {
+        return Ok(result);
+    }
 
     let mut path_ids = vec![goal_id.clone()];
     let mut edge_indices = vec![];
@@ -207,24 +241,34 @@ pub fn route(
             edge_indices.push(*edge_index);
             path_ids.push(previous_id.clone());
             current = previous_id.clone();
-        } else { break; }
+        } else {
+            break;
+        }
     }
     path_ids.reverse();
     edge_indices.reverse();
 
-    let id_to_node: HashMap<String, JsonValue> = result["all_nodes"].as_array().unwrap().iter()
+    let id_to_node: HashMap<String, JsonValue> = result["all_nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
         .filter_map(|node| node["id"].as_str().map(|id| (id.to_string(), node.clone())))
         .collect();
 
     let mut path_nodes = vec![];
     for id in &path_ids {
-        if let Some(node) = id_to_node.get(id) { path_nodes.push(node.clone()); }
+        if let Some(node) = id_to_node.get(id) {
+            path_nodes.push(node.clone());
+        }
     }
     if origin_id.is_none() {
-        path_nodes.insert(0, json!({
-            "id": "user", "name": "You (GPS)", "kind": "user",
-            "lat": latitude, "lon": longitude, "label": "UserLocation"
-        }));
+        path_nodes.insert(
+            0,
+            json!({
+                "id": "user", "name": "You (GPS)", "kind": "user",
+                "lat": latitude, "lon": longitude, "label": "UserLocation"
+            }),
+        );
     }
 
     let mut path_edges = vec![];

@@ -35,10 +35,14 @@ curl "http://localhost:3000/api/route?scenario=scan-1730000000"
 ```
 
 ## Layout
-- `src/graph/`: Relate graph layer (`types_and_helpers`, `seed_demo`, `routing`, `scan_insert`)
+- `src/graph/`: Relate graph layer (`types_and_helpers`, `seed_demo`, `routing`, `scan_insert`, `query`)
+- `src/map_image.rs`, `src/satellite_overlay.rs`: photo rotation/cropping and Esri satellite overlay rendering
 - `web/js/`: frontend ES modules (`main.js` entry, `state`, `map-view`, `graph-api`, `calibration-ui`, `map-scanner`, `coord-math`)
 - Frontend checks: `npm run check:js` (syntax) · `npm test` (unit) · `npm run test:all` (both)
 - See `ARCHITECTURE.md` for the full context map and `STATUS.md` for current progress.
+
+## Gyoda Park notebook
+`notebooks/test_transpose.ipynb` is an evcxr Rust notebook. It rotates the bundled Gyoda Park screenshot clockwise 90°, crops the board, calibrates a pixel→GPS affine transform, runs the VLM (or deterministic reference fallback), writes the roads to RelateDB scenario `gyoda`, and renders the result over Esri satellite imagery. Install `evcxr_jupyter`, set `VLM_ENDPOINT` / `VLM_MODEL` / `VLM_API_KEY` for live vision extraction, then run the notebook from the `notebooks/` directory.
 
 ## Multipart scan example
 `POST /api/scan-map` accepts JSON (UI) **or** `multipart/form-data`:

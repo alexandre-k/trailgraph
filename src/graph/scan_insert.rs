@@ -1,8 +1,8 @@
 //! Map-scan extraction types and graph insert into a named scenario.
 
 use super::types_and_helpers::{
-    commit_graph, make_bidirectional_edge, make_directed_edge, make_hidden_node, make_node,
-    to_error_string, AffineTransform, GraphResult,
+    GraphResult, PixelTransform, commit_graph, make_bidirectional_edge, make_directed_edge,
+    make_hidden_node, make_node, to_error_string,
 };
 use relate::Database;
 use serde::{Deserialize, Serialize};
@@ -45,10 +45,10 @@ pub struct Extraction {
     pub you_are_here_px: Option<[f64; 2]>,
 }
 
-pub fn insert_scanned_graph(
+pub fn insert_scanned_graph<T: PixelTransform>(
     database: &Database,
     extraction: &Extraction,
-    transform: &AffineTransform,
+    transform: &T,
     _anchor_gps: (f64, f64),
     source: &str,
     goal: Option<&str>,
@@ -169,12 +169,7 @@ pub fn insert_scanned_graph(
         "MATCH (x {{scn: '{}'}}) DETACH DELETE x",
         scenario.replace('\'', "\\'")
     );
-    let statements = commit_graph(
-        &mut connection,
-        &[delete_query.as_str()],
-        &nodes,
-        &edges,
-    )?;
+    let statements = commit_graph(&mut connection, &[delete_query.as_str()], &nodes, &edges)?;
     database.checkpoint().map_err(to_error_string)?;
     Ok(statements)
 }
