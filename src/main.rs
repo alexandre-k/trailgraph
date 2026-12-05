@@ -1,4 +1,5 @@
 mod graph;
+mod vlm;
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Query, State},
@@ -18,8 +19,6 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-
-const LLAMA_URL: &str = "https://llama.packetwraith.site/v1/chat/completions";
 
 fn data_dir() -> std::path::PathBuf {
     std::env::var("DATA_DIR")
@@ -191,19 +190,19 @@ async fn topup(State(a): State<App>, body: Option<Json<TopUp>>) -> Json<J> {
 }
 
 #[derive(Deserialize)]
-struct Scan {
-    image_base64: String,
-    anchor1_px: Option<[f64; 2]>,
-    anchor1_gps: [f64; 2],
-    anchor2_px: Option<[f64; 2]>,
-    anchor2_gps: Option<[f64; 2]>,
-    scale_m_per_px: Option<f64>,
-    goal: Option<String>,
+pub struct Scan {
+    pub image_base64: String,
+    pub anchor1_px: Option<[f64; 2]>,
+    pub anchor1_gps: [f64; 2],
+    pub anchor2_px: Option<[f64; 2]>,
+    pub anchor2_gps: Option<[f64; 2]>,
+    pub scale_m_per_px: Option<f64>,
+    pub goal: Option<String>,
     #[allow(dead_code)]
-    api_key: Option<String>,
-    img_w: Option<f64>,
-    img_h: Option<f64>,
-    sample: Option<String>,
+    pub api_key: Option<String>,
+    pub img_w: Option<f64>,
+    pub img_h: Option<f64>,
+    pub sample: Option<String>,
 }
 
 fn refund(a: &App) {
@@ -222,12 +221,12 @@ async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
         save_credits(*c);
     }
     let (w, h) = (r.img_w.unwrap_or(1024.0), r.img_h.unwrap_or(768.0));
-    let (ex, engine) = match call_vlm(&r, w, h).await {
+    let (ex, engine) = match vlm::call_vlm(&r, w, h).await {
         Ok(e) => (e, "llama-server"),
         Err(why) => {
             eprintln!("[VLM error] {why:#}");
             if r.sample.as_deref().map(|s| s == "park" || s == "trail").unwrap_or(false) {
-                (fallback(r.sample.as_deref(), w, h), "fallback")
+                (vlm::fallback(r.sample.as_deref(), w, h), "fallback")
             } else {
                 refund(&a);
                 return err(
@@ -286,5 +285,3 @@ async fn scan_map(State(a): State<App>, Json(r): Json<Scan>) -> Response {
         }
     }
 }
-
-// NOTE: remainder of module (Uf, call_vlm, fallback) is required — if this file is short, restore failed.
