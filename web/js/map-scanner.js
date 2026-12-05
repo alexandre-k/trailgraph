@@ -1,58 +1,92 @@
 /**
- * Map scan pipeline: canvas downscale, base64 JPEG, runMapScan, sample load.
+ * Map scan: load photo, encode JPEG, POST /api/scan-map, update history.
  */
 
-import { $, appState, calibrationImage, SCENARIO_STARTS, setScanMessage } from "./state.js";
-import { showPhotoOverlay } from "./map-view.js";
+import {
+  $,
+  appState,
+  setScanMessage,
+  loadHistoryFromStorage,
+  saveHistoryToStorage,
+} from "./state.js";
 import { postJson, loadRoute, refreshCredits } from "./graph-api.js";
 import {
-  applyCoordBox,
-  readGpsPin,
-  readNumberField,
-  drawPhotoPins,
-  saveCalibrationState,
+  updatePinSummaries,
+  updateCalibrationStatus,
+  closeTransposeView,
 } from "./calibration-ui.js";
+import { map, setUserPosition } from "./map-view.js";
 
-export async function runMapScan(quickMode) {
-  if (
-    !calibrationImage ||
-    !calibrationImage.src ||
-    !calibrationImage.naturalWidth
-  ) {
-    setScanMessage("pick an image first");
+export function loadPhotoFile(file) {
+  if (!file || !file.type.startsWith("image/")) {
+    setScanMessage("Please choose an image file");
     return;
   }
-  applyCoordBox(1);
-  applyCoordBox(2);
-  const metersPerPixel = readNumberField("mpp");
-  const anchorGps1 = readGpsPin(1);
-  const anchorGps2 = readGpsPin(2);
-  const imageScale = Math.min(1, 1024 / calibrationImage.naturalWidth);
-  const scalePixel = (pixel) =>
-    pixel && [pixel[0] * imageScale, pixel[1] * imageScale];
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = $("calib-photo-img");
+    if (!img) return;
+    img.onload = () => {
+      img.classList.remove("hidden");
+      img.style.display = "block";
+      const status = $("photo-status");
+      if (status) {
+        status.textContent =
+          img.naturalWidth + "x" + img.naturalHeight + " · " + (file.name || "image");
+        status.classList.add("text-gps-emerald");
+      }
+      appState.photoPinPixels[0] = null;
+      appState.photoPinPixels[1] = null;
+      ["photo-pin1-marker", "photo-pin2-marker"].forEach((id) => {
+        const m = $(id);
+        if (m) m.classList.add("hidden");
+      });
+      updateCalibrationStatus();
+      const loupeImg = $("photo-loupe-img");
+      if (loupeImg) loupeImg.style.backgroundImage = "url('" + img.src + "')";
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+export async function runMapScan() {
+  const img = $("calib-photo-img");
+  if (!img || !img.naturalWidth || img.classList.contains("hidden")) {
+    setScanMessage("Upload a map photo first");
+    return;
+  }
+  const anchorGps1 = appState.pinGps[0];
+  const anchorGps2 = appState.pinGps[1];
   if (!anchorGps1) {
-    setScanMessage("Pin 1 GPS missing");
+    setScanMessage("Pin 1 GPS missing — set GPS or re-sync");
     return;
   }
-  if (
-    !quickMode &&
-    !(
-      appState.photoPinPixels[0] &&
-      (appState.photoPinPixels[1] || metersPerPixel > 0)
-    )
-  ) {
-    setScanMessage("set Pin 1 and Pin 2 on the photo");
+  if (!appState.photoPinPixels[0]) {
+    setScanMessage("Set Pin 1 on the photo (crosshair)");
     return;
   }
+  if (!appState.photoPinPixels[1] && !anchorGps2) {
+    const mpp = parseFloat(($("mpp") && $("mpp").value) || "");
+    if (!(mpp > 0)) {
+      setScanMessage("Set Pin 2 (photo + GPS) or provide scale m/px");
+      return;
+    }
+  }
+
+  const metersPerPixel = parseFloat(($("mpp") && $("mpp").value) || "");
+  const imageScale = Math.min(1, 1024 / img.naturalWidth);
+  const scalePixel = (pixel) =>
+    pixel ? [pixel[0] * imageScale, pixel[1] * imageScale] : undefined;
+
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(calibrationImage.naturalWidth * imageScale);
-  canvas.height = Math.round(calibrationImage.naturalHeight * imageScale);
-  canvas
-    .getContext("2d")
-    .drawImage(calibrationImage, 0, 0, canvas.width, canvas.height);
+  canvas.width = Math.round(img.naturalWidth * imageScale);
+  canvas.height = Math.round(img.naturalHeight * imageScale);
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+
   const scanPayload = {
     image_base64: canvas.toDataURL("image/jpeg", 0.85),
-    anchor1_px: scalePixel(appState.photoPinPixels[0]) || undefined,
+    anchor1_px: scalePixel(appState.photoPinPixels[0]),
     anchor1_gps: anchorGps1,
     anchor2_px:
       appState.photoPinPixels[1] && anchorGps2
@@ -63,146 +97,93 @@ export async function runMapScan(quickMode) {
     scale_m_per_px:
       metersPerPixel > 0 ? metersPerPixel / imageScale : undefined,
     goal: appState.preferredGoalKind || undefined,
-    api_key: $("api-key")?.value,
+    api_key: ($("api-key") && $("api-key").value) || undefined,
     img_w: canvas.width,
     img_h: canvas.height,
-    sample: appState.activeSampleId,
+    sample: appState.activeSampleId || undefined,
   };
+
   if ($("transpose-label")) $("transpose-label").textContent = "Scanning…";
   setScanMessage("scanning… VLM may take 30–120s");
   const startedAt = Date.now();
-  const progressTimer = setInterval(
-    () =>
-      setScanMessage(
-        `scanning… VLM working (${Math.round((Date.now() - startedAt) / 1000)}s)`,
-      ),
-    1000,
-  );
+  const progressTimer = setInterval(() => {
+    setScanMessage(
+      "scanning… VLM working (" +
+        Math.round((Date.now() - startedAt) / 1000) +
+        "s)",
+    );
+  }, 1000);
+
   let scanResponse;
   try {
     scanResponse = await postJson("/api/scan-map", scanPayload, 180000);
   } finally {
     clearInterval(progressTimer);
   }
+
   if (!scanResponse) {
     setScanMessage("server unreachable");
-    if ($("transpose-label"))
-      $("transpose-label").textContent = "Transpose Map";
+    if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
     return;
   }
+
   appState.isOffline = false;
   const scanJson = scanResponse.json;
   if (!scanResponse.ok) {
     setScanMessage(scanJson.error || "scan failed");
-    if ($("transpose-label"))
-      $("transpose-label").textContent = "Transpose Map";
+    if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
     refreshCredits();
     return;
   }
-  if (scanJson.needs_pin2) {
-    setScanMessage("現在地 found — set Pin 2, then Transpose Map");
-    if ($("transpose-label"))
-      $("transpose-label").textContent = "Transpose Map";
-    refreshCredits();
-    return;
-  }
-  setScanMessage(
-    `engine=${scanJson.engine} · ${scanJson.landmarks} landmarks · ${scanJson.junctions || 0} junctions · ${scanJson.paths} paths`,
-  );
-  if ($("cypher-code"))
-    $("cypher-code").textContent = (scanJson.cypher_diff || []).join("\n");
-  refreshCredits();
+
+  const scenarioId =
+    scanJson.scenario ||
+    scanJson.scn ||
+    "scan-" + Math.floor(Date.now() / 1000);
+  appState.activeScenario = scenarioId;
+  appState.lastScanResult = scanJson;
   appState.selectedGoalId = "";
   appState.selectedStartId = "";
-  appState.isOffline = false;
-  appState.lastScanResult = null;
-  placeScannedPhoto(
-    scanPayload,
-    scanJson.anchor1_px || scanPayload.anchor1_px,
-  );
-  appState.photoPinPixels[0] = appState.photoPinPixels[1] = null;
-  drawPhotoPins();
-  if (appState.calibrationMarkers) appState.calibrationMarkers.clearLayers();
-  if ($("transpose-label")) $("transpose-label").textContent = "Transposed";
-  $("modal").classList.remove("open");
-  SCENARIO_STARTS.scan = scanPayload.anchor1_gps;
-  if ($("tab-scan")) $("tab-scan").style.display = "";
-  appState.activeScenario = "scan";
-  document
-    .querySelectorAll("#scenario-tabs button")
-    .forEach((button) =>
-      button.classList.toggle("on", button.dataset.scn === "scan"),
-    );
-  setTimeout(() => {
-    appState.isOffline = false;
-    loadRoute();
-  }, 200);
-}
 
-export function placeScannedPhoto(scanPayload, anchorPixel1) {
-  let anchorPixel2 = scanPayload.anchor2_px;
-  let anchorGps2 = scanPayload.anchor2_gps;
-  if (!anchorPixel2) {
-    anchorPixel2 = [anchorPixel1[0] + 100, anchorPixel1[1]];
-    anchorGps2 = [
-      scanPayload.anchor1_gps[0],
-      scanPayload.anchor1_gps[1] +
-        (100 * (scanPayload.scale_m_per_px || 1)) /
-          (111320 * Math.cos((scanPayload.anchor1_gps[0] * Math.PI) / 180)),
-    ];
-  }
-  showPhotoOverlay(
-    scanPayload.image_base64,
-    scanPayload.img_w,
-    scanPayload.img_h,
-    anchorPixel1,
-    scanPayload.anchor1_gps,
-    anchorPixel2,
-    anchorGps2,
-  );
-  saveCalibrationState({
-    dataUrl: scanPayload.image_base64,
-    w: scanPayload.img_w,
-    h: scanPayload.img_h,
-    p1: anchorPixel1,
-    g1: scanPayload.anchor1_gps,
-    p2: anchorPixel2,
-    g2: anchorGps2,
-    body: scanPayload,
-  });
-}
-
-export function loadPhotoFile(file) {
-  if (!file || !calibrationImage) return;
-  appState.activeSampleId = null;
-  appState.photoPinPixels[0] = appState.photoPinPixels[1] = null;
-  drawPhotoPins();
-  calibrationImage.style.display = "block";
-  calibrationImage.onload = () => {
-    drawPhotoPins();
-    if ($("photo-status")) {
-      $("photo-status").textContent = file.name || "image loaded";
-      $("photo-status").classList.add("ok");
-    }
+  const historyItem = {
+    id: scenarioId,
+    title:
+      scanJson.name ||
+      scanJson.title ||
+      "Scan " + new Date().toLocaleString(),
+    timestamp: Date.now(),
+    nodeCount:
+      (scanJson.landmarks || scanJson.nodes || []).length ||
+      scanJson.node_count ||
+      0,
+    thumbnail: canvas.toDataURL("image/jpeg", 0.4),
+    scenario: scenarioId,
   };
-  calibrationImage.src = URL.createObjectURL(file);
+  const history = loadHistoryFromStorage();
+  const filtered = history.filter((h) => h.id !== historyItem.id);
+  filtered.unshift(historyItem);
+  saveHistoryToStorage(filtered.slice(0, 30));
+  appState.mapHistory = filtered.slice(0, 30);
+  appState.activeHistoryId = historyItem.id;
+
+  setScanMessage(
+    "done · " + (historyItem.nodeCount || "?") + " nodes · " + scenarioId,
+  );
+  if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
+
+  if (anchorGps1) {
+    setUserPosition(anchorGps1);
+    map.setView(anchorGps1, 17);
+  }
+  closeTransposeView();
+  await loadRoute();
+  refreshCredits();
+  window.dispatchEvent(
+    new CustomEvent("trailgraph:history-updated", { detail: historyItem }),
+  );
 }
 
-export async function loadDemoSample(which) {
-  appState.activeSampleId = which;
-  appState.photoPinPixels[0] = appState.photoPinPixels[1] = null;
-  drawPhotoPins();
-  const url =
-    which === "trail" ? "samples/trail-map.svg" : "samples/park-map.svg";
-  try {
-    const response = await fetch(url);
-    const blob = await response.blob();
-    const file = new File([blob], which + "-map.svg", {
-      type: blob.type || "image/svg+xml",
-    });
-    loadPhotoFile(file);
-    setScanMessage("sample loaded — set pins / GPS, then Transpose Map");
-  } catch (error) {
-    setScanMessage("sample not found: " + url);
-  }
+export function loadDemoSample(sampleId) {
+  appState.activeSampleId = sampleId;
+  setScanMessage('sample "' + sampleId + '" selected — still need photo anchors');
 }
