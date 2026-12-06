@@ -317,7 +317,7 @@ pub async fn call_vlm(
 
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(180))
+        .timeout(std::time::Duration::from_secs(380))
         .build()
         .map_err(|e| e.to_string())?;
 
