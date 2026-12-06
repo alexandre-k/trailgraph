@@ -156,17 +156,19 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
 
     for lm in &extraction.landmarks {
         let (lat, lon) = transform.apply((lm.x, lm.y));
+        let lm_name = lm.name.clone().unwrap_or_else(|| lm.id.clone());
+        let lm_kind = lm.kind.as_deref().unwrap_or("waypoint");
         nodes.push(GeoNode {
             id: lm.id.clone(),
-            name: lm.name.clone(),
-            kind: lm.r#type.clone(),
+            name: lm_name.clone(),
+            kind: lm_kind.to_string(),
             lat,
             lon,
         });
-        let esc_name = lm.name.replace('\'', "\\'");
+        let esc_name = lm_name.replace('\'', "\\'");
         cypher.push(format!(
             "MERGE (n:Landmark {{id: '{}'}}) SET n.name = '{}', n.type = '{}', n.lat = {:.7}, n.lon = {:.7};",
-            lm.id, esc_name, lm.r#type, lat, lon
+            lm.id, esc_name, lm_kind, lat, lon
         ));
     }
 
@@ -188,6 +190,8 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
     for p in &extraction.paths {
         let gps_pts: Vec<[f64; 2]> = p
             .points
+            .as_deref()
+            .unwrap_or(&[])
             .iter()
             .map(|&[x, y]| {
                 let (lat, lon) = transform.apply((x, y));
@@ -195,9 +199,12 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
             })
             .collect();
         let pts_json = serde_json::to_string(&gps_pts).unwrap_or_else(|_| "[]".into());
+        let kind = p.kind.as_deref().unwrap_or("path");
+        let difficulty = p.difficulty.as_deref().unwrap_or("easy");
+        let step_free = p.step_free.unwrap_or(true);
         cypher.push(format!(
             "MATCH (a {{id: '{}'}}), (b {{id: '{}'}}) MERGE (a)-[r:PATH {{kind: '{}'}}]->(b) SET r.difficulty = '{}', r.step_free = {}, r.waypoints = '{}';",
-            p.from, p.to, p.kind, p.difficulty, p.step_free, pts_json
+            p.from, p.to, kind, difficulty, step_free, pts_json
         ));
     }
 

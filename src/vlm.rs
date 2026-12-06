@@ -601,3 +601,47 @@ Return ONLY valid JSON without markdown fences:
     );
     Ok(extraction)
 }
+
+/// Deterministic fallback extraction used by `src/main.rs` when the VLM server is unreachable.
+pub fn fallback(sample: Option<&str>, image_width: f64, image_height: f64) -> Extraction {
+    let sx = image_width / 1000.0;
+    let sy = image_height / 1000.0;
+
+    let raw_json = match sample.unwrap_or("park") {
+        "ski" => json!({
+            "landmarks": [
+                {"id": "p1", "name": "Summit Station", "type": "lift_top", "x": 540.0 * sx, "y": 175.0 * sy},
+                {"id": "p2", "name": "Mid-Mountain Lodge", "type": "amenity", "x": 495.0 * sx, "y": 460.0 * sy},
+                {"id": "p3", "name": "Gondola Base", "type": "platform", "x": 585.0 * sx, "y": 685.0 * sy}
+            ],
+            "junctions": [
+                {"id": "j1", "x": 520.0 * sx, "y": 320.0 * sy}
+            ],
+            "paths": [
+                {"from": "p1", "to": "j1", "kind": "ski_run", "difficulty": "intermediate", "color": "red", "step_free": false, "points": []},
+                {"from": "j1", "to": "p2", "kind": "ski_run", "difficulty": "easy", "color": "green", "step_free": false, "points": []},
+                {"from": "p2", "to": "p3", "kind": "ski_run", "difficulty": "easy", "color": "green", "step_free": false, "points": []},
+                {"from": "p3", "to": "p1", "kind": "lift", "difficulty": "easy", "color": "orange", "step_free": false, "points": []}
+            ]
+        }),
+        _ => json!({
+            "landmarks": [
+                {"id": "p1", "name": "West Entrance", "type": "exit", "x": 120.0 * sx, "y": 340.0 * sy},
+                {"id": "p2", "name": "Central Plaza", "type": "waypoint", "x": 460.0 * sx, "y": 360.0 * sy},
+                {"id": "p3", "name": "East Entrance", "type": "exit", "x": 800.0 * sx, "y": 340.0 * sy}
+            ],
+            "junctions": [
+                {"id": "j1", "x": 310.0 * sx, "y": 350.0 * sy},
+                {"id": "j2", "x": 630.0 * sx, "y": 350.0 * sy}
+            ],
+            "paths": [
+                {"from": "p1", "to": "j1", "kind": "walkway", "difficulty": "easy", "color": null, "step_free": true, "points": []},
+                {"from": "j1", "to": "p2", "kind": "walkway", "difficulty": "easy", "color": null, "step_free": true, "points": []},
+                {"from": "p2", "to": "j2", "kind": "walkway", "difficulty": "easy", "color": null, "step_free": true, "points": []},
+                {"from": "j2", "to": "p3", "kind": "walkway", "difficulty": "easy", "color": null, "step_free": true, "points": []}
+            ]
+        }),
+    };
+
+    serde_json::from_value(raw_json).expect("valid fallback Extraction JSON")
+}

@@ -3,7 +3,31 @@ name = "trailgraph"
 version = "0.1.0"
 edition = "2024"
 
+[profile.dev]
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[features]
+default = []
+parquet-export = ["dep:arrow", "dep:parquet"]
+
+[features]
+default = []
+storage = ["dep:relate", "dep:relate-storage"]
+
+
+[[bin]]
+name = "trailgraph"
+path = "src/main.rs"
+required-features = ["storage"]
+
 [dependencies]
+# relate = { path = "../relate", optional = true } # or your current git/version spec
+# relate-storage = { path = "../relate-storage", optional = true }
+arrow = { version = "53", default-features = false, optional = true }
+parquet = { version = "53", default-features = false, features = ["arrow"], optional = true }
 axum = { version = "0.8.9", features = ["multipart"] }
 relate = "1.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -11,3 +35,4 @@ tokio = { version = "1.54.1", features = ["full"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
+image = "0.25.10"
