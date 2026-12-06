@@ -1,14 +1,17 @@
-//! Vision-language model (VLM) extraction for map photos.
+//! Hybrid VLM + Classical CV map extraction.
 //!
-//! `call_vlm` sends the image + prompt to OpenRouter / llama-server, repairs
-//! truncated JSON when needed, builds landmarks / junctions / paths, then
-//! bridges disconnected components with Union-Find.
-//!
-//! `fallback` returns a tiny demo graph for sample park/trail boards only.
+//! 1. VLM (Gemma 3) extracts `map_bbox`, semantic `landmarks`, and `style_seeds`
+//!    (sample points placed directly on visible roads, park paths, station corridors, or ski runs).
+//! 2. `crate::skeleton::extract_skeleton_graph` samples the local Lab color at those seeds
+//!    within `map_bbox`, masks and thins the path ribbons to a 1-pixel centerline, and vectorizes
+//!    clustered junctions and A*-bridged edges.
+//! 3. Each VLM landmark is snapped onto the nearest skeleton node or segment.
 
 use crate::graph::Extraction;
+use crate::skeleton::{SkelEdge, SkelNode, extract_skeleton_graph};
+use image::DynamicImage;
 use serde::Deserialize;
-use serde_json::{json, Value as JsonValue};
+use serde_json::{Value as JsonValue, json};
 use std::collections::{HashMap, HashSet};
 
 /// Request payload for map-scan (JSON body of `POST /api/scan-map`).
@@ -28,50 +31,38 @@ pub struct ScanRequest {
     pub sample: Option<String>,
 }
 
-struct UnionFind {
-    parent: HashMap<String, String>,
-    rank: HashMap<String, u32>,
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in clean.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            _ => return Err(format!("invalid base64 byte: {b}")),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
 }
 
-impl UnionFind {
-    fn new(ids: &[String]) -> Self {
-        let mut parent = HashMap::new();
-        let mut rank = HashMap::new();
-        for id in ids {
-            parent.insert(id.clone(), id.clone());
-            rank.insert(id.clone(), 0);
-        }
-        Self { parent, rank }
-    }
-
-    fn find(&mut self, node_id: &str) -> String {
-        let parent_id = self.parent.get(node_id).cloned().unwrap_or_else(|| node_id.to_string());
-        if parent_id != node_id {
-            let root = self.find(&parent_id);
-            self.parent.insert(node_id.to_string(), root.clone());
-            root
-        } else {
-            parent_id
-        }
-    }
-
-    fn union(&mut self, left_id: &str, right_id: &str) {
-        let left_root = self.find(left_id);
-        let right_root = self.find(right_id);
-        if left_root == right_root {
-            return;
-        }
-        let left_rank = *self.rank.get(&left_root).unwrap_or(&0);
-        let right_rank = *self.rank.get(&right_root).unwrap_or(&0);
-        if left_rank < right_rank {
-            self.parent.insert(left_root, right_root);
-        } else if left_rank > right_rank {
-            self.parent.insert(right_root, left_root);
-        } else {
-            self.parent.insert(right_root, left_root.clone());
-            self.rank.insert(left_root, left_rank + 1);
-        }
-    }
+fn decode_scan_image(image_base64: &str) -> Result<DynamicImage, String> {
+    let raw_b64 = match image_base64.split_once(",") {
+        Some((_, payload)) if image_base64.starts_with("data:") => payload,
+        _ => image_base64,
+    };
+    let bytes = base64_decode(raw_b64)?;
+    image::load_from_memory(&bytes).map_err(|e| format!("decode image: {e}"))
 }
 
 fn repair_json(input: &str) -> String {
@@ -140,7 +131,7 @@ fn repair_json(input: &str) -> String {
         if last_good > 0 && last_good < output.len() {
             output.truncate(last_good);
         }
-        while output.ends_with(',') || output.ends_with(|character: char| character.is_whitespace()) {
+        while output.ends_with(',') || output.ends_with(|c: char| c.is_whitespace()) {
             output.pop();
         }
         brace_depth = 0;
@@ -177,32 +168,144 @@ fn repair_json(input: &str) -> String {
     output
 }
 
-pub async fn call_vlm(scan_request: &ScanRequest, image_width: f64, image_height: f64) -> Result<Extraction, String> {
-    let url = if scan_request.image_base64.starts_with("data:") {
+fn extract_first_json_object(input: &str) -> Option<&str> {
+    let start = input.find('{')?;
+    let mut depth = 0i32;
+    let mut inside_string = false;
+    let mut escape_next = false;
+
+    for (offset, ch) in input[start..].char_indices() {
+        if inside_string {
+            if escape_next {
+                escape_next = false;
+            } else if ch == '\\' {
+                escape_next = true;
+            } else if ch == '"' {
+                inside_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => inside_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&input[start..start + offset + ch.len_utf8()]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_vlm_json(content: &str, tag: &str) -> Result<JsonValue, String> {
+    if let Some(exact_object) = extract_first_json_object(content)
+        && let Ok(value) = serde_json::from_str(exact_object)
+    {
+        return Ok(value);
+    }
+
+    let start = content
+        .find('{')
+        .ok_or_else(|| format!("[{tag}] no json object in VLM output"))?;
+    let slice = &content[start..];
+    match serde_json::from_str(slice) {
+        Ok(value) => Ok(value),
+        Err(first_error) => {
+            let repaired = repair_json(slice);
+            eprintln!(
+                "[VLM:{tag}] primary parse failed ({first_error}); retrying repaired ({} chars)",
+                repaired.len()
+            );
+            serde_json::from_str(&repaired).map_err(|second_error| {
+                format!("[{tag}] json parse: {first_error}; repair failed: {second_error}")
+            })
+        }
+    }
+}
+
+async fn query_vlm(
+    client: &reqwest::Client,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    image_url: &str,
+    prompt: &str,
+    max_tokens: u32,
+    tag: &str,
+) -> Result<JsonValue, String> {
+    let body = json!({
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "repeat_penalty": 1.05,
+        "response_format": { "type": "json_object" },
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": prompt}
+            ]
+        }]
+    });
+
+    eprintln!("[VLM:{tag}] calling {endpoint} with model={model} ...");
+    let mut http_request = client.post(endpoint).json(&body);
+    if !api_key.is_empty() {
+        http_request = http_request.bearer_auth(api_key);
+    }
+    let response = http_request
+        .send()
+        .await
+        .map_err(|e| format!("[{tag}] http send: {e:?}"))?;
+    let status = response.status();
+    let response_json: JsonValue = response
+        .json()
+        .await
+        .map_err(|e| format!("[{tag}] http json ({status}): {e}"))?;
+    let content = response_json["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| format!("[{tag}] no content in {response_json}"))?;
+    eprintln!("[VLM:{tag} raw]\n{content}");
+    parse_vlm_json(content, tag)
+}
+
+/// Closest point on segment AB to P, returning `(closest_xy, distance)`.
+fn point_to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> ([f64; 2], f64) {
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 1e-9 {
+        return (a, (p[0] - a[0]).hypot(p[1] - a[1]));
+    }
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len_sq).clamp(0.0, 1.0);
+    let proj = [a[0] + t * dx, a[1] + t * dy];
+    (proj, (p[0] - proj[0]).hypot(p[1] - proj[1]))
+}
+
+pub async fn call_vlm(
+    scan_request: &ScanRequest,
+    image_width: f64,
+    image_height: f64,
+) -> Result<Extraction, String> {
+    let image_url = if scan_request.image_base64.starts_with("data:") {
         scan_request.image_base64.clone()
     } else {
-        format!("data:image/jpeg;base64,{}", scan_request.image_base64)
+        let mime_type = if scan_request.image_base64.starts_with("iVBORw0KGgo") {
+            "image/png"
+        } else if scan_request.image_base64.starts_with("UklGR") {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
+        format!("data:{mime_type};base64,{}", scan_request.image_base64)
     };
 
-    let prompt = r##"Analyze this map image (town/area map, ski piste map, hiking trail board, or transit/station diagram).
-Extract a COMPLETE navigable topological network — not just isolated POIs with crow-flies lines.
-
-Use normalized coordinates 0..1000 (x left→right, y top→bottom).
-
-Return ONLY complete valid JSON. Keep it SHORT so it is not truncated. Prefer 2-4 intermediate points per path max.
-Schema (compact):
-{"you_are_here":null,"landmarks":[{"id":"p1","name":"label","type":"station|park|shop|waypoint","x":500,"y":300}],"junctions":[{"id":"j1","x":420,"y":310}],"paths":[{"from":"p1","to":"j1","kind":"road","color":"#8B7355","points":[[x,y],[x,y]]}]}
-Omit difficulty (defaults easy). Max ~25 landmarks, ~20 junctions, ~40 short paths. Complete every array.
-
-Rules:
-1. landmarks = named POIs only (stations, parks, numbered stamp/rally pins). Keep Japanese labels.
-2. junctions = unnamed road intersections, forks, bends. ids j1, j2, ...
-3. paths = short segments between node IDs with few intermediate points.
-4. Prefer ink-following short segments. Single connected component."##;
-
-    let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "qwen2.5-vl-3b".into());
+    let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "gemma-3-12b-it-Q4_K_M".into());
     let endpoint = std::env::var("VLM_ENDPOINT")
-        .unwrap_or_else(|_| "https://llama.packetwraith.site/v1/chat/completions".into());
+        .unwrap_or_else(|_| "http://127.0.0.1:9931/v1/chat/completions".into());
     let api_key = scan_request
         .api_key
         .as_deref()
@@ -212,60 +315,42 @@ Rules:
         .or_else(|| std::env::var("VLM_API_KEY").ok())
         .unwrap_or_default();
 
-    let mut body = json!({
-        "model": model,
-        "temperature": 0.0,
-        "max_tokens": 8192,
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": url}}
-            ]
-        }]
-    });
-
-    if endpoint.contains("openrouter.ai") {
-        body["reasoning"] = json!({ "effort": "low" });
-        body["response_format"] = json!({ "type": "json_object" });
-    }
-
-    eprintln!("[VLM] calling {endpoint} with model={model} ...");
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut http_request = client.post(&endpoint).json(&body);
-    if !api_key.is_empty() {
-        http_request = http_request.bearer_auth(api_key);
-    }
-    let response = http_request.send().await.map_err(|e| format!("http send: {e:?}"))?;
-    let status = response.status();
-    let response_json: JsonValue = response
-        .json()
-        .await
-        .map_err(|e| format!("http json ({status}): {e}"))?;
-    let content = response_json["choices"][0]["message"]["content"]
-        .as_str()
-        .ok_or_else(|| format!("no content in {response_json}"))?;
-    eprintln!("[VLM raw]\n{content}");
+    let prompt = r##"Analyze this map image and extract the primary map bounding box, landmarks, and sample points sitting directly on traversable paths.
+Coordinate system: normalized integers 0..1000 where "x" is horizontal (0=left, 1000=right) and "y" is vertical (0=top, 1000=bottom). Do NOT swap x and y.
 
-    let start = content.find('{').ok_or("no json object in VLM output")?;
-    let slice = &content[start..];
-    let parsed: JsonValue = match serde_json::from_str(slice) {
-        Ok(value) => value,
-        Err(first_error) => {
-            let repaired = repair_json(slice);
-            eprintln!(
-                "[VLM] primary parse failed ({first_error}); retrying repaired ({} chars)",
-                repaired.len()
-            );
-            serde_json::from_str(&repaired)
-                .map_err(|second_error| format!("json parse: {first_error}; repair also failed: {second_error}"))?
-        }
-    };
+Rules:
+1. "map_bbox": [xmin, ymin, xmax, ymax] tightly enclosing ONLY the main map area (exclude legend tables, title headers, outer sign borders/trees, and disconnected inset maps like "Back Bowl").
+2. "landmarks": Every named place, park, plaza, station, exit, lift terminal, trailhead, or numbered course marker inside "map_bbox", centered on its icon/pin.
+3. "style_seeds": Pick 4 to 8 sample points inside "map_bbox" whose (x, y) coordinates fall squarely inside the colored ribbon or line of the traversable routes (e.g. grey road, tan park footpath, colored subway line, green/red/blue/black ski run, or orange/red lift line).
+  - NEVER place a seed on white snow, background paper, rivers/water, trees, or text labels.
+  - "kind": "road", "walkway", "ski_run", or "lift"
+  - "color": "green", "red", "black", "blue", "yellow", "orange", or null
+
+Return ONLY valid JSON without markdown fences:
+{
+  "map_bbox": [0, 0, 1000, 1000],
+  "you_are_here": {"x": <0..1000>, "y": <0..1000>} or null,
+  "landmarks": [{"id": "p1", "name": "<label>", "type": "station|park|shop|exit|lift|toilet|waypoint", "x": <0..1000>, "y": <0..1000>}],
+  "style_seeds": [{"kind": "road|walkway|ski_run|lift", "color": null, "x": <0..1000>, "y": <0..1000>}]
+}"##;
+
+    let parsed = query_vlm(
+        &client,
+        &endpoint,
+        &api_key,
+        &model,
+        &image_url,
+        prompt,
+        2048,
+        "grounding",
+    )
+    .await?;
 
     let to_px = |x_value: &JsonValue, y_value: &JsonValue| -> Option<[f64; 2]> {
         let mut x = x_value.as_f64()?;
@@ -280,26 +365,43 @@ Rules:
         ((0.0..=image_width).contains(&x) && (0.0..=image_height).contains(&y)).then_some([x, y])
     };
 
-    let you_are_here = parsed["you_are_here"]
-        .as_array()
-        .and_then(|arr| to_px(arr.first()?, arr.get(1)?));
+    let bbox_full = if let Some(arr) = parsed["map_bbox"].as_array()
+        && arr.len() == 4
+        && let (Some(p0), Some(p1)) = (to_px(&arr[0], &arr[1]), to_px(&arr[2], &arr[3]))
+        && (p1[0] - p0[0]) > image_width * 0.2
+        && (p1[1] - p0[1]) > image_height * 0.2
+    {
+        [p0[0], p0[1], p1[0], p1[1]]
+    } else {
+        [0.0, 0.0, image_width, image_height]
+    };
+
+    let you_are_here = if let Some(obj) = parsed["you_are_here"].as_object() {
+        obj.get("x")
+            .and_then(|x| obj.get("y").and_then(|y| to_px(x, y)))
+    } else {
+        parsed["you_are_here"]
+            .as_array()
+            .and_then(|arr| to_px(arr.first()?, arr.get(1)?))
+    };
 
     let mut landmarks: Vec<(String, String, String, [f64; 2])> = vec![];
     if let Some(arr) = parsed["landmarks"].as_array() {
         for (index, landmark_entry) in arr.iter().enumerate() {
-            let Some(px) = to_px(&landmark_entry["x"], &landmark_entry["y"]) else { continue; };
+            let Some(px) = to_px(&landmark_entry["x"], &landmark_entry["y"]) else {
+                continue;
+            };
             let raw_id = landmark_entry["id"]
                 .as_str()
                 .map(str::to_string)
-                .or_else(|| landmark_entry["id"].as_i64().map(|n| n.to_string()))
+                .or_else(|| landmark_entry["id"].as_i64().map(|n| format!("p{n}")))
                 .unwrap_or_else(|| format!("p{}", index + 1));
             let type_name = landmark_entry["type"].as_str().unwrap_or("waypoint");
             let kind = match type_name {
-                "toilet" | "shelter" => "amenity",
+                "toilet" | "shelter" | "shop" | "bus_stop" => "amenity",
                 "station" => "platform",
                 "exit" => "exit",
                 "lift" => "lift_top",
-                "shop" | "bus_stop" => "amenity",
                 _ => "waypoint",
             };
             let name = landmark_entry["name"]
@@ -311,197 +413,191 @@ Rules:
         }
     }
 
-    let mut junctions: Vec<(String, [f64; 2])> = vec![];
-    if let Some(arr) = parsed["junctions"].as_array() {
-        for (index, junction_entry) in arr.iter().enumerate() {
-            let Some(px) = to_px(&junction_entry["x"], &junction_entry["y"]) else { continue; };
-            let raw_id = junction_entry["id"]
-                .as_str()
-                .map(str::to_string)
-                .or_else(|| junction_entry["id"].as_i64().map(|n| format!("j{n}")))
-                .unwrap_or_else(|| format!("j{}", index + 1));
-            junctions.push((raw_id, px));
-        }
-    }
-
-    if landmarks.len() + junctions.len() < 2 {
-        return Err(format!(
-            "VLM returned too few nodes ({} landmarks + {} junctions)",
-            landmarks.len(),
-            junctions.len()
-        ));
-    }
-
-    let mut node_pixels: HashMap<String, [f64; 2]> = HashMap::new();
-    for (id, _, _, px) in &landmarks {
-        node_pixels.insert(id.clone(), *px);
-    }
-    for (id, px) in &junctions {
-        node_pixels.insert(id.clone(), *px);
-    }
-    let all_ids: Vec<String> = node_pixels.keys().cloned().collect();
-
-    let mut paths = vec![];
-    let mut union_find = UnionFind::new(&all_ids);
-    if let Some(arr) = parsed["paths"].as_array() {
-        for path_entry in arr {
-            let (from, to, kind, color, points_raw) = if path_entry.is_array() {
-                let arr = path_entry.as_array().unwrap();
-                let from = arr.get(0).and_then(|v| v.as_str()).map(str::to_string)
-                    .or_else(|| arr.get(0).and_then(|v| v.as_i64()).map(|n| n.to_string()));
-                let to = arr.get(1).and_then(|v| v.as_str()).map(str::to_string)
-                    .or_else(|| arr.get(1).and_then(|v| v.as_i64()).map(|n| n.to_string()));
-                let kind = arr.get(2).and_then(|v| v.as_str()).unwrap_or("road").to_string();
-                let color = arr.get(3).and_then(|v| v.as_str()).map(str::to_string);
-                let points_raw = arr.get(4).cloned();
-                (from, to, kind, color, points_raw)
-            } else {
-                let from = path_entry["from"].as_str().map(str::to_string)
-                    .or_else(|| path_entry["from"].as_i64().map(|n| n.to_string()));
-                let to = path_entry["to"].as_str().map(str::to_string)
-                    .or_else(|| path_entry["to"].as_i64().map(|n| n.to_string()));
-                let kind = path_entry["kind"].as_str().unwrap_or("road").to_string();
-                let color = path_entry["color"].as_str().map(str::to_string);
-                (from, to, kind, color, path_entry.get("points").cloned())
+    let mut seed_groups: HashMap<(String, Option<String>), Vec<[f64; 2]>> = HashMap::new();
+    if let Some(arr) = parsed["style_seeds"].as_array() {
+        for seed in arr {
+            let Some(px) = to_px(&seed["x"], &seed["y"]) else {
+                continue;
             };
-
-            if let (Some(from), Some(to)) = (from, to) {
-                if from != to && node_pixels.contains_key(&from) && node_pixels.contains_key(&to) {
-                    let points: Vec<[f64; 2]> = points_raw
-                        .as_ref()
-                        .and_then(|v| v.as_array())
-                        .map(|pts| {
-                            pts.iter()
-                                .filter_map(|pt| pt.as_array().and_then(|a| to_px(a.first()?, a.get(1)?)))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let difficulty = path_entry.get("difficulty").and_then(|v| v.as_str()).unwrap_or("easy");
-                    let step_free = matches!(kind.as_str(), "road" | "walkway" | "path") && difficulty == "easy";
-                    union_find.union(&from, &to);
-                    paths.push(json!({
-                        "from": from, "to": to, "kind": kind, "difficulty": difficulty,
-                        "color": color, "step_free": step_free, "points": points
-                    }));
-                }
+            if px[0] < bbox_full[0]
+                || px[0] > bbox_full[2]
+                || px[1] < bbox_full[1]
+                || px[1] > bbox_full[3]
+            {
+                continue;
             }
+            let kind = seed["kind"].as_str().unwrap_or("road").to_string();
+            let color = seed["color"].as_str().map(str::to_string);
+            seed_groups.entry((kind, color)).or_default().push(px);
         }
     }
 
-    let pixel_distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
-    let mut components: HashMap<String, Vec<String>> = HashMap::new();
-    for id in &all_ids {
-        let root = union_find.find(id);
-        components.entry(root).or_default().push(id.clone());
-    }
-    if components.len() > 1 {
-        let roots: Vec<String> = components.keys().cloned().collect();
-        for i in 1..roots.len() {
-            let mut best = (f64::MAX, String::new(), String::new());
-            for a in &components[&roots[0]] {
-                for b in &components[&roots[i]] {
-                    let dist = pixel_distance(node_pixels[a], node_pixels[b]);
-                    if dist < best.0 {
-                        best = (dist, a.clone(), b.clone());
-                    }
-                }
-            }
-            if !best.1.is_empty() {
-                union_find.union(&best.1, &best.2);
-                paths.push(json!({
-                    "from": best.1, "to": best.2, "kind": "walkway", "difficulty": "easy",
-                    "color": null, "step_free": true, "points": []
-                }));
-            }
+    let raster = decode_scan_image(&scan_request.image_base64)?;
+    let (rw, rh) = (raster.width() as f64, raster.height() as f64);
+    let sx = rw / image_width;
+    let sy = rh / image_height;
+    let inv_sx = image_width / rw;
+    let inv_sy = image_height / rh;
+
+    let crop_x = (bbox_full[0] * sx).floor().max(0.0) as u32;
+    let crop_y = (bbox_full[1] * sy).floor().max(0.0) as u32;
+    let crop_w = ((bbox_full[2] - bbox_full[0]) * sx)
+        .ceil()
+        .max(1.0)
+        .min((raster.width() - crop_x) as f64) as u32;
+    let crop_h = ((bbox_full[3] - bbox_full[1]) * sy)
+        .ceil()
+        .max(1.0)
+        .min((raster.height() - crop_y) as f64) as u32;
+    let roi_raster = raster.crop_imm(crop_x, crop_y, crop_w, crop_h);
+
+    let mut all_junctions: Vec<SkelNode> = Vec::new();
+    let mut all_edges: Vec<(SkelEdge, Option<String>)> = Vec::new();
+
+    for ((kind, color), seeds_full_px) in &seed_groups {
+        let seeds_roi: Vec<[f64; 2]> = seeds_full_px
+            .iter()
+            .map(|&[x, y]| [x * sx - crop_x as f64, y * sy - crop_y as f64])
+            .collect();
+        let (nodes, edges) = extract_skeleton_graph(
+            &roi_raster,
+            &seeds_roi,
+            14.0,
+            12.0,
+            2.5,
+            kind,
+        );
+        let prefix = format!("g{}_", all_junctions.len());
+        for node in nodes {
+            all_junctions.push(SkelNode {
+                id: format!("{prefix}{}", node.id),
+                x: (node.x + crop_x as f64) * inv_sx,
+                y: (node.y + crop_y as f64) * inv_sy,
+            });
+        }
+        for edge in edges {
+            all_edges.push((
+                SkelEdge {
+                    from: format!("{prefix}{}", edge.from),
+                    to: format!("{prefix}{}", edge.to),
+                    kind: edge.kind,
+                    points: edge
+                        .points
+                        .into_iter()
+                        .map(|[x, y]| [(x + crop_x as f64) * inv_sx, (y + crop_y as f64) * inv_sy])
+                        .collect(),
+                },
+                color.clone(),
+            ));
         }
     }
 
-    let mut connected: HashSet<String> = HashSet::new();
-    for path in &paths {
-        if let (Some(from), Some(to)) = (path["from"].as_str(), path["to"].as_str()) {
-            connected.insert(from.to_string());
-            connected.insert(to.to_string());
-        }
+    let mut node_coords: HashMap<String, [f64; 2]> = HashMap::new();
+    for j in &all_junctions {
+        node_coords.insert(j.id.clone(), [j.x, j.y]);
     }
     for (id, _, _, px) in &landmarks {
-        if !connected.contains(id) {
-            let mut best = (f64::MAX, String::new());
-            for (other_id, other_px) in &node_pixels {
-                if other_id == id { continue; }
-                let dist = pixel_distance(*px, *other_px);
-                if dist < best.0 {
-                    best = (dist, other_id.clone());
-                }
-            }
-            if !best.1.is_empty() {
-                paths.push(json!({
-                    "from": id, "to": best.1, "kind": "walkway", "difficulty": "easy",
-                    "color": null, "step_free": true, "points": []
-                }));
+        node_coords.insert(id.clone(), *px);
+    }
+
+    let max_snap_px = image_width.max(image_height) * 0.06;
+    let mut paths_json = Vec::new();
+    let mut connected_landmarks: HashSet<String> = HashSet::new();
+
+    for (lm_id, _, _, lm_px) in &landmarks {
+        let mut best_junc = (f64::MAX, String::new());
+        for j in &all_junctions {
+            let d = (lm_px[0] - j.x).hypot(lm_px[1] - j.y);
+            if d < best_junc.0 {
+                best_junc = (d, j.id.clone());
             }
         }
+        if !best_junc.1.is_empty() && best_junc.0 <= max_snap_px * 0.45 {
+            connected_landmarks.insert(lm_id.clone());
+            paths_json.push(json!({
+                "from": lm_id, "to": best_junc.1, "kind": "walkway", "difficulty": "easy",
+                "color": null, "step_free": true, "points": []
+            }));
+            continue;
+        }
+
+        let mut best_seg = (f64::MAX, [0.0, 0.0], String::new());
+        for (edge, _) in &all_edges {
+            let Some(&a) = node_coords.get(&edge.from) else {
+                continue;
+            };
+            let Some(&b) = node_coords.get(&edge.to) else {
+                continue;
+            };
+            let mut poly = Vec::with_capacity(edge.points.len() + 2);
+            poly.push(a);
+            poly.extend_from_slice(&edge.points);
+            poly.push(b);
+            for win in poly.windows(2) {
+                let (proj, dist) = point_to_segment(*lm_px, win[0], win[1]);
+                if dist < best_seg.0 {
+                    best_seg = (dist, proj, edge.from.clone());
+                }
+            }
+        }
+        if !best_seg.2.is_empty() && best_seg.0 <= max_snap_px {
+            let snap_id = format!("j_snap_{lm_id}");
+            all_junctions.push(SkelNode {
+                id: snap_id.clone(),
+                x: best_seg.1[0],
+                y: best_seg.1[1],
+            });
+            node_coords.insert(snap_id.clone(), best_seg.1);
+            connected_landmarks.insert(lm_id.clone());
+            paths_json.push(json!({
+                "from": lm_id, "to": snap_id, "kind": "walkway", "difficulty": "easy",
+                "color": null, "step_free": true, "points": []
+            }));
+            paths_json.push(json!({
+                "from": snap_id, "to": best_seg.2, "kind": "walkway", "difficulty": "easy",
+                "color": null, "step_free": true, "points": []
+            }));
+        }
+    }
+
+    for (edge, color) in all_edges {
+        let difficulty = match color.as_deref() {
+            Some("red") => "intermediate",
+            Some("black") => "hard",
+            _ if edge.kind == "stairs" => "hard",
+            _ => "easy",
+        };
+        let step_free =
+            matches!(edge.kind.as_str(), "road" | "walkway" | "path") && difficulty == "easy";
+        paths_json.push(json!({
+            "from": edge.from,
+            "to": edge.to,
+            "kind": edge.kind,
+            "difficulty": difficulty,
+            "color": color,
+            "step_free": step_free,
+            "points": edge.points,
+        }));
     }
 
     let extraction_json = json!({
         "landmarks": landmarks.iter().map(|(id, name, kind, px)| json!({
             "id": id, "name": name, "type": kind, "x": px[0], "y": px[1]
         })).collect::<Vec<_>>(),
-        "junctions": junctions.iter().map(|(id, px)| json!({
-            "id": id, "x": px[0], "y": px[1]
+        "junctions": all_junctions.iter().map(|j| json!({
+            "id": j.id, "x": j.x, "y": j.y
         })).collect::<Vec<_>>(),
-        "paths": paths,
+        "paths": paths_json,
     });
-    let mut extraction: Extraction = serde_json::from_value(extraction_json).map_err(|e| e.to_string())?;
+    let mut extraction: Extraction =
+        serde_json::from_value(extraction_json).map_err(|e| e.to_string())?;
     extraction.you_are_here_px = you_are_here;
     eprintln!(
-        "[VLM] parsed OK: {} landmarks, {} junctions, {} paths",
+        "[VLM+CV] parsed OK: {} landmarks ({} snapped), {} skeleton junctions, {} paths",
         extraction.landmarks.len(),
+        connected_landmarks.len(),
         extraction.junctions.len(),
         extraction.paths.len()
     );
     Ok(extraction)
-}
-
-type LandmarkFraction = (&'static str, &'static str, &'static str, f64, f64);
-type PathFraction = (&'static str, &'static str, f64, f64);
-
-pub fn fallback(sample: Option<&str>, image_width: f64, image_height: f64) -> Extraction {
-    let (landmarks, paths): (Vec<LandmarkFraction>, Vec<PathFraction>) = if sample == Some("trail") {
-        (
-            vec![
-                ("head", "Trailhead", "waypoint", 0.15, 0.85),
-                ("fork", "Trail Fork", "waypoint", 0.45, 0.55),
-                ("hut", "Lookout Hut", "amenity", 0.78, 0.2),
-            ],
-            vec![("head", "fork", 0.30, 0.74), ("fork", "hut", 0.62, 0.40)],
-        )
-    } else {
-        (
-            vec![
-                ("gate", "Main Entrance", "waypoint", 0.12, 0.82),
-                ("fountain", "Fountain", "waypoint", 0.38, 0.60),
-                ("wc", "Restroom", "amenity", 0.68, 0.32),
-                ("cafe", "Cafe", "amenity", 0.86, 0.70),
-            ],
-            vec![
-                ("gate", "fountain", 0.25, 0.72),
-                ("fountain", "wc", 0.52, 0.45),
-                ("fountain", "cafe", 0.62, 0.66),
-            ],
-        )
-    };
-
-    let extraction_json = json!({
-        "landmarks": landmarks.iter().map(|(id, name, kind, x, y)| json!({
-            "id": id, "name": name, "type": kind, "x": x * image_width, "y": y * image_height
-        })).collect::<Vec<_>>(),
-        "junctions": [],
-        "paths": paths.iter().map(|(from, to, x, y)| json!({
-            "from": from, "to": to, "kind": "path", "difficulty": "easy",
-            "step_free": true, "points": [[x * image_width, y * image_height]]
-        })).collect::<Vec<_>>(),
-    });
-    let mut extraction: Extraction = serde_json::from_value(extraction_json).unwrap();
-    extraction.you_are_here_px = extraction.landmarks.first().map(|landmark| [landmark.x, landmark.y]);
-    extraction
 }
