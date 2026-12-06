@@ -4,35 +4,35 @@ version = "0.1.0"
 edition = "2024"
 
 [profile.dev]
-opt-level = 0
+opt-level = 1
+debug = "line-tables-only"
+codegen-units = 16
 
 [profile.dev.package."*"]
+opt-level = 0
+debug = 0
+
+[profile.dev.package.image]
 opt-level = 2
+debug = 0
 
 [features]
-default = []
-parquet-export = ["dep:arrow", "dep:parquet"]
-
-[features]
-default = []
-storage = ["dep:relate", "dep:relate-storage"]
-
+default = ["server"]
+storage = ["dep:relate"]
+server = ["storage", "dep:axum", "tokio/net", "tokio/fs"]
+tls = ["reqwest/rustls"]
 
 [[bin]]
 name = "trailgraph"
 path = "src/main.rs"
-required-features = ["storage"]
+required-features = ["server"]
 
 [dependencies]
-# relate = { path = "../relate", optional = true } # or your current git/version spec
-# relate-storage = { path = "../relate-storage", optional = true }
-arrow = { version = "53", default-features = false, optional = true }
-parquet = { version = "53", default-features = false, features = ["arrow"], optional = true }
-axum = { version = "0.8.9", features = ["multipart"] }
-relate = "1.2.0"
+relate = { version = "1.5.0", default-features = false, optional = true }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "multipart", "query", "tokio"], optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-base64 = "0.22"
-image = "0.25.10"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+base64 = "0.23.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

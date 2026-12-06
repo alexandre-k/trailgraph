@@ -306,6 +306,7 @@ pub async fn call_vlm(
     let model = std::env::var("VLM_MODEL").unwrap_or_else(|_| "gemma-3-12b-it-Q4_K_M".into());
     let endpoint = std::env::var("VLM_ENDPOINT")
         .unwrap_or_else(|_| "http://127.0.0.1:9931/v1/chat/completions".into());
+
     let api_key = scan_request
         .api_key
         .as_deref()
