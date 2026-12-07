@@ -14,8 +14,10 @@ import { map, puck } from "./map-view.js";
 import {
   describeOriginSnap,
   extractCypherRouteFromResult,
+  anchorConnectorToUserPosition,
   extractOriginSnap,
   injectPoiSnapThreshold,
+  isRouteFromUserPosition,
   injectUserGpsParams,
   isCreatePoiCypher,
   isRefreshPoisCypher,
@@ -118,6 +120,7 @@ export function clearActiveCypherRouteLayer() {
     map.removeLayer(appState.activeCypherRouteLayer);
     appState.activeCypherRouteLayer = null;
   }
+  appState.originConnectorLine = null;
 }
 
 export function clearCypherHighlightLayer() {
@@ -181,12 +184,18 @@ export function renderGlowingCypherRoute(routeInfo) {
   appState.activeCypherRouteLayer = routeLayerGroup;
 
   const coordinates = routeInfo.coordinates;
+  const startsAtUserPosition = isRouteFromUserPosition(routeInfo);
   const { connector, networkPath } = splitOriginConnector(
     coordinates,
     routeInfo.originSnap,
   );
   if (connector) {
-    L.polyline(connector, ORIGIN_CONNECTOR_STYLE).addTo(routeLayerGroup);
+    // The green user dot is the origin: start the dashed connector at the puck's current
+    // position and keep a handle so later position updates drag its first vertex along.
+    appState.originConnectorLine = L.polyline(
+      anchorConnectorToUserPosition(connector, appState.userPosition),
+      ORIGIN_CONNECTOR_STYLE,
+    ).addTo(routeLayerGroup);
   }
   const glowingCoordinates = networkPath.length >= 2 ? networkPath : coordinates;
   L.polyline(glowingCoordinates, {
@@ -215,16 +224,19 @@ export function renderGlowingCypherRoute(routeInfo) {
       ? " (" + Math.round(routeInfo.totalDist) + " m)"
       : "";
 
-  const startMarker = L.marker(startCoord, {
-    icon: L.divIcon({
-      className: "",
-      html: '<div class="route-endpoint-marker route-endpoint-start" title="Start (A)">A</div>',
-      iconSize: [26, 26],
-      iconAnchor: [13, 13],
-    }),
-    zIndexOffset: 900,
-  }).addTo(routeLayerGroup);
-  startMarker.bindPopup("A • " + routeInfo.startLabel + distanceNote);
+  if (!startsAtUserPosition) {
+    // Node-to-node routes (e.g. Shortest Path) have no GPS origin, so they keep an "A" pin.
+    const startMarker = L.marker(startCoord, {
+      icon: L.divIcon({
+        className: "",
+        html: '<div class="route-endpoint-marker route-endpoint-start" title="Start (A)">A</div>',
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      }),
+      zIndexOffset: 900,
+    }).addTo(routeLayerGroup);
+    startMarker.bindPopup("A • " + routeInfo.startLabel + distanceNote);
+  }
 
   const endMarker = L.marker(endCoord, {
     icon: L.divIcon({

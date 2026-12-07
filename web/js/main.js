@@ -295,13 +295,13 @@ function handleGraphMutationResult(cypherResult) {
   if (unsnappedNote) setStatusLine(unsnappedNote);
 }
 
+/**
+ * A tapped blue point always becomes the destination (B), replacing any previous one,
+ * and the route is recomputed at once from the current user position (the green dot).
+ */
 function handleDestinationSelected(nodeId) {
-  if (nodeId && nodeId === appState.selectedGoalId) {
-    clearRouteDestination();
-    setStatusLine("Destination cleared");
-  } else {
-    setRouteDestination(nodeId);
-  }
+  if (!nodeId) return;
+  setRouteDestination(nodeId);
   loadRoute();
 }
 

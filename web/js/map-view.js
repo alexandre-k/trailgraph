@@ -92,6 +92,17 @@ export function setUserPosition(latLng, source = USER_POSITION_SOURCES.DEFAULT) 
   appState.userPosition = [latLng[0], latLng[1]];
   appState.userPositionSource = source;
   puck.setLatLng(appState.userPosition);
+  // Keep an active route's dashed origin connector attached to the green dot until the
+  // reactive route refresh replaces it.
+  if (appState.originConnectorLine) {
+    const connectorLatLngs = appState.originConnectorLine.getLatLngs();
+    if (connectorLatLngs.length >= 2) {
+      appState.originConnectorLine.setLatLngs([
+        L.latLng(appState.userPosition),
+        ...connectorLatLngs.slice(1),
+      ]);
+    }
+  }
 }
 
 export function hasRealUserPosition() {

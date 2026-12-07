@@ -17,6 +17,8 @@ import {
   injectPoiSnapThreshold,
   describeUnsnappedPois,
   extractCreatedPoiId,
+  isRouteFromUserPosition,
+  anchorConnectorToUserPosition,
 } from "../cypher-helpers.js";
 
 describe("isRefreshPoisCypher", () => {
@@ -358,5 +360,32 @@ describe("Create POI snapping helpers", () => {
       describeUnsnappedPois([{ poi_id: "x", poi_name: "Custom Spot 2", nearest_edge_m: 151.02 }], 80),
       "Custom Spot 2 is 151 m from the nearest road (snap limit 80 m) — not connected",
     );
+  });
+});
+
+describe("user-origin route rendering helpers", () => {
+  it("treats routes with an origin snap as starting at the green dot", () => {
+    const gpsRoute = extractCypherRouteFromResult({
+      columns: ["from_poi", "to_poi", "route_coords"],
+      rows: [{ from_poi: "Live GPS", to_poi: "Goal", route_coords: [[35.7, 139.9], [35.7001, 139.9], [35.701, 139.901]] }],
+      stateless_gps_snap: { user_lat: 35.7, user_lon: 139.9, snap_lat: 35.7001, snap_lon: 139.9, snap_dist_m: 11, nearest_road_m: 11 },
+    });
+    assert.equal(isRouteFromUserPosition(gpsRoute), true);
+    const nodeToNodeRoute = extractCypherRouteFromResult({
+      columns: ["from_poi", "to_poi", "route_coords"],
+      rows: [{ from_poi: "A", to_poi: "B", route_coords: [[35.7, 139.9], [35.701, 139.901]] }],
+    });
+    assert.equal(isRouteFromUserPosition(nodeToNodeRoute), false);
+    assert.equal(isRouteFromUserPosition(null), false);
+  });
+
+  it("re-anchors the connector start to the current user position", () => {
+    const connector = [[35.7, 139.9], [35.7001, 139.9]];
+    assert.deepEqual(anchorConnectorToUserPosition(connector, [35.70003, 139.90002]), [
+      [35.70003, 139.90002],
+      [35.7001, 139.9],
+    ]);
+    assert.equal(anchorConnectorToUserPosition(connector, null), connector);
+    assert.equal(anchorConnectorToUserPosition([[1, 2]], [3, 4]).length, 1);
   });
 });

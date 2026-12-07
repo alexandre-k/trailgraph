@@ -512,6 +512,24 @@ export function extractOriginSnap(rawSnap) {
   };
 }
 
+/**
+ * Whether a rendered route starts at the user's own position (GPS → POI), in which case
+ * the green user dot is the origin and no separate "A" marker is drawn.
+ */
+export function isRouteFromUserPosition(routeInfo) {
+  return Boolean(routeInfo && routeInfo.originSnap);
+}
+
+/**
+ * Re-anchor the off-network connector so it starts exactly at `userPosition`
+ * (the green dot) and still ends at the road entry point.
+ */
+export function anchorConnectorToUserPosition(connector, userPosition) {
+  if (!Array.isArray(connector) || connector.length < 2) return connector;
+  if (!isValidLatLonPair(userPosition)) return connector;
+  return [[userPosition[0], userPosition[1]], ...connector.slice(1)];
+}
+
 /** Extra off-road distance beyond which the nearest road is reported as not connected. */
 const DISCONNECTED_ROAD_SLACK_METERS = 25;
 
