@@ -40,6 +40,7 @@ export const DEFAULT_SCENARIO = "park";
 export const appState = {
   activeScenario: "park",
   userPosition: SCENARIO_STARTS.park.slice(),
+  userPositionSource: "default",
   liveGpsEnabled: false,
   locationMode: "live_gps",
   geoWatchId: null,

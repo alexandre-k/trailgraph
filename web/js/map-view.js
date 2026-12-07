@@ -75,10 +75,30 @@ export function setPlacementIndicator(isPlacing) {
   map.getContainer().classList.toggle("placing-position", Boolean(isPlacing));
 }
 
-export function setUserPosition(latLng) {
+/**
+ * Where `appState.userPosition` came from. `appState.userPosition` is the single
+ * source of truth for the route/Cypher origin; `gps` and `manual` positions are
+ * real and must never be overwritten by provisional ones (`default`, `map_center`).
+ */
+export const USER_POSITION_SOURCES = Object.freeze({
+  DEFAULT: "default",
+  MAP_CENTER: "map_center",
+  GPS: "gps",
+  MANUAL: "manual",
+});
+
+export function setUserPosition(latLng, source = USER_POSITION_SOURCES.DEFAULT) {
   if (!latLng || latLng.length < 2) return;
   appState.userPosition = [latLng[0], latLng[1]];
+  appState.userPositionSource = source;
   puck.setLatLng(appState.userPosition);
+}
+
+export function hasRealUserPosition() {
+  return (
+    appState.userPositionSource === USER_POSITION_SOURCES.GPS ||
+    appState.userPositionSource === USER_POSITION_SOURCES.MANUAL
+  );
 }
 
 /**

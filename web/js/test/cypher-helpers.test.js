@@ -9,6 +9,8 @@ import {
   buildRouteFromGpsCypher,
   buildShortestPathCypher,
   extractCypherRouteFromResult,
+  extractOriginSnap,
+  describeOriginSnap,
 } from "../cypher-helpers.js";
 
 describe("isRefreshPoisCypher", () => {
@@ -244,5 +246,46 @@ describe("extractCypherRouteFromResult", () => {
       }),
       null,
     );
+  });
+});
+
+describe("origin snap helpers", () => {
+  const stateless = {
+    user_lat: 35.7,
+    user_lon: 139.9,
+    snap_lat: 35.70002,
+    snap_lon: 139.9001,
+    snap_dist_m: 9.4,
+    nearest_road_m: 9.4,
+  };
+
+  it("normalizes the server snap envelope", () => {
+    assert.deepEqual(extractOriginSnap(stateless), {
+      userLatLng: [35.7, 139.9],
+      snapLatLng: [35.70002, 139.9001],
+      snapDistM: 9.4,
+      nearestRoadM: 9.4,
+    });
+    assert.equal(extractOriginSnap({ user_lat: 1 }), null);
+    assert.equal(extractOriginSnap(null), null);
+  });
+
+  it("attaches the origin snap to extracted Cypher routes", () => {
+    const route = extractCypherRouteFromResult({
+      columns: ["from_poi", "to_poi", "total_dist", "route_coords"],
+      rows: [{ from_poi: "Live GPS", to_poi: "Goal", total_dist: 120, route_coords: [[35.7, 139.9], [35.70002, 139.9001], [35.701, 139.901]] }],
+      stateless_gps_snap: stateless,
+    });
+    assert.deepEqual(route.originSnap.snapLatLng, [35.70002, 139.9001]);
+  });
+
+  it("describes on-road, near-road, and disconnected origins", () => {
+    assert.equal(describeOriginSnap({ snapDistM: 0.4, nearestRoadM: 0.4 }, "Goal"), "on road");
+    assert.equal(describeOriginSnap({ snapDistM: 12, nearestRoadM: 12 }, "Goal"), "12 m to road");
+    assert.equal(
+      describeOriginSnap({ snapDistM: 1784.9, nearestRoadM: 5.4 }, "ヨークフーズ"),
+      "nearest road (5 m) isn't connected to ヨークフーズ — joining 1.8 km away",
+    );
+    assert.equal(describeOriginSnap(null, "Goal"), "");
   });
 });

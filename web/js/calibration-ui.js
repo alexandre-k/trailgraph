@@ -324,8 +324,8 @@ export function setSatActivePin(_pin) {
   /* no-op */
 }
 
-export function setUserPositionWithSync(latLng) {
-  setUserPosition(latLng);
+export function setUserPositionWithSync(latLng, source) {
+  setUserPosition(latLng, source);
   if (!appState.pinGps[0]) {
     appState.pinGps[0] = [latLng[0], latLng[1]];
     updatePinSummaries();

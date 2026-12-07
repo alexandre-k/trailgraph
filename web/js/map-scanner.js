@@ -32,6 +32,8 @@ import {
   showPhotoOverlay,
   showBoundsPhotoOverlay,
   showTransformedPhotoOverlay,
+  hasRealUserPosition,
+  USER_POSITION_SOURCES,
 } from "./map-view.js";
 
 const MAX_WORKING_DIMENSION = 2048;
@@ -402,10 +404,17 @@ export async function runMapScan() {
   } else if (!overlayApplied && anchorGps1) {
     map.setView(anchorGps1, 17);
   }
-  if (anchorGps1) {
-    setUserPosition(anchorGps1);
-  } else if (scanJson.bounds) {
-    setUserPosition([scanJson.bounds.center_lat, scanJson.bounds.center_lon]);
+  // A live GPS fix or manually pinned position stays the route origin; only a
+  // provisional position is moved onto the new map.
+  if (!hasRealUserPosition()) {
+    const provisionalOrigin = anchorGps1
+      ? anchorGps1
+      : scanJson.bounds
+        ? [scanJson.bounds.center_lat, scanJson.bounds.center_lon]
+        : null;
+    if (provisionalOrigin) {
+      setUserPosition(provisionalOrigin, USER_POSITION_SOURCES.MAP_CENTER);
+    }
   }
   closeTransposeView();
   await loadRoute();

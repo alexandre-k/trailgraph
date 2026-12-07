@@ -396,8 +396,63 @@ export function extractCypherRouteFromResult(resultJson) {
       startLabel: String(startLabel),
       endLabel: String(endLabel),
       totalDist,
+      originSnap: extractOriginSnap(resultJson.stateless_gps_snap),
     };
   }
 
   return null;
+}
+
+function finiteNumberOrNull(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Normalize the server's origin snap info (`stateless_gps_snap` from `route_from_gps`,
+ * or `origin_snap` from `/api/route`) into `{ userLatLng, snapLatLng, snapDistM, nearestRoadM }`.
+ */
+export function extractOriginSnap(rawSnap) {
+  if (!rawSnap || typeof rawSnap !== "object") return null;
+  const userLat = finiteNumberOrNull(rawSnap.user_lat);
+  const userLon = finiteNumberOrNull(rawSnap.user_lon);
+  const snapLat = finiteNumberOrNull(rawSnap.snap_lat);
+  const snapLon = finiteNumberOrNull(rawSnap.snap_lon);
+  if (userLat === null || userLon === null || snapLat === null || snapLon === null) {
+    return null;
+  }
+  return {
+    userLatLng: [userLat, userLon],
+    snapLatLng: [snapLat, snapLon],
+    snapDistM: finiteNumberOrNull(rawSnap.snap_dist_m),
+    nearestRoadM: finiteNumberOrNull(rawSnap.nearest_road_m),
+  };
+}
+
+/** Extra off-road distance beyond which the nearest road is reported as not connected. */
+const DISCONNECTED_ROAD_SLACK_METERS = 25;
+
+function formatMeters(meters) {
+  return meters >= 1000 ? (meters / 1000).toFixed(1) + " km" : Math.round(meters) + " m";
+}
+
+/** Short status note explaining how the user's position joins the route network. */
+export function describeOriginSnap(originSnap, destinationLabel) {
+  if (!originSnap || originSnap.snapDistM === null) return "";
+  const snapDistM = originSnap.snapDistM;
+  const nearestRoadM = originSnap.nearestRoadM;
+  if (
+    nearestRoadM !== null &&
+    snapDistM - nearestRoadM > DISCONNECTED_ROAD_SLACK_METERS
+  ) {
+    return (
+      "nearest road (" +
+      formatMeters(nearestRoadM) +
+      ") isn't connected to " +
+      (destinationLabel || "the destination") +
+      " — joining " +
+      formatMeters(snapDistM) +
+      " away"
+    );
+  }
+  return snapDistM < 1 ? "on road" : formatMeters(snapDistM) + " to road";
 }

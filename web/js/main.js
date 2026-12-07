@@ -19,6 +19,8 @@ import {
   applyView,
   setPlacementIndicator,
   setUserPosition,
+  hasRealUserPosition,
+  USER_POSITION_SOURCES,
   showBoundsPhotoOverlay,
   showTransformedPhotoOverlay,
   clearPhotoOverlay,
@@ -118,7 +120,7 @@ function startGpsWatch() {
       if (!shouldAcceptGpsFix(appState.locationMode)) return;
       const latLng = [pos.coords.latitude, pos.coords.longitude];
       appState.manualPositionSet = false;
-      setUserPositionWithSync(latLng);
+      setUserPositionWithSync(latLng, USER_POSITION_SOURCES.GPS);
       clearActiveCypherRouteLayer();
       if (isFirstFix) {
         isFirstFix = false;
@@ -129,7 +131,7 @@ function startGpsWatch() {
     (err) => {
       if (!shouldAcceptGpsFix(appState.locationMode)) return;
       if (err && err.code === GEOLOCATION_PERMISSION_DENIED) {
-        setUserPositionWithSync(appState.userPosition);
+        setUserPositionWithSync(appState.userPosition, appState.userPositionSource);
         setLocationMode(LOCATION_MODES.MANUAL_UNLOCKED);
         setStatusLine(
           "Location permission denied — tap the map to place your position pin",
@@ -237,7 +239,7 @@ function setLocationMode(requestedMode) {
 
 function placeUserPinAt(latLng) {
   appState.manualPositionSet = true;
-  setUserPositionWithSync(latLng);
+  setUserPositionWithSync(latLng, USER_POSITION_SOURCES.MANUAL);
   clearActiveCypherRouteLayer();
   clearCypherHighlightLayer();
   setStatusLine(
@@ -665,7 +667,9 @@ async function selectHistoryItem(item) {
   appState.activeMapDetail = detail;
   if (detail && detail.bounds) {
     const center = [detail.bounds.center_lat, detail.bounds.center_lon];
-    setUserPositionWithSync(center);
+    if (!hasRealUserPosition()) {
+      setUserPositionWithSync(center, USER_POSITION_SOURCES.MAP_CENTER);
+    }
     if (detail.image_url) {
       const placedExactly = showTransformedPhotoOverlay(
         API_BASE + detail.image_url,
@@ -689,7 +693,12 @@ async function selectHistoryItem(item) {
     }
   } else if (item.imageUrl && item.bounds) {
     showBoundsPhotoOverlay(API_BASE + item.imageUrl, item.bounds);
-    setUserPositionWithSync([item.bounds.center_lat, item.bounds.center_lon]);
+    if (!hasRealUserPosition()) {
+      setUserPositionWithSync(
+        [item.bounds.center_lat, item.bounds.center_lon],
+        USER_POSITION_SOURCES.MAP_CENTER,
+      );
+    }
   } else {
     clearPhotoOverlay();
   }
@@ -900,7 +909,9 @@ function wireCalibration() {
         (pos) => {
           const latLng = [pos.coords.latitude, pos.coords.longitude];
           appState.pinGps[0] = latLng;
-          setUserPosition(latLng);
+          if (shouldAcceptGpsFix(appState.locationMode)) {
+            setUserPosition(latLng, USER_POSITION_SOURCES.GPS);
+          }
           updatePinSummaries();
         },
         (err) => setStatusLine("GPS: " + (err.message || err.code)),
@@ -915,7 +926,9 @@ function wireCalibration() {
       const parsed = parseCoordinateText(text);
       if (parsed) {
         appState.pinGps[pinIndex] = parsed;
-        if (pinIndex === 0) setUserPosition(parsed);
+        if (pinIndex === 0 && !hasRealUserPosition()) {
+          setUserPosition(parsed, USER_POSITION_SOURCES.MAP_CENTER);
+        }
         updatePinSummaries();
       }
     };
@@ -1062,9 +1075,12 @@ function boot() {
   refreshHistoryFromServer();
 
   if (liveGpsUnavailableReason()) {
-    setUserPositionWithSync(SCENARIO_STARTS.park.slice());
+    setUserPositionWithSync(
+      SCENARIO_STARTS.park.slice(),
+      USER_POSITION_SOURCES.DEFAULT,
+    );
   } else {
-    setUserPosition(SCENARIO_STARTS.park.slice());
+    setUserPosition(SCENARIO_STARTS.park.slice(), USER_POSITION_SOURCES.DEFAULT);
   }
   setLocationMode(LOCATION_MODES.LIVE_GPS);
   loadRoute().then(() => refreshCredits());

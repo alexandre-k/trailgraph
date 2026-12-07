@@ -12,7 +12,9 @@ import {
 } from "./state.js";
 import { map, puck } from "./map-view.js";
 import {
+  describeOriginSnap,
   extractCypherRouteFromResult,
+  extractOriginSnap,
   injectUserGpsParams,
   isRefreshPoisCypher,
 } from "./cypher-helpers.js";
@@ -124,6 +126,48 @@ export function clearCypherHighlightLayer() {
   clearActiveCypherRouteLayer();
 }
 
+const GPS_CONNECTOR_EDGE_TYPE = "GPS_CONNECTOR";
+const ORIGIN_CONNECTOR_STYLE = {
+  color: "#10B981",
+  weight: 3,
+  opacity: 0.95,
+  dashArray: "4, 7",
+  lineCap: "round",
+  interactive: false,
+};
+
+function sameLatLng(left, right) {
+  return (
+    Array.isArray(left) &&
+    Array.isArray(right) &&
+    Math.abs(left[0] - right[0]) < 1e-7 &&
+    Math.abs(left[1] - right[1]) < 1e-7
+  );
+}
+
+/**
+ * Split route coordinates into the off-network connector (user → road entry) and
+ * the on-network path, using the server's origin snap when it matches the route head.
+ */
+function splitOriginConnector(coordinates, originSnap) {
+  if (
+    originSnap &&
+    coordinates.length >= 2 &&
+    sameLatLng(coordinates[0], originSnap.userLatLng)
+  ) {
+    const entryIndex = coordinates.findIndex((pair) =>
+      sameLatLng(pair, originSnap.snapLatLng),
+    );
+    if (entryIndex >= 1) {
+      return {
+        connector: coordinates.slice(0, entryIndex + 1),
+        networkPath: coordinates.slice(entryIndex),
+      };
+    }
+  }
+  return { connector: null, networkPath: coordinates };
+}
+
 export function renderGlowingCypherRoute(routeInfo) {
   if (!routeInfo || !Array.isArray(routeInfo.coordinates) || routeInfo.coordinates.length < 2) {
     return;
@@ -136,7 +180,15 @@ export function renderGlowingCypherRoute(routeInfo) {
   appState.activeCypherRouteLayer = routeLayerGroup;
 
   const coordinates = routeInfo.coordinates;
-  L.polyline(coordinates, {
+  const { connector, networkPath } = splitOriginConnector(
+    coordinates,
+    routeInfo.originSnap,
+  );
+  if (connector) {
+    L.polyline(connector, ORIGIN_CONNECTOR_STYLE).addTo(routeLayerGroup);
+  }
+  const glowingCoordinates = networkPath.length >= 2 ? networkPath : coordinates;
+  L.polyline(glowingCoordinates, {
     color: "#00f5ff",
     weight: 14,
     opacity: 0.28,
@@ -146,7 +198,7 @@ export function renderGlowingCypherRoute(routeInfo) {
     interactive: false,
   }).addTo(routeLayerGroup);
 
-  L.polyline(coordinates, {
+  L.polyline(glowingCoordinates, {
     color: "#ffffff",
     weight: 4,
     opacity: 0.95,
@@ -155,7 +207,7 @@ export function renderGlowingCypherRoute(routeInfo) {
     className: "cypher-route-glow-core",
   }).addTo(routeLayerGroup);
 
-  const startCoord = coordinates[0];
+  const startCoord = connector ? glowingCoordinates[0] : coordinates[0];
   const endCoord = coordinates[coordinates.length - 1];
   const distanceNote =
     typeof routeInfo.totalDist === "number"
@@ -382,8 +434,14 @@ export function renderCypherResults(resultJson, errorText = null) {
       typeof glowingRoute.totalDist === "number"
         ? " · " + Math.round(glowingRoute.totalDist) + " m"
         : "";
+    const originNote = describeOriginSnap(glowingRoute.originSnap, glowingRoute.endLabel);
     setStatusLine(
-      "Cypher route: " + glowingRoute.startLabel + " → " + glowingRoute.endLabel + distPart,
+      "Cypher route: " +
+        glowingRoute.startLabel +
+        " → " +
+        glowingRoute.endLabel +
+        distPart +
+        (originNote ? " · " + originNote : ""),
     );
   } else if (highlightedPoints.length) {
     appState.cypherHighlightLayer = L.layerGroup().addTo(map);
@@ -493,6 +551,13 @@ export async function refreshMapPois(mapId, options = {}) {
   return response;
 }
 
+function goalLabelFromRoute(routeJson) {
+  const goalNode = (routeJson.all_nodes || []).find(
+    (node) => node && node.id === routeJson.goal_id,
+  );
+  return goalNode ? goalNode.name || goalNode.id : "";
+}
+
 export async function loadRoute() {
   const params = new URLSearchParams();
   params.set("scenario", appState.activeScenario || "park");
@@ -571,11 +636,11 @@ export async function loadRoute() {
     (routeJson.edges || []).forEach((edge) => {
       const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
       if (latlngs.length < 2) return;
-      L.polyline(latlngs, {
-        color: "#F97316",
-        weight: 5.5,
-        opacity: 0.95,
-      }).addTo(appState.dijkstraRouteLayer);
+      const routeStyle =
+        edge.type === GPS_CONNECTOR_EDGE_TYPE
+          ? ORIGIN_CONNECTOR_STYLE
+          : { color: "#F97316", weight: 5.5, opacity: 0.95 };
+      L.polyline(latlngs, routeStyle).addTo(appState.dijkstraRouteLayer);
     });
   }
 
@@ -614,7 +679,11 @@ export async function loadRoute() {
 
   const statusParts = [];
   if (routeJson.total_m != null) statusParts.push(routeJson.total_m + " m");
-  if (routeJson.snap_m != null) statusParts.push("snap " + routeJson.snap_m + " m");
+  const originNote = describeOriginSnap(
+    extractOriginSnap(routeJson.origin_snap),
+    goalLabelFromRoute(routeJson),
+  );
+  if (originNote) statusParts.push(originNote);
   if (appState.isOffline) statusParts.push("offline");
   setStatusLine(statusParts.join(" · ") || "");
 
