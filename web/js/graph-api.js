@@ -46,6 +46,40 @@ export async function getJson(path) {
   }
 }
 
+export async function deleteJson(path, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(API_BASE + path, {
+      method: "DELETE",
+      signal: controller.signal,
+    });
+    const json = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, json };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Delete one saved map on the server. Resolves `true` when the map is gone
+ * (deleted now, or already unknown to the server), `false` when unreachable.
+ */
+export async function deleteMapOnServer(mapId) {
+  if (!mapId) return true;
+  const result = await deleteJson("/api/maps/" + encodeURIComponent(mapId));
+  if (!result) return false;
+  return result.ok || result.status === 404;
+}
+
+/** Delete every saved map on the server. Resolves `true` on success. */
+export async function deleteAllMapsOnServer() {
+  const result = await deleteJson("/api/maps");
+  return Boolean(result && result.ok);
+}
+
 export async function refreshCredits() {
   return getJson("/api/billing/credits");
 }

@@ -5,6 +5,7 @@ import {
   centerCrosshairToImagePixels,
   formatCypherForPoi,
   mergeMapHistory,
+  removeHistoryEntries,
   normalizeRotationDeg,
   computeRotatedDimensions,
 } from "../coord-math.js";
@@ -64,6 +65,27 @@ describe("formatCypherForPoi", () => {
     const q = formatCypherForPoi("Pond Overlook");
     assert.match(q, /Pond Overlook/);
     assert.match(q, /PATH_TO/);
+  });
+});
+
+describe("removeHistoryEntries", () => {
+  it("removes listed ids and keeps order of the rest", () => {
+    const items = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    assert.deepEqual(
+      removeHistoryEntries(items, ["b"]).map((item) => item.id),
+      ["a", "c"],
+    );
+  });
+  it("drops malformed entries and tolerates missing inputs", () => {
+    assert.deepEqual(removeHistoryEntries([null, { title: "x" }, { id: "a" }], []), [{ id: "a" }]);
+    assert.deepEqual(removeHistoryEntries(undefined, ["a"]), []);
+  });
+  it("filters remote entries pending deletion after a merge", () => {
+    const merged = mergeMapHistory([], [{ id: "gone", created_at: 2 }, { id: "kept", created_at: 1 }]);
+    assert.deepEqual(
+      removeHistoryEntries(merged, ["gone"]).map((item) => item.id),
+      ["kept"],
+    );
   });
 });
 

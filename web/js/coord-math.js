@@ -153,6 +153,14 @@ export function mergeMapHistory(localItems, remoteItems) {
   );
 }
 
+/** Drop history entries whose `id` is listed in `removedIds`. */
+export function removeHistoryEntries(items, removedIds) {
+  const removedIdSet = new Set(removedIds || []);
+  return (items || []).filter(
+    (item) => item && item.id && !removedIdSet.has(item.id),
+  );
+}
+
 export function normalizeRotationDeg(degrees) {
   if (!Number.isFinite(degrees)) return 0;
   let normalized = ((((degrees + 180) % 360) + 360) % 360) - 180;

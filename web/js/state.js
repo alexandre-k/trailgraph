@@ -33,6 +33,9 @@ export const PATH_KIND_COLORS = {
 
 export const API_BASE = window.TG_API || localStorage.tg_api || "";
 export const HISTORY_STORAGE_KEY = "trailgraph_map_history_v2";
+export const PENDING_MAP_DELETIONS_STORAGE_KEY =
+  "trailgraph_pending_map_deletions_v1";
+export const DEFAULT_SCENARIO = "park";
 
 export const appState = {
   activeScenario: "park",
@@ -70,6 +73,7 @@ export const appState = {
   cypherInputDirty: false,
   mapHistory: [],
   activeHistoryId: null,
+  historyConfirmation: null,
   activePhotoPin: 1,
   activeSatPin: 2,
   originalPhotoDataUrl: null,
@@ -108,6 +112,35 @@ export function loadHistoryFromStorage() {
 export function saveHistoryToStorage(items) {
   try {
     localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(items || []));
+  } catch {
+    /* quota or private mode */
+  }
+}
+
+export function loadPendingMapDeletions() {
+  try {
+    const raw = localStorage.getItem(PENDING_MAP_DELETIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((mapId) => typeof mapId === "string" && mapId)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePendingMapDeletions(mapIds) {
+  try {
+    const uniqueIds = Array.from(new Set(mapIds || []));
+    if (uniqueIds.length) {
+      localStorage.setItem(
+        PENDING_MAP_DELETIONS_STORAGE_KEY,
+        JSON.stringify(uniqueIds),
+      );
+    } else {
+      localStorage.removeItem(PENDING_MAP_DELETIONS_STORAGE_KEY);
+    }
   } catch {
     /* quota or private mode */
   }

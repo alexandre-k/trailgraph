@@ -22,6 +22,15 @@
             'accent-blue': '#38BDF8',
             'route-orange': '#F97316',
             'gps-emerald': '#10B981',
+            'amber-pin': '#F59E0B',
+            'coral-north': '#F87171',
+            'sheet-navy': '#161B26',
+            'card-abyss': '#111621',
+            'card-border': '#262F40',
+            'btn-slate': '#252C3A',
+            'coral-muted': '#F87171',
+            'danger-red': '#EF4444',
+            'danger-solid': '#DC2626',
           },
           fontFamily: {
             'headline': ['"Inter"', 'sans-serif'],
@@ -79,7 +88,6 @@
       background: #10B981; border: 2.5px solid #F8FAFC;
       box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.22);
     }
-    .history-item.active { border-color: #06B6D4 !important; }
     #transpose-view { display: none; flex-direction: column; }
     #transpose-view.open { display: flex; flex-direction: column; }
     .leaflet-top.leaflet-left { display: none; }
@@ -202,15 +210,28 @@
     </div>
 
     <div id="history-sheet" class="hidden absolute inset-0 z-[1100] bg-slate-deep/70 backdrop-blur-sm flex items-end" role="dialog" aria-modal="true" aria-label="Transposed Map History">
-      <div class="w-full max-h-[70vh] rounded-t-2xl bg-slate-surface border-t border-slate-border p-4 flex flex-col gap-3 overflow-hidden">
-        <div class="flex items-center justify-between shrink-0">
-          <h2 class="font-headline text-title-md text-ink-primary">Transposed Map History</h2>
-          <button id="btn-close-history" type="button" aria-label="Close History" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-secondary flex items-center justify-center hover:text-ink-primary">
-            <span class="material-symbols-outlined text-[18px]">close</span>
-          </button>
-        </div>
-        <div id="history-list" class="flex flex-col gap-2 overflow-y-auto pb-2">
-          <p class="font-body text-body-sm text-ink-muted px-1">No transposed maps yet. Use “Transpose a Map” to create one.</p>
+      <div class="w-full max-h-[70vh] rounded-t-[20px] bg-sheet-navy border-t border-card-border px-4 pt-5 pb-[max(1.75rem,env(safe-area-inset-bottom))] flex flex-col gap-4 overflow-hidden shadow-2xl">
+        <header class="flex items-center justify-between gap-2 shrink-0">
+          <h2 class="font-headline text-headline-md text-ink-primary truncate">Transposed Map History</h2>
+          <div class="flex items-center gap-3 shrink-0">
+            <button id="btn-clear-history" type="button" class="hidden px-2 py-1 font-label text-label-sm text-coral-muted hover:text-danger-red transition-colors">Clear all</button>
+            <div id="history-clear-confirm" class="hidden items-center gap-2" role="group" aria-label="Confirm clearing all maps">
+              <span class="font-label text-label-sm text-ink-primary">Clear all maps?</span>
+              <button id="btn-clear-history-cancel" type="button" class="px-3 py-1.5 rounded-full bg-btn-slate border border-card-border text-ink-primary font-label text-label-sm hover:opacity-90 transition-opacity">Cancel</button>
+              <button id="btn-clear-history-confirm" type="button" class="px-3 py-1.5 rounded-full bg-danger-solid text-ink-primary font-label text-label-sm hover:opacity-90 transition-opacity">Clear</button>
+            </div>
+            <button id="btn-close-history" type="button" aria-label="Close history" class="w-9 h-9 rounded-xl bg-btn-slate border border-card-border text-ink-primary flex items-center justify-center hover:border-ink-muted transition-colors">
+              <span class="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </div>
+        </header>
+        <div id="history-list" class="flex flex-col gap-2.5 overflow-y-auto pb-2"></div>
+        <div id="history-empty-state" class="hidden py-8 px-4 rounded-xl bg-card-abyss border border-card-border flex-col items-center justify-center text-center gap-2">
+          <div class="w-11 h-11 rounded-full bg-btn-slate border border-card-border flex items-center justify-center text-ink-muted">
+            <span class="material-symbols-outlined text-[22px]" aria-hidden="true">layers_clear</span>
+          </div>
+          <p class="font-headline text-title-md text-ink-primary">No transposed maps yet</p>
+          <p class="font-body text-body-sm text-ink-muted max-w-[240px]">Upload or capture a trail map to get started.</p>
         </div>
       </div>
     </div>

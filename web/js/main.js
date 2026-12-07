@@ -6,9 +6,12 @@ import {
   $,
   appState,
   API_BASE,
+  DEFAULT_SCENARIO,
   SCENARIO_STARTS,
   loadHistoryFromStorage,
   saveHistoryToStorage,
+  loadPendingMapDeletions,
+  savePendingMapDeletions,
   setStatusLine,
 } from "./state.js";
 import {
@@ -26,6 +29,9 @@ import {
   executeMapCypher,
   clearActiveCypherRouteLayer,
   clearCypherHighlightLayer,
+  clearDijkstraRouteLayer,
+  deleteMapOnServer,
+  deleteAllMapsOnServer,
 } from "./graph-api.js";
 import {
   parseCoordinateText,
@@ -46,7 +52,7 @@ import {
   syncRotationControlsUi,
   revokeRotatedPreviewUrl,
 } from "./map-scanner.js";
-import { mergeMapHistory } from "./coord-math.js";
+import { mergeMapHistory, removeHistoryEntries } from "./coord-math.js";
 import {
   buildCreatePoiCypher,
   buildRouteFromGpsCypher,
@@ -328,53 +334,217 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+const HISTORY_CARD_BASE_CLASS =
+  "history-card relative p-3 rounded-xl bg-card-abyss border flex items-center gap-3 min-h-[72px]";
+
+function buildHistoryThumbnail(item) {
+  const thumbSource = item.thumbnail
+    ? item.thumbnail
+    : item.imageUrl
+      ? API_BASE + item.imageUrl
+      : null;
+  if (thumbSource) {
+    const thumbImage = document.createElement("img");
+    thumbImage.src = thumbSource;
+    thumbImage.alt = "";
+    thumbImage.className =
+      "w-12 h-12 rounded-lg object-cover shrink-0 border border-card-border";
+    return thumbImage;
+  }
+  const placeholder = document.createElement("div");
+  placeholder.className =
+    "w-12 h-12 rounded-lg bg-btn-slate border border-card-border shrink-0 flex items-center justify-center";
+  placeholder.innerHTML =
+    '<span class="material-symbols-outlined text-ink-muted text-[20px]" aria-hidden="true">map</span>';
+  return placeholder;
+}
+
+function buildHistoryCard(item) {
+  const isActive = item.id === appState.activeHistoryId;
+  const card = document.createElement("article");
+  card.className =
+    HISTORY_CARD_BASE_CLASS +
+    (isActive ? " border-accent-cyan" : " border-card-border");
+  card.dataset.mapId = item.id;
+
+  const openButton = document.createElement("button");
+  openButton.type = "button";
+  openButton.className = "flex-1 min-w-0 flex items-center gap-3 text-left";
+  openButton.dataset.historyAction = "open";
+  openButton.dataset.mapId = item.id;
+  openButton.appendChild(buildHistoryThumbnail(item));
+
+  const metaParts = [
+    formatHistoryTime(item.timestamp),
+    (item.nodeCount || "?") + " nodes",
+  ];
+  if (item.poiCount) metaParts.push(item.poiCount + " POIs");
+  if (item.mapType && item.mapType !== "auto") metaParts.push(item.mapType);
+  const textColumn = document.createElement("div");
+  textColumn.className = "flex-1 min-w-0";
+  textColumn.innerHTML =
+    '<p class="font-headline text-title-md text-ink-primary truncate">' +
+    escapeHtml(item.title || item.id) +
+    '</p><p class="font-mono text-mono-sm text-ink-muted truncate tabular-nums">' +
+    escapeHtml(metaParts.filter(Boolean).join(" • ")) +
+    "</p>";
+  openButton.appendChild(textColumn);
+  if (isActive) {
+    const activeDot = document.createElement("span");
+    activeDot.className = "w-2 h-2 rounded-full bg-accent-cyan shrink-0";
+    activeDot.setAttribute("aria-label", "Active map");
+    openButton.appendChild(activeDot);
+  }
+  card.appendChild(openButton);
+
+  const trashButton = document.createElement("button");
+  trashButton.type = "button";
+  trashButton.className =
+    "w-10 h-10 rounded-lg text-ink-muted hover:text-danger-red active:text-danger-red flex items-center justify-center shrink-0 transition-colors";
+  trashButton.dataset.historyAction = "request-delete";
+  trashButton.dataset.mapId = item.id;
+  trashButton.setAttribute("aria-label", "Delete " + (item.title || item.id));
+  trashButton.innerHTML =
+    '<span class="material-symbols-outlined text-[20px]" aria-hidden="true">delete_outline</span>';
+  card.appendChild(trashButton);
+  return card;
+}
+
+function buildHistoryConfirmCard(item) {
+  const card = document.createElement("article");
+  card.className =
+    "history-card relative p-3 rounded-xl bg-card-abyss border border-danger-red/50 flex items-center justify-between gap-2 min-h-[72px]";
+  card.dataset.mapId = item.id;
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-label", "Confirm deleting " + (item.title || item.id));
+  card.innerHTML =
+    '<span class="font-label text-label-lg text-ink-primary pl-1">Delete this map?</span>' +
+    '<div class="flex items-center gap-2 shrink-0">' +
+    '<button type="button" data-history-action="cancel-delete" class="px-3.5 py-2 rounded-full bg-btn-slate border border-card-border text-ink-primary font-label text-label-sm hover:opacity-90 transition-opacity">Cancel</button>' +
+    '<button type="button" data-history-action="confirm-delete" class="px-3.5 py-2 rounded-full bg-danger-solid text-ink-primary font-label text-label-sm hover:opacity-90 transition-opacity">Delete</button>' +
+    "</div>";
+  card.querySelectorAll("[data-history-action]").forEach((actionButton) => {
+    actionButton.dataset.mapId = item.id;
+  });
+  return card;
+}
+
 function renderHistoryList() {
   const list = $("history-list");
   if (!list) return;
   const items = appState.mapHistory || [];
-  if (!items.length) {
-    list.innerHTML =
-      '<p class="font-body text-body-sm text-ink-muted px-1">No transposed maps yet. Use “Transpose a Map” to create one.</p>';
-    return;
+  const confirmation = appState.historyConfirmation;
+  if (
+    confirmation &&
+    confirmation.kind === "item" &&
+    !items.some((item) => item.id === confirmation.mapId)
+  ) {
+    appState.historyConfirmation = null;
   }
+  if (!items.length && confirmation && confirmation.kind === "all") {
+    appState.historyConfirmation = null;
+  }
+  const activeConfirmation = appState.historyConfirmation;
+  const isEmpty = items.length === 0;
+
+  const emptyState = $("history-empty-state");
+  if (emptyState) {
+    emptyState.classList.toggle("hidden", !isEmpty);
+    emptyState.classList.toggle("flex", isEmpty);
+  }
+  list.classList.toggle("hidden", isEmpty);
+
+  const isConfirmingClearAll = Boolean(
+    activeConfirmation && activeConfirmation.kind === "all",
+  );
+  const clearAllButton = $("btn-clear-history");
+  if (clearAllButton) {
+    clearAllButton.classList.toggle("hidden", isEmpty || isConfirmingClearAll);
+  }
+  const clearConfirmGroup = $("history-clear-confirm");
+  if (clearConfirmGroup) {
+    clearConfirmGroup.classList.toggle("hidden", !isConfirmingClearAll);
+    clearConfirmGroup.classList.toggle("flex", isConfirmingClearAll);
+  }
+
   list.innerHTML = "";
   items.forEach((item) => {
-    const historyBtn = document.createElement("button");
-    historyBtn.type = "button";
-    historyBtn.className =
-      "history-item p-2.5 rounded-xl bg-slate-deep border flex items-center gap-3 text-left " +
-      (item.id === appState.activeHistoryId
-        ? "border-accent-cyan"
-        : "border-slate-border");
-    const thumbSource = item.thumbnail
-      ? item.thumbnail
-      : item.imageUrl
-        ? API_BASE + item.imageUrl
-        : null;
-    const thumb = thumbSource
-      ? '<img src="' +
-        escapeHtml(thumbSource) +
-        '" alt="" class="w-12 h-12 rounded-lg object-cover shrink-0" />'
-      : '<div class="w-12 h-12 rounded-lg bg-slate-surface border border-slate-border shrink-0 flex items-center justify-center"><span class="material-symbols-outlined text-ink-muted text-[20px]">map</span></div>';
-    const metaParts = [
-      formatHistoryTime(item.timestamp),
-      (item.nodeCount || "?") + " nodes",
-    ];
-    if (item.poiCount) metaParts.push(item.poiCount + " POIs");
-    if (item.mapType && item.mapType !== "auto") metaParts.push(item.mapType);
-    historyBtn.innerHTML =
-      thumb +
-      '<div class="flex-1 min-w-0"><p class="font-headline text-title-md text-ink-primary truncate">' +
-      escapeHtml(item.title || item.id) +
-      '</p><p class="font-mono text-mono-sm text-ink-muted">' +
-      escapeHtml(metaParts.filter(Boolean).join(" • ")) +
-      "</p></div>" +
-      (item.id === appState.activeHistoryId
-        ? '<span class="w-2 h-2 rounded-full bg-accent-cyan shrink-0"></span>'
-        : "");
-    historyBtn.onclick = () => selectHistoryItem(item);
-    list.appendChild(historyBtn);
+    const isConfirmingItem = Boolean(
+      activeConfirmation &&
+        activeConfirmation.kind === "item" &&
+        activeConfirmation.mapId === item.id,
+    );
+    list.appendChild(
+      isConfirmingItem ? buildHistoryConfirmCard(item) : buildHistoryCard(item),
+    );
   });
+}
+
+function resetActiveMapState() {
+  appState.activeHistoryId = null;
+  appState.activeScenario = DEFAULT_SCENARIO;
+  appState.activeMapDetail = null;
+  appState.activeMapNodes = [];
+  appState.selectedGoalId = "";
+  appState.selectedStartId = "";
+  appState.cypherInputDirty = false;
+  clearPhotoOverlay();
+  clearCypherHighlightLayer();
+  clearActiveCypherRouteLayer();
+  clearDijkstraRouteLayer();
+  loadRoute();
+}
+
+function removeMapsFromLocalHistory(mapIds) {
+  appState.mapHistory = removeHistoryEntries(appState.mapHistory, mapIds);
+  saveHistoryToStorage(appState.mapHistory);
+  const removesActiveMap = mapIds.some(
+    (mapId) =>
+      mapId === appState.activeHistoryId || mapId === appState.activeScenario,
+  );
+  if (removesActiveMap) resetActiveMapState();
+}
+
+async function flushPendingMapDeletions() {
+  const pendingIds = loadPendingMapDeletions();
+  if (!pendingIds.length) return;
+  const stillPendingIds = [];
+  for (const mapId of pendingIds) {
+    const isDeleted = await deleteMapOnServer(mapId);
+    if (!isDeleted) stillPendingIds.push(mapId);
+  }
+  savePendingMapDeletions(stillPendingIds);
+}
+
+async function deleteHistoryMap(mapId) {
+  appState.historyConfirmation = null;
+  removeMapsFromLocalHistory([mapId]);
+  savePendingMapDeletions(loadPendingMapDeletions().concat(mapId));
+  renderHistoryList();
+  const isDeleted = await deleteMapOnServer(mapId);
+  if (isDeleted) {
+    savePendingMapDeletions(
+      loadPendingMapDeletions().filter((pendingId) => pendingId !== mapId),
+    );
+    setStatusLine("Map deleted");
+  } else {
+    setStatusLine("Map removed locally — server delete will retry when online");
+  }
+}
+
+async function clearAllHistoryMaps() {
+  appState.historyConfirmation = null;
+  const removedIds = (appState.mapHistory || []).map((item) => item.id);
+  removeMapsFromLocalHistory(removedIds);
+  savePendingMapDeletions(loadPendingMapDeletions().concat(removedIds));
+  renderHistoryList();
+  const isCleared = await deleteAllMapsOnServer();
+  if (isCleared) {
+    savePendingMapDeletions([]);
+    setStatusLine("All transposed maps deleted");
+  } else {
+    setStatusLine("Maps removed locally — server delete will retry when online");
+  }
 }
 
 async function selectHistoryItem(item) {
@@ -383,6 +553,7 @@ async function selectHistoryItem(item) {
   appState.selectedGoalId = "";
   appState.selectedStartId = "";
   appState.cypherInputDirty = false;
+  appState.historyConfirmation = null;
   clearCypherHighlightLayer();
   renderHistoryList();
   const sheet = $("history-sheet");
@@ -416,37 +587,90 @@ async function selectHistoryItem(item) {
 }
 
 async function refreshHistoryFromServer() {
-  const local = loadHistoryFromStorage();
+  await flushPendingMapDeletions();
+  const pendingIds = loadPendingMapDeletions();
+  const local = removeHistoryEntries(loadHistoryFromStorage(), pendingIds);
   appState.mapHistory = local;
   const remote = await fetchMapsList();
   if (remote && remote.length) {
-    appState.mapHistory = mergeMapHistory(local, remote);
+    appState.mapHistory = removeHistoryEntries(
+      mergeMapHistory(local, remote),
+      pendingIds,
+    );
     saveHistoryToStorage(appState.mapHistory);
   }
   renderHistoryList();
+}
+
+function closeHistorySheet() {
+  const sheet = $("history-sheet");
+  if (sheet) sheet.classList.add("hidden");
+  if (appState.historyConfirmation) {
+    appState.historyConfirmation = null;
+    renderHistoryList();
+  }
 }
 
 function wireHistorySheet() {
   const btnHistory = $("btn-history");
   if (btnHistory)
     btnHistory.onclick = () => {
+      appState.historyConfirmation = null;
       refreshHistoryFromServer();
       const sheet = $("history-sheet");
       if (sheet) sheet.classList.remove("hidden");
     };
   const btnClose = $("btn-close-history");
-  if (btnClose)
-    btnClose.onclick = () => {
-      const sheet = $("history-sheet");
-      if (sheet) sheet.classList.add("hidden");
-    };
+  if (btnClose) btnClose.onclick = closeHistorySheet;
   const sheet = $("history-sheet");
   if (sheet)
     sheet.onclick = (event) => {
-      if (event.target === sheet) sheet.classList.add("hidden");
+      if (event.target === sheet) closeHistorySheet();
     };
+
+  const list = $("history-list");
+  if (list)
+    list.onclick = (event) => {
+      const actionButton = event.target.closest("[data-history-action]");
+      if (!actionButton || !list.contains(actionButton)) return;
+      const mapId = actionButton.dataset.mapId;
+      const action = actionButton.dataset.historyAction;
+      if (action === "open") {
+        const item = (appState.mapHistory || []).find(
+          (entry) => entry.id === mapId,
+        );
+        if (item) selectHistoryItem(item);
+      } else if (action === "request-delete") {
+        appState.historyConfirmation = { kind: "item", mapId };
+        renderHistoryList();
+      } else if (action === "cancel-delete") {
+        appState.historyConfirmation = null;
+        renderHistoryList();
+      } else if (action === "confirm-delete") {
+        deleteHistoryMap(mapId);
+      }
+    };
+
+  const clearAllButton = $("btn-clear-history");
+  if (clearAllButton)
+    clearAllButton.onclick = () => {
+      appState.historyConfirmation = { kind: "all" };
+      renderHistoryList();
+    };
+  const clearCancelButton = $("btn-clear-history-cancel");
+  if (clearCancelButton)
+    clearCancelButton.onclick = () => {
+      appState.historyConfirmation = null;
+      renderHistoryList();
+    };
+  const clearConfirmButton = $("btn-clear-history-confirm");
+  if (clearConfirmButton) clearConfirmButton.onclick = () => clearAllHistoryMaps();
+
   window.addEventListener("trailgraph:history-updated", () => {
-    appState.mapHistory = loadHistoryFromStorage();
+    appState.mapHistory = removeHistoryEntries(
+      loadHistoryFromStorage(),
+      loadPendingMapDeletions(),
+    );
     renderHistoryList();
   });
   window.addEventListener("trailgraph:map-graph-updated", () => {
@@ -713,7 +937,10 @@ function boot() {
   wireLiveGps();
   wireCalibration();
 
-  appState.mapHistory = loadHistoryFromStorage();
+  appState.mapHistory = removeHistoryEntries(
+    loadHistoryFromStorage(),
+    loadPendingMapDeletions(),
+  );
   renderHistoryList();
   refreshHistoryFromServer();
 
