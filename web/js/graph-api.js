@@ -96,6 +96,7 @@ export function renderGlowingCypherRoute(routeInfo) {
   }
   clearActiveCypherRouteLayer();
   clearDijkstraRouteLayer();
+  appState.selectedGoalId = "";
 
   const routeLayerGroup = L.layerGroup().addTo(map);
   appState.activeCypherRouteLayer = routeLayerGroup;
@@ -532,15 +533,17 @@ export async function loadRoute() {
     L.polyline(latlngs, options).addTo(appState.routeLayer);
   });
 
-  (routeJson.edges || []).forEach((edge) => {
-    const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
-    if (latlngs.length < 2) return;
-    L.polyline(latlngs, {
-      color: "#F97316",
-      weight: 5.5,
-      opacity: 0.95,
-    }).addTo(appState.dijkstraRouteLayer);
-  });
+  if (!appState.activeCypherRouteLayer) {
+    (routeJson.edges || []).forEach((edge) => {
+      const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
+      if (latlngs.length < 2) return;
+      L.polyline(latlngs, {
+        color: "#F97316",
+        weight: 5.5,
+        opacity: 0.95,
+      }).addTo(appState.dijkstraRouteLayer);
+    });
+  }
 
   const renderedNodeIds = new Set();
   const renderInteractiveNode = (node) => {
@@ -564,6 +567,7 @@ export async function loadRoute() {
       if (clickEvent && clickEvent.originalEvent) {
         L.DomEvent.stopPropagation(clickEvent);
       }
+      clearActiveCypherRouteLayer();
       appState.selectedGoalId = node.id;
       loadRoute();
     });
