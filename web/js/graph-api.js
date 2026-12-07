@@ -23,6 +23,18 @@ import {
   isRefreshPoisCypher,
 } from "./cypher-helpers.js";
 
+/**
+ * Client wait for requests that call the VLM (map scan, POI refresh): the server's own
+ * VLM budget (`DEFAULT_VLM_TIMEOUT_SECONDS` = 240 s in `src/plan.rs`) plus headroom for
+ * CV extraction and RelateDB persistence, so the browser never gives up first.
+ */
+export const VLM_REQUEST_TIMEOUT_MS = (240 + 90) * 1000;
+
+/**
+ * POST JSON. Resolves to `{ ok, status, json }`; when `timeoutMs` elapses first it resolves
+ * to `{ ok: false, status: 0, timedOut: true, json: { error } }` (the server may still be
+ * working), and to `null` only when the server cannot be reached at all.
+ */
 export async function postJson(path, body, timeoutMs = 30000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -36,6 +48,19 @@ export async function postJson(path, body, timeoutMs = 30000) {
     const json = await response.json().catch(() => ({}));
     return { ok: response.ok, status: response.status, json };
   } catch {
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        timedOut: true,
+        json: {
+          error:
+            "no response after " +
+            Math.round(timeoutMs / 1000) +
+            " s — the server may still be finishing; check History shortly",
+        },
+      };
+    }
     return null;
   } finally {
     clearTimeout(timer);
@@ -493,7 +518,7 @@ export async function executeMapCypher(
 ) {
   const targetId = mapId || appState.activeScenario || "park";
   const isRefreshCall = isRefreshPoisCypher(queryText);
-  const resolvedTimeout = timeoutMs || (isRefreshCall ? 240000 : 30000);
+  const resolvedTimeout = timeoutMs || (isRefreshCall ? VLM_REQUEST_TIMEOUT_MS : 30000);
 
   if (isRefreshCall) {
     const container = $("cypher-results");
@@ -571,7 +596,7 @@ export async function refreshMapPois(mapId, options = {}) {
   const response = await postJson(
     "/api/maps/" + encodeURIComponent(targetId) + "/pois/refresh",
     options,
-    240000,
+    VLM_REQUEST_TIMEOUT_MS,
   );
   if (!response || !response.ok) return response;
   await loadRoute();

@@ -12,6 +12,7 @@ import {
 } from "./state.js";
 import {
   postJson,
+  VLM_REQUEST_TIMEOUT_MS,
   loadRoute,
   refreshCredits,
   clearCypherHighlightLayer,
@@ -295,7 +296,7 @@ export async function runMapScan() {
   };
 
   if ($("transpose-label")) $("transpose-label").textContent = "Scanning…";
-  setScanMessage("scanning… VLM may take 30–120s");
+  setScanMessage("scanning… VLM may take up to " + Math.round(VLM_REQUEST_TIMEOUT_MS / 60000) + " min");
   const startedAt = Date.now();
   const progressTimer = setInterval(() => {
     setScanMessage(
@@ -307,7 +308,7 @@ export async function runMapScan() {
 
   let scanResponse;
   try {
-    scanResponse = await postJson("/api/maps", scanPayload, 180000);
+    scanResponse = await postJson("/api/maps", scanPayload, VLM_REQUEST_TIMEOUT_MS);
   } finally {
     clearInterval(progressTimer);
   }
