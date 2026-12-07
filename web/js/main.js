@@ -5,13 +5,27 @@
 import {
   $,
   appState,
+  API_BASE,
   SCENARIO_STARTS,
   loadHistoryFromStorage,
   saveHistoryToStorage,
   setStatusLine,
 } from "./state.js";
-import { map, applyView, setUserPosition } from "./map-view.js";
-import { loadRoute, refreshCredits, fetchMapsList } from "./graph-api.js";
+import {
+  map,
+  applyView,
+  setUserPosition,
+  showBoundsPhotoOverlay,
+  clearPhotoOverlay,
+} from "./map-view.js";
+import {
+  loadRoute,
+  refreshCredits,
+  fetchMapsList,
+  fetchMapDetail,
+  executeMapCypher,
+  clearCypherHighlightLayer,
+} from "./graph-api.js";
 import {
   parseCoordinateText,
   initCrosshairViewer,
@@ -26,6 +40,12 @@ import {
 } from "./calibration-ui.js";
 import { runMapScan, loadPhotoFile } from "./map-scanner.js";
 import { mergeMapHistory } from "./coord-math.js";
+import {
+  buildCreatePoiCypher,
+  buildRouteFromGpsCypher,
+  buildShortestPathCypher,
+  updateCreatePoiCoordinatesInQuery,
+} from "./cypher-helpers.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -92,24 +112,131 @@ function setLiveGps(enabled) {
   }
 }
 
+const CYPHER_PRESETS = {
+  snapped:
+    "MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi, p.category AS category, p.lat AS lat, p.lon AS lon, j.id AS junction",
+  runs:
+    "MATCH (a:Junction {map_id: $map_id})-[r]->(b:Junction {map_id: $map_id}) RETURN type(r) AS edge_type, r.difficulty AS difficulty, r.kind AS kind, r.dist_m AS dist_m LIMIT 25",
+  summary:
+    "MATCH (n {map_id: $map_id}) RETURN labels(n)[0] AS label, count(n) AS total",
+};
+
 function wireCypherDrawer() {
   const drawer = $("cypher-drawer");
-  const btn = $("btn-cypher-toggle");
-  const text = $("cypher-btn-text");
-  if (btn && drawer) {
-    btn.onclick = () => {
+  const toggleBtn = $("btn-cypher-toggle");
+  const toggleText = $("cypher-btn-text");
+  const cypherInput = $("cypher-input");
+  const cypherOut = $("cypher-out");
+  const copyBtn = $("btn-copy-cypher");
+  const runBtn = $("btn-run-cypher");
+
+  if (toggleBtn && drawer) {
+    toggleBtn.onclick = () => {
       const hidden = drawer.classList.toggle("hidden");
-      if (text) text.textContent = hidden ? "Cypher ▸" : "Cypher ▾";
-      btn.setAttribute("aria-expanded", hidden ? "false" : "true");
+      if (toggleText) toggleText.textContent = hidden ? "Cypher ▸" : "Cypher ▾";
+      toggleBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
     };
   }
-  const copyBtn = $("btn-copy-cypher");
+  if (cypherInput) {
+    cypherInput.oninput = () => {
+      appState.cypherInputDirty = true;
+    };
+  }
+  map.on("click", (mapEvent) => {
+    if (!mapEvent || !mapEvent.latlng) return;
+    const clickedPair = [mapEvent.latlng.lat, mapEvent.latlng.lng];
+    appState.lastClickedLatLng = clickedPair;
+    if (drawer && !drawer.classList.contains("hidden") && cypherInput) {
+      const updatedQuery = updateCreatePoiCoordinatesInQuery(cypherInput.value, clickedPair);
+      if (updatedQuery) {
+        cypherInput.value = updatedQuery;
+        appState.cypherInputDirty = true;
+        setStatusLine(
+          "Picked coordinates: " +
+            clickedPair[0].toFixed(5) +
+            ", " +
+            clickedPair[1].toFixed(5),
+        );
+      }
+    }
+  });
+  document.querySelectorAll("[data-cypher-preset]").forEach((presetBtn) => {
+    presetBtn.onclick = () => {
+      const presetKey = presetBtn.getAttribute("data-cypher-preset");
+      if (!cypherInput) return;
+
+      if (presetKey === "refreshPois") {
+        const refreshQuery = "CALL trailgraph.refresh_pois()";
+        cypherInput.value = refreshQuery;
+        appState.cypherInputDirty = true;
+        executeMapCypher(appState.activeScenario, refreshQuery, null, 240000);
+        return;
+      }
+
+      if (presetKey === "createPoi") {
+        const template = buildCreatePoiCypher(
+          appState.activeScenario,
+          appState.lastClickedLatLng || appState.userPosition,
+          appState.customPoiCounter,
+        );
+        cypherInput.value = template;
+        appState.cypherInputDirty = true;
+        cypherInput.focus();
+        setStatusLine(
+          "Click map to update lat/lon or press Run Query to create & auto-snap POI",
+        );
+        return;
+      }
+
+      if (presetKey === "gpsRoute") {
+        const gpsRouteQuery = buildRouteFromGpsCypher(
+          appState.activeMapNodes,
+          appState.selectedGoalId,
+        );
+        cypherInput.value = gpsRouteQuery;
+        appState.cypherInputDirty = true;
+        executeMapCypher(appState.activeScenario, gpsRouteQuery);
+        return;
+      }
+
+      if (presetKey === "shortest") {
+        const shortestQuery = buildShortestPathCypher(
+          appState.activeScenario,
+          appState.activeMapNodes,
+          appState.selectedStartId,
+          appState.selectedGoalId,
+        );
+        cypherInput.value = shortestQuery;
+        appState.cypherInputDirty = true;
+        executeMapCypher(appState.activeScenario, shortestQuery);
+        return;
+      }
+
+      const template = CYPHER_PRESETS[presetKey];
+      if (!template) return;
+      cypherInput.value = template;
+      appState.cypherInputDirty = true;
+      executeMapCypher(appState.activeScenario, template);
+    };
+  });
+  if (runBtn) {
+    runBtn.onclick = () => {
+      const queryText =
+        (cypherInput && cypherInput.value.trim()) ||
+        (cypherOut && cypherOut.textContent.trim()) ||
+        CYPHER_PRESETS.summary;
+      executeMapCypher(appState.activeScenario, queryText);
+    };
+  }
   if (copyBtn) {
     copyBtn.onclick = async () => {
-      const out = $("cypher-out");
+      const textToCopy =
+        (cypherInput && cypherInput.value) ||
+        (cypherOut && cypherOut.textContent) ||
+        "";
       const label = $("copy-label");
       try {
-        await navigator.clipboard.writeText(out ? out.textContent : "");
+        await navigator.clipboard.writeText(textToCopy);
         if (label) label.textContent = "Copied";
         setTimeout(() => {
           if (label) label.textContent = "Copy";
@@ -117,6 +244,23 @@ function wireCypherDrawer() {
       } catch {
         if (label) label.textContent = "Failed";
       }
+    };
+  }
+}
+
+function wireRouteFilters() {
+  const difficultySelect = $("filter-difficulty");
+  if (difficultySelect) {
+    difficultySelect.onchange = () => {
+      appState.maxDifficulty = difficultySelect.value || "";
+      loadRoute();
+    };
+  }
+  const stepFreeCheckbox = $("filter-step-free");
+  if (stepFreeCheckbox) {
+    stepFreeCheckbox.onchange = () => {
+      appState.stepFreeOnly = Boolean(stepFreeCheckbox.checked);
+      loadRoute();
     };
   }
 }
@@ -161,32 +305,41 @@ function renderHistoryList() {
   }
   list.innerHTML = "";
   items.forEach((item) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className =
+    const historyBtn = document.createElement("button");
+    historyBtn.type = "button";
+    historyBtn.className =
       "history-item p-2.5 rounded-xl bg-slate-deep border flex items-center gap-3 text-left " +
       (item.id === appState.activeHistoryId
         ? "border-accent-cyan"
         : "border-slate-border");
-    const thumb = item.thumbnail
+    const thumbSource = item.thumbnail
+      ? item.thumbnail
+      : item.imageUrl
+        ? API_BASE + item.imageUrl
+        : null;
+    const thumb = thumbSource
       ? '<img src="' +
-        item.thumbnail +
+        escapeHtml(thumbSource) +
         '" alt="" class="w-12 h-12 rounded-lg object-cover shrink-0" />'
       : '<div class="w-12 h-12 rounded-lg bg-slate-surface border border-slate-border shrink-0 flex items-center justify-center"><span class="material-symbols-outlined text-ink-muted text-[20px]">map</span></div>';
-    btn.innerHTML =
+    const metaParts = [
+      formatHistoryTime(item.timestamp),
+      (item.nodeCount || "?") + " nodes",
+    ];
+    if (item.poiCount) metaParts.push(item.poiCount + " POIs");
+    if (item.mapType && item.mapType !== "auto") metaParts.push(item.mapType);
+    historyBtn.innerHTML =
       thumb +
       '<div class="flex-1 min-w-0"><p class="font-headline text-title-md text-ink-primary truncate">' +
       escapeHtml(item.title || item.id) +
       '</p><p class="font-mono text-mono-sm text-ink-muted">' +
-      formatHistoryTime(item.timestamp) +
-      " • " +
-      (item.nodeCount || "?") +
-      " nodes</p></div>" +
+      escapeHtml(metaParts.filter(Boolean).join(" • ")) +
+      "</p></div>" +
       (item.id === appState.activeHistoryId
         ? '<span class="w-2 h-2 rounded-full bg-accent-cyan shrink-0"></span>'
         : "");
-    btn.onclick = () => selectHistoryItem(item);
-    list.appendChild(btn);
+    historyBtn.onclick = () => selectHistoryItem(item);
+    list.appendChild(historyBtn);
   });
 }
 
@@ -195,9 +348,36 @@ async function selectHistoryItem(item) {
   appState.activeScenario = item.scenario || item.id;
   appState.selectedGoalId = "";
   appState.selectedStartId = "";
+  appState.cypherInputDirty = false;
+  clearCypherHighlightLayer();
   renderHistoryList();
   const sheet = $("history-sheet");
   if (sheet) sheet.classList.add("hidden");
+
+  const detail = await fetchMapDetail(item.id);
+  appState.activeMapDetail = detail;
+  if (detail && detail.bounds) {
+    const center = [detail.bounds.center_lat, detail.bounds.center_lon];
+    setUserPositionWithSync(center);
+    if (detail.image_url) {
+      showBoundsPhotoOverlay(API_BASE + detail.image_url, detail.bounds);
+    } else {
+      clearPhotoOverlay();
+      map.setView(center, 16);
+    }
+    if (
+      Array.isArray(detail.suggested_cypher) &&
+      detail.suggested_cypher.length &&
+      $("cypher-input")
+    ) {
+      $("cypher-input").value = detail.suggested_cypher[0];
+    }
+  } else if (item.imageUrl && item.bounds) {
+    showBoundsPhotoOverlay(API_BASE + item.imageUrl, item.bounds);
+    setUserPositionWithSync([item.bounds.center_lat, item.bounds.center_lon]);
+  } else {
+    clearPhotoOverlay();
+  }
   await loadRoute();
 }
 
@@ -234,6 +414,9 @@ function wireHistorySheet() {
   window.addEventListener("trailgraph:history-updated", () => {
     appState.mapHistory = loadHistoryFromStorage();
     renderHistoryList();
+  });
+  window.addEventListener("trailgraph:map-graph-updated", () => {
+    refreshHistoryFromServer();
   });
 }
 
@@ -446,6 +629,7 @@ function wireCalibration() {
 
 function boot() {
   wireLayerToggle();
+  wireRouteFilters();
   wireCypherDrawer();
   wireHistorySheet();
   wireTransposeNav();
@@ -455,6 +639,7 @@ function boot() {
 
   appState.mapHistory = loadHistoryFromStorage();
   renderHistoryList();
+  refreshHistoryFromServer();
 
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(

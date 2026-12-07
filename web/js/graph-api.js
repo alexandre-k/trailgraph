@@ -11,6 +11,11 @@ import {
   setStatusLine,
 } from "./state.js";
 import { map, puck } from "./map-view.js";
+import {
+  extractCypherRouteFromResult,
+  injectUserGpsParams,
+  isRefreshPoisCypher,
+} from "./cypher-helpers.js";
 
 export async function postJson(path, body, timeoutMs = 30000) {
   const controller = new AbortController();
@@ -54,6 +59,405 @@ export async function fetchMapsList() {
   return null;
 }
 
+export async function fetchMapDetail(mapId) {
+  if (!mapId) return null;
+  const result = await getJson("/api/maps/" + encodeURIComponent(mapId));
+  if (result && result.ok && result.json) {
+    return result.json;
+  }
+  return null;
+}
+
+export function clearDijkstraRouteLayer() {
+  if (appState.dijkstraRouteLayer) {
+    map.removeLayer(appState.dijkstraRouteLayer);
+    appState.dijkstraRouteLayer = null;
+  }
+}
+
+export function clearActiveCypherRouteLayer() {
+  if (appState.activeCypherRouteLayer) {
+    map.removeLayer(appState.activeCypherRouteLayer);
+    appState.activeCypherRouteLayer = null;
+  }
+}
+
+export function clearCypherHighlightLayer() {
+  if (appState.cypherHighlightLayer) {
+    map.removeLayer(appState.cypherHighlightLayer);
+    appState.cypherHighlightLayer = null;
+  }
+  clearActiveCypherRouteLayer();
+}
+
+export function renderGlowingCypherRoute(routeInfo) {
+  if (!routeInfo || !Array.isArray(routeInfo.coordinates) || routeInfo.coordinates.length < 2) {
+    return;
+  }
+  clearActiveCypherRouteLayer();
+  clearDijkstraRouteLayer();
+
+  const routeLayerGroup = L.layerGroup().addTo(map);
+  appState.activeCypherRouteLayer = routeLayerGroup;
+
+  const coordinates = routeInfo.coordinates;
+  L.polyline(coordinates, {
+    color: "#00f5ff",
+    weight: 14,
+    opacity: 0.28,
+    lineCap: "round",
+    lineJoin: "round",
+    className: "cypher-route-glow-halo",
+    interactive: false,
+  }).addTo(routeLayerGroup);
+
+  L.polyline(coordinates, {
+    color: "#ffffff",
+    weight: 4,
+    opacity: 0.95,
+    lineCap: "round",
+    lineJoin: "round",
+    className: "cypher-route-glow-core",
+  }).addTo(routeLayerGroup);
+
+  const startCoord = coordinates[0];
+  const endCoord = coordinates[coordinates.length - 1];
+  const distanceNote =
+    typeof routeInfo.totalDist === "number"
+      ? " (" + Math.round(routeInfo.totalDist) + " m)"
+      : "";
+
+  const startMarker = L.marker(startCoord, {
+    icon: L.divIcon({
+      className: "",
+      html: '<div class="route-endpoint-marker route-endpoint-start" title="Start (A)">A</div>',
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    }),
+    zIndexOffset: 900,
+  }).addTo(routeLayerGroup);
+  startMarker.bindPopup("A • " + routeInfo.startLabel + distanceNote);
+
+  const endMarker = L.marker(endCoord, {
+    icon: L.divIcon({
+      className: "",
+      html: '<div class="route-endpoint-marker route-endpoint-end" title="End (B)">B</div>',
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    }),
+    zIndexOffset: 900,
+  }).addTo(routeLayerGroup);
+  endMarker.bindPopup("B • " + routeInfo.endLabel + distanceNote);
+
+  const routeBounds = L.latLngBounds(coordinates);
+  if (routeBounds.isValid() && !map.getBounds().contains(routeBounds)) {
+    map.fitBounds(routeBounds.pad(0.22), {
+      animate: true,
+      duration: 0.65,
+      maxZoom: 18,
+    });
+  }
+}
+
+function extractCoordinatesFromValue(value, collector) {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    value.forEach((item) => extractCoordinatesFromValue(item, collector));
+    return;
+  }
+  if (value.properties && typeof value.properties === "object") {
+    extractCoordinatesFromValue(value.properties, collector);
+  }
+  if (Array.isArray(value.nodes)) {
+    extractCoordinatesFromValue(value.nodes, collector);
+  }
+  if (
+    typeof value.lat === "number" &&
+    typeof value.lon === "number" &&
+    Number.isFinite(value.lat) &&
+    Number.isFinite(value.lon)
+  ) {
+    collector.push({
+      lat: value.lat,
+      lon: value.lon,
+      label: value.name || value.id || "Cypher hit",
+    });
+  }
+}
+
+function formatCellValue(cellValue) {
+  if (cellValue == null) return "null";
+  if (Array.isArray(cellValue)) {
+    if (
+      cellValue.length > 0 &&
+      cellValue[0] &&
+      typeof cellValue[0] === "object" &&
+      cellValue[0].kind === "node"
+    ) {
+      const hops = Math.floor(cellValue.length / 2);
+      return "Path (" + hops + " hop" + (hops === 1 ? "" : "s") + ")";
+    }
+    if (
+      cellValue.length > 0 &&
+      Array.isArray(cellValue[0]) &&
+      cellValue[0].length === 2 &&
+      typeof cellValue[0][0] === "number"
+    ) {
+      return cellValue.length + " pts";
+    }
+  }
+  if (typeof cellValue === "object") {
+    if (cellValue.kind === "path" && Array.isArray(cellValue.nodes)) {
+      const hops = Math.max(0, cellValue.nodes.length - 1);
+      return "Path (" + hops + " hop" + (hops === 1 ? "" : "s") + ")";
+    }
+    if (cellValue.properties && cellValue.properties.name) {
+      return String(cellValue.properties.name);
+    }
+    return JSON.stringify(cellValue);
+  }
+  return String(cellValue);
+}
+
+export function renderCypherResults(resultJson, errorText = null) {
+  const container = $("cypher-results");
+  clearCypherHighlightLayer();
+  if (!container) return;
+  container.classList.remove("hidden");
+  container.innerHTML = "";
+
+  if (errorText) {
+    const errorLine = document.createElement("p");
+    errorLine.className = "text-route-orange";
+    errorLine.textContent = errorText;
+    container.appendChild(errorLine);
+    return;
+  }
+  if (!resultJson) {
+    const emptyLine = document.createElement("p");
+    emptyLine.className = "text-ink-muted";
+    emptyLine.textContent = "No response from Cypher endpoint";
+    container.appendChild(emptyLine);
+    return;
+  }
+
+  const columns = Array.isArray(resultJson.columns) ? resultJson.columns : [];
+  const rows = Array.isArray(resultJson.rows) ? resultJson.rows : [];
+  const rowCount =
+    typeof resultJson.row_count === "number" ? resultJson.row_count : rows.length;
+  const elapsedLabel =
+    resultJson.elapsed_ms != null ? " · " + resultJson.elapsed_ms + " ms" : "";
+
+  const headerBar = document.createElement("div");
+  headerBar.className = "text-ink-primary mb-1 flex items-center justify-between";
+  headerBar.textContent = rowCount + " row(s)" + elapsedLabel;
+  container.appendChild(headerBar);
+
+  if (resultJson.refreshed_pois) {
+    const refreshBanner = document.createElement("p");
+    refreshBanner.className = "text-accent-cyan mb-1";
+    refreshBanner.textContent =
+      "VLM refreshed " + rowCount + " POI(s) (" + (resultJson.vlm_status || "live") + ")";
+    container.appendChild(refreshBanner);
+  }
+
+  if (Array.isArray(resultJson.auto_snapped) && resultJson.auto_snapped.length) {
+    const snappedSummary = resultJson.auto_snapped
+      .map(
+        (entry) =>
+          (entry.poi_name || entry.poi_id) +
+          " → " +
+          entry.junction_id +
+          " (" +
+          entry.dist_m +
+          " m)",
+      )
+      .join(", ");
+    const snapBanner = document.createElement("p");
+    snapBanner.className = "text-gps-emerald mb-1";
+    snapBanner.textContent =
+      "Auto-snapped " + resultJson.auto_snapped.length + " POI(s): " + snappedSummary;
+    container.appendChild(snapBanner);
+  }
+
+  if (!rows.length) {
+    const noneLine = document.createElement("p");
+    noneLine.className = "text-ink-muted";
+    noneLine.textContent = "Query returned 0 rows.";
+    container.appendChild(noneLine);
+    return;
+  }
+
+  const table = document.createElement("table");
+  table.className = "w-full text-left border-collapse";
+  if (columns.length) {
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    columns.forEach((columnName) => {
+      const headerCell = document.createElement("th");
+      headerCell.className = "pr-2 pb-1 text-accent-cyan border-b border-slate-border";
+      headerCell.textContent = String(columnName);
+      headRow.appendChild(headerCell);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+  }
+
+  const tbody = document.createElement("tbody");
+  const highlightedPoints = [];
+  rows.slice(0, 25).forEach((row) => {
+    const tableRow = document.createElement("tr");
+    if (Array.isArray(row)) {
+      row.forEach((cell) => {
+        const tableCell = document.createElement("td");
+        tableCell.className = "pr-2 py-0.5 text-ink-secondary border-b border-slate-border/40";
+        tableCell.textContent = formatCellValue(cell);
+        tableRow.appendChild(tableCell);
+        extractCoordinatesFromValue(cell, highlightedPoints);
+      });
+    } else if (row && typeof row === "object") {
+      const keys = columns.length ? columns : Object.keys(row);
+      if (
+        typeof row.lat === "number" &&
+        typeof row.lon === "number"
+      ) {
+        highlightedPoints.push({
+          lat: row.lat,
+          lon: row.lon,
+          label: row.poi || row.name || row.junction || "Cypher result",
+        });
+      }
+      keys.forEach((columnKey) => {
+        const tableCell = document.createElement("td");
+        tableCell.className = "pr-2 py-0.5 text-ink-secondary border-b border-slate-border/40";
+        tableCell.textContent = formatCellValue(row[columnKey]);
+        tableRow.appendChild(tableCell);
+        extractCoordinatesFromValue(row[columnKey], highlightedPoints);
+      });
+    }
+    tbody.appendChild(tableRow);
+  });
+  table.appendChild(tbody);
+  container.appendChild(table);
+
+  const glowingRoute = extractCypherRouteFromResult(resultJson);
+  if (glowingRoute) {
+    renderGlowingCypherRoute(glowingRoute);
+    const distPart =
+      typeof glowingRoute.totalDist === "number"
+        ? " · " + Math.round(glowingRoute.totalDist) + " m"
+        : "";
+    setStatusLine(
+      "Cypher route: " + glowingRoute.startLabel + " → " + glowingRoute.endLabel + distPart,
+    );
+  } else if (highlightedPoints.length) {
+    appState.cypherHighlightLayer = L.layerGroup().addTo(map);
+    highlightedPoints.forEach((point) => {
+      const marker = L.circleMarker([point.lat, point.lon], {
+        radius: 9,
+        color: "#FACC15",
+        fillColor: "#FDE047",
+        fillOpacity: 0.75,
+        weight: 2.5,
+      }).addTo(appState.cypherHighlightLayer);
+      marker.bindPopup(String(point.label));
+    });
+  }
+}
+
+export async function executeMapCypher(
+  mapId,
+  queryText,
+  params = null,
+  timeoutMs = null,
+) {
+  const targetId = mapId || appState.activeScenario || "park";
+  const isRefreshCall = isRefreshPoisCypher(queryText);
+  const resolvedTimeout = timeoutMs || (isRefreshCall ? 240000 : 30000);
+
+  if (isRefreshCall) {
+    const container = $("cypher-results");
+    if (container) {
+      container.classList.remove("hidden");
+      container.innerHTML =
+        '<p class="text-accent-cyan">Refreshing POIs via VLM &amp; snapping to nearest paths…</p>';
+    }
+    setStatusLine("Refreshing VLM POIs…");
+  }
+
+  const mergedParams = injectUserGpsParams(params, appState.userPosition);
+  const payload =
+    Object.keys(mergedParams).length > 0
+      ? { query: queryText, params: mergedParams }
+      : { query: queryText };
+  const response = await postJson(
+    "/api/maps/" + encodeURIComponent(targetId) + "/cypher",
+    payload,
+    resolvedTimeout,
+  );
+  if (!response) {
+    renderCypherResults(null, "Server unreachable");
+    return null;
+  }
+  if (!response.ok) {
+    renderCypherResults(
+      null,
+      (response.json && response.json.error) || "Cypher error (" + response.status + ")",
+    );
+    return null;
+  }
+
+  renderCypherResults(response.json);
+
+  const stats = response.json.stats || {};
+  const graphUpdated =
+    Boolean(response.json.refreshed_pois) ||
+    Boolean(response.json.mutated) ||
+    (stats.nodes_created || 0) > 0 ||
+    (stats.nodes_deleted || 0) > 0 ||
+    (stats.relationships_created || 0) > 0 ||
+    (stats.relationships_deleted || 0) > 0;
+
+  if (graphUpdated) {
+    if (/\bCREATE\s*\([^)]*:POI\b/i.test(queryText)) {
+      appState.customPoiCounter = (appState.customPoiCounter || 1) + 1;
+    }
+    await loadRoute();
+    const detail = await fetchMapDetail(targetId);
+    if (detail) {
+      appState.activeMapDetail = detail;
+    }
+    window.dispatchEvent(
+      new CustomEvent("trailgraph:map-graph-updated", {
+        detail: { mapId: targetId, cypherResult: response.json },
+      }),
+    );
+  }
+
+  return response.json;
+}
+
+export async function refreshMapPois(mapId, options = {}) {
+  const targetId = mapId || appState.activeScenario || "park";
+  const response = await postJson(
+    "/api/maps/" + encodeURIComponent(targetId) + "/pois/refresh",
+    options,
+    240000,
+  );
+  if (!response || !response.ok) return response;
+  await loadRoute();
+  const detail = await fetchMapDetail(targetId);
+  if (detail) {
+    appState.activeMapDetail = detail;
+  }
+  window.dispatchEvent(
+    new CustomEvent("trailgraph:map-graph-updated", {
+      detail: { mapId: targetId, refreshResult: response.json },
+    }),
+  );
+  return response;
+}
+
 export async function loadRoute() {
   const params = new URLSearchParams();
   params.set("scenario", appState.activeScenario || "park");
@@ -61,6 +465,8 @@ export async function loadRoute() {
   params.set("lon", String(appState.userPosition[1]));
   if (appState.selectedStartId) params.set("from", appState.selectedStartId);
   if (appState.selectedGoalId) params.set("to", appState.selectedGoalId);
+  if (appState.maxDifficulty) params.set("max_difficulty", appState.maxDifficulty);
+  if (appState.stepFreeOnly) params.set("step_free", "true");
 
   let routeResponse = await getJson("/api/route?" + params.toString());
   if (!routeResponse) {
@@ -99,20 +505,31 @@ export async function loadRoute() {
     map.removeLayer(appState.routeLayer);
     appState.routeLayer = null;
   }
+  clearDijkstraRouteLayer();
   appState.routeLayer = L.layerGroup().addTo(map);
+  appState.dijkstraRouteLayer = L.layerGroup().addTo(map);
+  appState.activeMapNodes = routeJson.all_nodes || routeJson.nodes || [];
   const activeStartNodeId = routeJson.start_id || null;
 
   (routeJson.network || []).forEach((edge) => {
     const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
     if (latlngs.length < 2) return;
-    const color =
-      edge.color ||
-      EDGE_TYPE_COLORS[edge.type] ||
-      PATH_KIND_COLORS[edge.kind] ||
-      "#94a3b8";
-    L.polyline(latlngs, { color, weight: 4, opacity: 0.75 }).addTo(
-      appState.routeLayer,
-    );
+    const isSnapLink = edge.type === "SNAPPED_TO";
+    const isDashed = edge.type === "LIFT_TO" || Boolean(edge.bridged);
+    const color = isSnapLink
+      ? "#E2E8F0"
+      : edge.color ||
+        EDGE_TYPE_COLORS[edge.type] ||
+        PATH_KIND_COLORS[edge.kind] ||
+        "#94a3b8";
+    const options = {
+      color,
+      weight: isSnapLink ? 2 : 4,
+      opacity: isSnapLink ? 0.65 : 0.82,
+    };
+    if (isSnapLink) options.dashArray = "2, 5";
+    else if (isDashed) options.dashArray = "6, 6";
+    L.polyline(latlngs, options).addTo(appState.routeLayer);
   });
 
   (routeJson.edges || []).forEach((edge) => {
@@ -122,27 +539,38 @@ export async function loadRoute() {
       color: "#F97316",
       weight: 5.5,
       opacity: 0.95,
-    }).addTo(appState.routeLayer);
+    }).addTo(appState.dijkstraRouteLayer);
   });
 
-  (routeJson.nodes || []).forEach((node) => {
-    if (node.id === "user") return;
+  const renderedNodeIds = new Set();
+  const renderInteractiveNode = (node) => {
+    if (!node || node.id === "user" || renderedNodeIds.has(node.id)) return;
+    renderedNodeIds.add(node.id);
     const isStart =
       node.id === activeStartNodeId || node.id === appState.selectedStartId;
-    const isGoal = !!node.goal;
+    const isGoal = Boolean(node.goal);
+    const isPoi = node.label === "POI" || node.hidden === false;
+    if (!isStart && !isGoal && !isPoi) return;
     const marker = L.circleMarker([node.lat, node.lon], {
-      radius: isGoal || isStart ? 8 : 5,
+      radius: isGoal || isStart ? 8 : 6,
       color: isGoal ? "#06B6D4" : isStart ? "#F97316" : "#38BDF8",
       fillColor: isGoal ? "#22D3EE" : isStart ? "#FB923C" : "#7DD3FC",
-      fillOpacity: 0.9,
+      fillOpacity: 0.92,
       weight: 2,
     }).addTo(appState.routeLayer);
-    marker.bindPopup((node.name || node.id) + (isGoal ? " (goal)" : ""));
-    marker.on("click", () => {
+    const categoryNote = node.category || node.kind ? " [" + (node.category || node.kind) + "]" : "";
+    marker.bindPopup((node.name || node.id) + categoryNote + (isGoal ? " (goal)" : ""));
+    marker.on("click", (clickEvent) => {
+      if (clickEvent && clickEvent.originalEvent) {
+        L.DomEvent.stopPropagation(clickEvent);
+      }
       appState.selectedGoalId = node.id;
       loadRoute();
     });
-  });
+  };
+
+  (routeJson.nodes || []).forEach(renderInteractiveNode);
+  (routeJson.all_nodes || []).forEach(renderInteractiveNode);
 
   puck.setLatLng(appState.userPosition);
 
@@ -154,5 +582,8 @@ export async function loadRoute() {
 
   if (routeJson.cypher && $("cypher-out")) {
     $("cypher-out").textContent = routeJson.cypher;
+    if ($("cypher-input") && !appState.cypherInputDirty) {
+      $("cypher-input").value = routeJson.cypher;
+    }
   }
 }

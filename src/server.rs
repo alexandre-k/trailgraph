@@ -1,0 +1,1196 @@
+//! TrailGraph HTTP server router and handlers (Axum 0.8 + RelateDB).
+//!
+//! Endpoints:
+//! - `POST /api/maps`              — upload map image + GPS anchors -> unified CV/VLM -> RelateDB
+//! - `GET  /api/maps`              — list persisted maps in RelateDB
+//! - `GET  /api/maps/{id}`         — load saved map metadata, bounds, GeoJSON & graph
+//! - `GET  /api/maps/{id}/image`   — serve persisted JPEG image for map overlay
+//! - `POST /api/maps/{id}/pois/refresh` — re-extract VLM POIs, project & snap onto RelateDB edges
+//! - `POST /api/maps/{id}/cypher`  — execute parameterized OpenCypher queries against map
+//! - `POST /api/scan-map`          — compatible map scan endpoint delegating to unified pipeline
+//! - `GET  /api/route`             — distance-weighted Dijkstra routing over stored graph
+//! - `GET  /api/billing/credits`, `POST /api/billing/topup`, `GET /health`
+
+use crate::plan::{normalize_plan_value, PlanSource, VlmPlan};
+use crate::{decode_base64_payload, graph, process_map_image, ProcessMapRequest};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine as _;
+use relate::Database;
+use serde::Deserialize;
+use serde_json::{json, Value as JsonValue};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+static MAP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone)]
+pub struct AppState {
+    pub database: Arc<Database>,
+    pub credits: Arc<Mutex<i64>>,
+    pub data_dir: PathBuf,
+    pub static_dir: PathBuf,
+}
+
+impl AppState {
+    pub fn open_with_dirs(data_dir: PathBuf, static_dir: PathBuf) -> Result<Self, String> {
+        std::fs::create_dir_all(&data_dir).map_err(|error| format!("create data dir: {error}"))?;
+        std::fs::create_dir_all(data_dir.join("maps"))
+            .map_err(|error| format!("create maps dir: {error}"))?;
+
+        let database_file = data_dir.join("trailgraph.rl");
+        let is_fresh_database = !database_file.exists();
+        let database = graph::open(database_file.to_str().unwrap_or("trailgraph.rl"))?;
+        if is_fresh_database {
+            let statements = graph::seed_demo(&database)?;
+            eprintln!(
+                "seeded {}: {} cypher statements",
+                database_file.display(),
+                statements.len()
+            );
+        }
+
+        let credits_file = data_dir.join("credits.txt");
+        let credits = std::fs::read_to_string(credits_file)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(50);
+
+        Ok(Self {
+            database,
+            credits: Arc::new(Mutex::new(credits)),
+            data_dir,
+            static_dir,
+        })
+    }
+
+    fn save_credits(&self, credits: i64) {
+        let _ = std::fs::write(self.data_dir.join("credits.txt"), credits.to_string());
+    }
+
+    fn refund_credit(&self) {
+        let mut credits = self.credits.lock().unwrap();
+        *credits += 1;
+        self.save_credits(*credits);
+    }
+}
+
+pub fn build_router(app_state: AppState) -> Router {
+    Router::new()
+        .route("/api/route", get(route_handler))
+        .route("/api/maps", get(list_maps_handler).post(create_map_handler))
+        .route("/api/maps/{id}", get(get_map_handler))
+        .route("/api/maps/{id}/image", get(get_map_image_handler))
+        .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
+        .route("/api/maps/{id}/cypher", post(map_cypher_handler))
+        .route("/api/scan-map", post(scan_map_handler))
+        .route("/api/billing/credits", get(credits_get_handler))
+        .route("/api/billing/topup", post(topup_handler))
+        .route("/health", get(|| async { "ok" }))
+        .fallback(static_file_handler)
+        .layer(middleware::from_fn(cors_middleware))
+        .layer(DefaultBodyLimit::max(40 * 1024 * 1024))
+        .with_state(app_state)
+}
+
+fn error_response(status: StatusCode, message: impl ToString) -> Response {
+    (status, Json(json!({ "error": message.to_string() }))).into_response()
+}
+
+async fn cors_middleware(request: Request<Body>, next: Next) -> Response {
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let origin_allowed = cors_origin_allowed(&origin);
+    if request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_cors(
+            response.headers_mut(),
+            origin_allowed.then_some(origin.as_str()),
+        );
+        return response;
+    }
+    let mut response = next.run(request).await;
+    apply_cors(
+        response.headers_mut(),
+        origin_allowed.then_some(origin.as_str()),
+    );
+    response
+}
+
+fn cors_origin_allowed(origin: &str) -> bool {
+    if origin.is_empty() {
+        return true;
+    }
+    let origin_lower = origin.to_lowercase();
+    if origin_lower.starts_with("http://localhost")
+        || origin_lower.starts_with("http://127.0.0.1")
+        || origin_lower.starts_with("https://localhost")
+        || origin_lower.starts_with("capacitor://")
+        || origin_lower.starts_with("ionic://")
+        || origin_lower.ends_with(".github.io")
+        || origin_lower.contains(".fly.dev")
+    {
+        return true;
+    }
+    if let Ok(extra_origins) = std::env::var("CORS_ORIGINS") {
+        return extra_origins.split(',').any(|entry| entry.trim() == origin);
+    }
+    false
+}
+
+fn apply_cors(headers: &mut HeaderMap, origin: Option<&str>) {
+    let allow_origin = origin.unwrap_or("*");
+    if let Ok(header_value) = HeaderValue::from_str(allow_origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, header_value);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("content-type, authorization"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("86400"),
+    );
+}
+
+async fn static_file_handler(State(app_state): State<AppState>, uri: Uri) -> Response {
+    let relative_path = uri.path().trim_start_matches('/');
+    let relative_path = if relative_path.is_empty() {
+        "index.html"
+    } else {
+        relative_path
+    };
+    if relative_path.contains("..") {
+        return error_response(StatusCode::BAD_REQUEST, "bad path");
+    }
+    match tokio::fs::read(app_state.static_dir.join(relative_path)).await {
+        Ok(bytes) => {
+            let content_type = match relative_path.rsplit('.').next().unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" => "text/javascript",
+                "css" => "text/css",
+                "svg" => "image/svg+xml",
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "json" => "application/json",
+                _ => "application/octet-stream",
+            };
+            Response::builder()
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(bytes))
+                .unwrap()
+        }
+        Err(_) => error_response(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+async fn route_handler(
+    State(app_state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let scenario = query
+        .get("scenario")
+        .cloned()
+        .unwrap_or_else(|| "park".into());
+    let default_coordinates = match scenario.as_str() {
+        "ski" => (36.69800, 137.83300),
+        "forest" => (35.78700, 139.02950),
+        "subway" => (35.68925, 139.70010),
+        "scan" => (35.71737, 139.97467),
+        _ => (35.66905, 139.69850),
+    };
+    let latitude = query
+        .get("lat")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default_coordinates.0);
+    let longitude = query
+        .get("lon")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default_coordinates.1);
+    let require_step_free = query
+        .get("step_free")
+        .map(|value| value == "1" || value == "true");
+    let max_difficulty = query
+        .get("max_difficulty")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let destination_id = query.get("to").cloned();
+    let origin_id = query.get("from").cloned();
+
+    let database = app_state.database.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        graph::route_with_options(
+            &database,
+            &scenario,
+            latitude,
+            longitude,
+            require_step_free,
+            max_difficulty.as_deref(),
+            destination_id.as_deref(),
+            origin_id.as_deref(),
+        )
+    })
+    .await;
+
+    match result {
+        Ok(Ok(json_body)) => Json(json_body).into_response(),
+        Ok(Err(message)) => error_response(StatusCode::NOT_FOUND, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("route task: {join_error}"),
+        ),
+    }
+}
+
+async fn credits_get_handler(State(app_state): State<AppState>) -> Json<JsonValue> {
+    Json(json!({ "credits": *app_state.credits.lock().unwrap() }))
+}
+
+#[derive(Deserialize)]
+struct TopUpRequest {
+    credits: Option<i64>,
+}
+
+async fn topup_handler(
+    State(app_state): State<AppState>,
+    body: Option<Json<TopUpRequest>>,
+) -> Json<JsonValue> {
+    let credits_to_add = body
+        .and_then(|payload| payload.0.credits)
+        .unwrap_or(10)
+        .clamp(1, 1000);
+    let mut credits = app_state.credits.lock().unwrap();
+    *credits += credits_to_add;
+    app_state.save_credits(*credits);
+    Json(json!({ "credits": *credits, "added": credits_to_add, "stub": true }))
+}
+
+async fn list_maps_handler(State(app_state): State<AppState>) -> Response {
+    let database = app_state.database.clone();
+    let result = tokio::task::spawn_blocking(move || graph::list_map_records(&database)).await;
+    match result {
+        Ok(Ok(maps)) => Json(json!({ "maps": maps })).into_response(),
+        Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("list maps task: {join_error}"),
+        ),
+    }
+}
+
+async fn get_map_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+) -> Response {
+    let database = app_state.database.clone();
+    let result =
+        tokio::task::spawn_blocking(move || graph::load_map_record_and_graph(&database, &map_id))
+            .await;
+    match result {
+        Ok(Ok(Some(payload))) => Json(payload).into_response(),
+        Ok(Ok(None)) => error_response(StatusCode::NOT_FOUND, "map not found"),
+        Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("get map task: {join_error}"),
+        ),
+    }
+}
+
+async fn get_map_image_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+) -> Response {
+    let database = app_state.database.clone();
+    let id_for_query = map_id.clone();
+    let path_result =
+        tokio::task::spawn_blocking(move || graph::get_map_image_path(&database, &id_for_query))
+            .await;
+
+    let relative_path = match path_result {
+        Ok(Ok(Some(path))) => path,
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map image not found"),
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("get image task: {join_error}"),
+            );
+        }
+    };
+
+    if relative_path.contains("..") {
+        return error_response(StatusCode::BAD_REQUEST, "invalid stored image path");
+    }
+
+    let disk_path = app_state.data_dir.join(&relative_path);
+    match tokio::fs::read(&disk_path).await {
+        Ok(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "public, max-age=3600")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => error_response(StatusCode::NOT_FOUND, "map image file missing on disk"),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct RefreshPoisRequest {
+    vlm_url: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+    vlm_fixture: Option<JsonValue>,
+    snap_threshold_px: Option<f64>,
+}
+
+struct RefreshPoisOutcome {
+    map_id: String,
+    vlm_status: &'static str,
+    vlm_detail: String,
+    refresh: graph::PoiRefreshResult,
+    elapsed_ms: f64,
+}
+
+async fn run_vlm_poi_refresh(
+    app_state: &AppState,
+    map_id: &str,
+    options: RefreshPoisRequest,
+) -> Result<RefreshPoisOutcome, Response> {
+    let started = Instant::now();
+    let database = app_state.database.clone();
+    let map_id_lookup = map_id.to_string();
+    let mut map_record = tokio::task::spawn_blocking(move || graph::load_map_record(&database, &map_id_lookup))
+        .await
+        .map_err(|join_error| {
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("load map record task: {join_error}"),
+            )
+        })?
+        .map_err(|message| error_response(StatusCode::INTERNAL_SERVER_ERROR, message))?
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::NOT_FOUND,
+                "map record not found (upload/transpose a map image first before refreshing VLM POIs)",
+            )
+        })?;
+
+    if map_record.image_path.trim().is_empty() {
+        return Err(error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "map record has no stored image path",
+        ));
+    }
+    if map_record.image_path.contains("..") {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid stored image path",
+        ));
+    }
+
+    let disk_path = app_state.data_dir.join(&map_record.image_path);
+    let image_bytes = tokio::fs::read(&disk_path).await.map_err(|_| {
+        error_response(StatusCode::NOT_FOUND, "map image file missing on disk")
+    })?;
+
+    if map_record.image_width == 0 || map_record.image_height == 0 {
+        let bytes_for_dimensions = image_bytes.clone();
+        let (decoded_width, decoded_height) = tokio::task::spawn_blocking(move || {
+            image::load_from_memory(&bytes_for_dimensions)
+                .map(|img| (img.width() as usize, img.height() as usize))
+                .map_err(|error| format!("decode stored map image: {error}"))
+        })
+        .await
+        .map_err(|join_error| {
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("image decode task: {join_error}"),
+            )
+        })?
+        .map_err(|message| error_response(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+        map_record.image_width = decoded_width;
+        map_record.image_height = decoded_height;
+    }
+
+    let mime_type = if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    };
+    let image_data_url = format!(
+        "data:{mime_type};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&image_bytes)
+    );
+
+    let fixture_plan = match options.vlm_fixture.as_ref() {
+        Some(value) if !value.is_null() => Some(
+            normalize_plan_value(
+                value,
+                map_record.image_width.max(1) as f64,
+                map_record.image_height.max(1) as f64,
+            )
+            .map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?,
+        ),
+        _ => None,
+    };
+
+    let plan_options = crate::plan::PlanOptions {
+        endpoint_override: options.vlm_url,
+        model_override: options.model,
+        api_key: options.api_key,
+        fixture_plan,
+        requested_map_type: Some(map_record.map_type.clone()),
+        timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
+    };
+    let plan_outcome = crate::plan::plan_map_with_fallback(
+        &image_data_url,
+        map_record.image_width as f64,
+        map_record.image_height as f64,
+        &plan_options,
+    )
+    .await;
+
+    if plan_outcome.status == PlanSource::OfflineCvOnly {
+        return Err(error_response(
+            StatusCode::BAD_GATEWAY,
+            format!(
+                "VLM POI refresh failed (existing POIs preserved): {}",
+                plan_outcome.detail
+            ),
+        ));
+    }
+
+    let vlm_status = match plan_outcome.status {
+        PlanSource::Live => "live",
+        PlanSource::Fixture => "fixture",
+        PlanSource::OfflineCvOnly => "offline_cv_only",
+    };
+
+    let database = app_state.database.clone();
+    let map_record_for_db = map_record.clone();
+    let vlm_pois = plan_outcome.plan.pois;
+    let snap_threshold_px = options.snap_threshold_px;
+    let refresh = tokio::task::spawn_blocking(move || {
+        graph::replace_and_snap_map_pois(
+            &database,
+            &map_record_for_db,
+            &vlm_pois,
+            vlm_status,
+            snap_threshold_px,
+        )
+    })
+    .await
+    .map_err(|join_error| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("refresh pois task: {join_error}"),
+        )
+    })?
+    .map_err(|message| error_response(StatusCode::INTERNAL_SERVER_ERROR, message))?;
+
+    Ok(RefreshPoisOutcome {
+        map_id: map_record.id,
+        vlm_status,
+        vlm_detail: plan_outcome.detail,
+        refresh,
+        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+async fn refresh_map_pois_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    let options = if body.iter().all(|byte| byte.is_ascii_whitespace()) {
+        RefreshPoisRequest::default()
+    } else {
+        match serde_json::from_slice::<RefreshPoisRequest>(&body) {
+            Ok(parsed) => parsed,
+            Err(error) => return error_response(StatusCode::BAD_REQUEST, format!("invalid JSON: {error}")),
+        }
+    };
+
+    match run_vlm_poi_refresh(&app_state, &map_id, options).await {
+        Ok(outcome) => Json(json!({
+            "map_id": outcome.map_id,
+            "vlm_status": outcome.vlm_status,
+            "vlm_detail": outcome.vlm_detail,
+            "poi_count": outcome.refresh.pois.len(),
+            "snapped_poi_count": outcome.refresh.snapped_poi_count,
+            "splits_created": outcome.refresh.splits_created,
+            "elapsed_ms": (outcome.elapsed_ms * 100.0).round() / 100.0,
+            "pois": outcome.refresh.pois,
+        }))
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
+#[derive(Deserialize)]
+struct CypherRequest {
+    query: String,
+    #[serde(default)]
+    params: Option<JsonValue>,
+}
+
+async fn map_cypher_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+    Json(payload): Json<CypherRequest>,
+) -> Response {
+    if payload.query.trim().is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "query cannot be empty");
+    }
+
+    if graph::is_refresh_pois_procedure_call(&payload.query) {
+        let options = match payload.params {
+            Some(value) if !value.is_null() => match serde_json::from_value::<RefreshPoisRequest>(value) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid refresh params: {error}"),
+                    );
+                }
+            },
+            _ => RefreshPoisRequest::default(),
+        };
+
+        let outcome = match run_vlm_poi_refresh(&app_state, &map_id, options).await {
+            Ok(outcome) => outcome,
+            Err(response) => return response,
+        };
+
+        let rows: Vec<JsonValue> = outcome
+            .refresh
+            .pois
+            .iter()
+            .map(|poi| {
+                json!({
+                    "id": poi.id,
+                    "poi": poi.name,
+                    "name_en": poi.name_en,
+                    "category": poi.category,
+                    "lat": poi.lat,
+                    "lon": poi.lon,
+                    "junction": poi.snapped_junction_id,
+                    "snap_dist_m": poi.snap_dist_m.map(|distance| (distance * 100.0).round() / 100.0),
+                })
+            })
+            .collect();
+        let row_count = rows.len();
+
+        return Json(json!({
+            "map_id": outcome.map_id,
+            "query": payload.query,
+            "columns": ["id", "poi", "name_en", "category", "lat", "lon", "junction", "snap_dist_m"],
+            "column_types": ["STRING", "STRING", "STRING", "STRING", "FLOAT", "FLOAT", "STRING", "FLOAT"],
+            "rows": rows,
+            "row_count": row_count,
+            "stats": {
+                "nodes_created": row_count + outcome.refresh.splits_created,
+                "relationships_created": outcome.refresh.snapped_poi_count,
+            },
+            "elapsed_ms": (outcome.elapsed_ms * 100.0).round() / 100.0,
+            "refreshed_pois": true,
+            "mutated": true,
+            "vlm_status": outcome.vlm_status,
+            "vlm_detail": outcome.vlm_detail,
+            "pois": outcome.refresh.pois,
+        }))
+        .into_response();
+    }
+
+    let database = app_state.database.clone();
+    let map_id_check = map_id.clone();
+    let exists_check = tokio::task::spawn_blocking(move || {
+        graph::load_map_record_and_graph(&database, &map_id_check)
+    })
+    .await;
+    match exists_check {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map not found"),
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("cypher check task: {join_error}"),
+            );
+        }
+    }
+
+    let database = app_state.database.clone();
+    let cypher_query = payload.query;
+    let params = payload.params;
+    let query_result = tokio::task::spawn_blocking(move || {
+        graph::execute_map_cypher(&database, &map_id, &cypher_query, params)
+    })
+    .await;
+
+    match query_result {
+        Ok(Ok(response_json)) => Json(response_json).into_response(),
+        Ok(Err(message)) => error_response(StatusCode::BAD_REQUEST, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cypher task: {join_error}"),
+        ),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CreateMapJsonBody {
+    #[serde(default)]
+    image_base64: String,
+    #[serde(alias = "pin1_px")]
+    anchor1_px: Option<[f64; 2]>,
+    #[serde(alias = "pin1_gps")]
+    anchor1_gps: Option<[f64; 2]>,
+    #[serde(alias = "pin2_px")]
+    anchor2_px: Option<[f64; 2]>,
+    #[serde(alias = "pin2_gps")]
+    anchor2_gps: Option<[f64; 2]>,
+    scale_m_per_px: Option<f64>,
+    name: Option<String>,
+    map_type: Option<String>,
+    goal: Option<String>,
+    sample: Option<String>,
+    api_key: Option<String>,
+    vlm_url: Option<String>,
+    vlm_fixture: Option<JsonValue>,
+    snap_threshold_px: Option<f64>,
+    img_w: Option<f64>,
+    img_h: Option<f64>,
+}
+
+fn parse_pair_f64(text: &str) -> Result<[f64; 2], String> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('[') {
+        let pair: [f64; 2] =
+            serde_json::from_str(trimmed).map_err(|error| format!("parse pair JSON: {error}"))?;
+        return Ok(pair);
+    }
+    let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+    if parts.len() != 2 {
+        return Err(format!("expected two comma-separated numbers, got '{text}'"));
+    }
+    let first: f64 = parts[0]
+        .parse()
+        .map_err(|error| format!("parse first coordinate: {error}"))?;
+    let second: f64 = parts[1]
+        .parse()
+        .map_err(|error| format!("parse second coordinate: {error}"))?;
+    Ok([first, second])
+}
+
+fn next_map_id() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let sequence = MAP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("map-{seconds}-{sequence}")
+}
+
+fn current_epoch_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn parse_fixture_value(raw: &JsonValue) -> Result<VlmPlan, String> {
+    normalize_plan_value(raw, 1.0, 1.0)
+}
+
+struct ParsedUploadPayload {
+    image_bytes: Vec<u8>,
+    anchor1_px: Option<[f64; 2]>,
+    anchor1_gps: [f64; 2],
+    anchor2_px: Option<[f64; 2]>,
+    anchor2_gps: Option<[f64; 2]>,
+    scale_m_per_px: Option<f64>,
+    name: Option<String>,
+    map_type: Option<String>,
+    goal: Option<String>,
+    api_key: Option<String>,
+    vlm_url: Option<String>,
+    fixture_plan: Option<VlmPlan>,
+    snap_threshold_px: Option<f64>,
+    client_image_width: Option<f64>,
+    client_image_height: Option<f64>,
+}
+
+async fn parse_upload_request(
+    app_state: &AppState,
+    request: Request<Body>,
+) -> Result<ParsedUploadPayload, Response> {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if content_type.starts_with("multipart/form-data") {
+        let mut multipart = Multipart::from_request(request, app_state)
+            .await
+            .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("multipart: {error}")))?;
+
+        let mut image_bytes: Option<Vec<u8>> = None;
+        let mut anchor1_gps: Option<[f64; 2]> = None;
+        let mut anchor2_gps: Option<[f64; 2]> = None;
+        let mut anchor1_px: Option<[f64; 2]> = None;
+        let mut anchor2_px: Option<[f64; 2]> = None;
+        let mut scale_m_per_px: Option<f64> = None;
+        let mut name: Option<String> = None;
+        let mut map_type: Option<String> = None;
+        let mut goal: Option<String> = None;
+        let mut api_key: Option<String> = None;
+        let mut vlm_url: Option<String> = None;
+        let mut fixture_plan: Option<VlmPlan> = None;
+        let mut snap_threshold_px: Option<f64> = None;
+        let mut client_image_width: Option<f64> = None;
+        let mut client_image_height: Option<f64> = None;
+
+        while let Some(field) = multipart
+            .next_field()
+            .await
+            .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("multipart field: {error}")))?
+        {
+            let field_name = field.name().unwrap_or("").to_string();
+            match field_name.as_str() {
+                "image" => {
+                    let bytes = field
+                        .bytes()
+                        .await
+                        .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("image field: {error}")))?;
+                    image_bytes = Some(bytes.to_vec());
+                }
+                "pin1_gps" | "anchor1_gps" => {
+                    let text = field.text().await.unwrap_or_default();
+                    anchor1_gps = Some(parse_pair_f64(&text).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?);
+                }
+                "pin2_gps" | "anchor2_gps" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        anchor2_gps = Some(parse_pair_f64(&text).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?);
+                    }
+                }
+                "pin1_px" | "anchor1_px" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        anchor1_px = Some(parse_pair_f64(&text).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?);
+                    }
+                }
+                "pin2_px" | "anchor2_px" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        anchor2_px = Some(parse_pair_f64(&text).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?);
+                    }
+                }
+                "scale_m_per_px" => {
+                    scale_m_per_px = field.text().await.unwrap_or_default().trim().parse().ok();
+                }
+                "snap_threshold_px" => {
+                    snap_threshold_px = field.text().await.unwrap_or_default().trim().parse().ok();
+                }
+                "img_w" => {
+                    client_image_width = field.text().await.unwrap_or_default().trim().parse().ok();
+                }
+                "img_h" => {
+                    client_image_height = field.text().await.unwrap_or_default().trim().parse().ok();
+                }
+                "name" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        name = Some(text);
+                    }
+                }
+                "map_type" | "sample" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        map_type = Some(text);
+                    }
+                }
+                "goal" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        goal = Some(text);
+                    }
+                }
+                "api_key" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        api_key = Some(text);
+                    }
+                }
+                "vlm_url" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        vlm_url = Some(text);
+                    }
+                }
+                "vlm_fixture" => {
+                    let bytes = field
+                        .bytes()
+                        .await
+                        .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("vlm_fixture: {error}")))?;
+                    if !bytes.is_empty() {
+                        let value: JsonValue = serde_json::from_slice(&bytes)
+                            .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("vlm_fixture JSON: {error}")))?;
+                        fixture_plan = Some(parse_fixture_value(&value).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let image_bytes = image_bytes.ok_or_else(|| {
+            error_response(StatusCode::BAD_REQUEST, "multipart field 'image' is required")
+        })?;
+        let anchor1_gps = anchor1_gps.ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "multipart field 'pin1_gps' or 'anchor1_gps' is required",
+            )
+        })?;
+
+        return Ok(ParsedUploadPayload {
+            image_bytes,
+            anchor1_px,
+            anchor1_gps,
+            anchor2_px,
+            anchor2_gps,
+            scale_m_per_px,
+            name,
+            map_type,
+            goal,
+            api_key,
+            vlm_url,
+            fixture_plan,
+            snap_threshold_px,
+            client_image_width,
+            client_image_height,
+        });
+    }
+
+    let body_bytes = axum::body::to_bytes(request.into_body(), 40 * 1024 * 1024)
+        .await
+        .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("read body: {error}")))?;
+    let json_body: CreateMapJsonBody = serde_json::from_slice(&body_bytes)
+        .map_err(|error| error_response(StatusCode::BAD_REQUEST, format!("invalid JSON: {error}")))?;
+
+    let image_bytes = decode_base64_payload(&json_body.image_base64)
+        .map_err(|error| error_response(StatusCode::BAD_REQUEST, error))?;
+    if image_bytes.is_empty() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "image_base64 must decode to a non-empty image",
+        ));
+    }
+    let anchor1_gps = json_body.anchor1_gps.ok_or_else(|| {
+        error_response(StatusCode::BAD_REQUEST, "anchor1_gps (or pin1_gps) is required")
+    })?;
+    let fixture_plan = match json_body.vlm_fixture.as_ref() {
+        Some(value) if !value.is_null() => {
+            Some(parse_fixture_value(value).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?)
+        }
+        _ => None,
+    };
+
+    Ok(ParsedUploadPayload {
+        image_bytes,
+        anchor1_px: json_body.anchor1_px,
+        anchor1_gps,
+        anchor2_px: json_body.anchor2_px,
+        anchor2_gps: json_body.anchor2_gps,
+        scale_m_per_px: json_body.scale_m_per_px,
+        name: json_body.name,
+        map_type: json_body.map_type.or(json_body.sample),
+        goal: json_body.goal,
+        api_key: json_body.api_key,
+        vlm_url: json_body.vlm_url,
+        fixture_plan,
+        snap_threshold_px: json_body.snap_threshold_px,
+        client_image_width: json_body.img_w,
+        client_image_height: json_body.img_h,
+    })
+}
+
+async fn handle_map_ingest(
+    app_state: AppState,
+    request: Request<Body>,
+    legacy_scan_response: bool,
+) -> Response {
+    {
+        let mut credits = app_state.credits.lock().unwrap();
+        if *credits <= 0 {
+            return error_response(
+                StatusCode::PAYMENT_REQUIRED,
+                "no scan credits left; POST /api/billing/topup",
+            );
+        }
+        *credits -= 1;
+        app_state.save_credits(*credits);
+    }
+
+    let payload = match parse_upload_request(&app_state, request).await {
+        Ok(parsed) => parsed,
+        Err(response) => {
+            app_state.refund_credit();
+            return response;
+        }
+    };
+
+    if payload.anchor2_gps.is_none()
+        && payload
+            .scale_m_per_px
+            .filter(|val| val.is_finite() && *val > 0.0)
+            .is_none()
+    {
+        app_state.refund_credit();
+        if legacy_scan_response {
+            return Json(json!({
+                "engine": "classical+vlm",
+                "needs_pin2": true,
+                "anchor1_px": payload.anchor1_px,
+                "credits_left": *app_state.credits.lock().unwrap(),
+            }))
+            .into_response();
+        }
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "provide anchor2_gps/pin2_gps or scale_m_per_px",
+        );
+    }
+
+    let map_id = next_map_id();
+    let display_name = payload
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| map_id.clone());
+
+    let processed = match process_map_image(ProcessMapRequest {
+        map_id: map_id.clone(),
+        name: display_name.clone(),
+        image_bytes: payload.image_bytes,
+        anchor1_px: payload.anchor1_px,
+        anchor1_gps: payload.anchor1_gps,
+        anchor2_px: payload.anchor2_px,
+        anchor2_gps: payload.anchor2_gps,
+        scale_m_per_px: payload.scale_m_per_px,
+        requested_map_type: payload.map_type,
+        goal: payload.goal,
+        api_key: payload.api_key,
+        vlm_url_override: payload.vlm_url,
+        fixture_plan: payload.fixture_plan,
+        snap_threshold_px: payload.snap_threshold_px,
+        client_image_width: payload.client_image_width,
+        client_image_height: payload.client_image_height,
+        max_processing_side: 1280,
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error_message) => {
+            app_state.refund_credit();
+            return error_response(StatusCode::UNPROCESSABLE_ENTITY, error_message);
+        }
+    };
+
+    let image_rel_path = format!("maps/{}.jpg", processed.map_id);
+    let image_disk_path = app_state.data_dir.join(&image_rel_path);
+    if let Err(error) = tokio::fs::write(&image_disk_path, &processed.work_jpeg_bytes).await {
+        app_state.refund_credit();
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("save map image: {error}"),
+        );
+    }
+
+    let created_at = current_epoch_seconds();
+    let vlm_status_str = match processed.plan_outcome.status {
+        PlanSource::Live => "live",
+        PlanSource::Fixture => "fixture",
+        PlanSource::OfflineCvOnly => "offline_cv_only",
+    };
+
+    let map_record = graph::MapRecord {
+        id: processed.map_id.clone(),
+        name: processed.name.clone(),
+        map_type: processed.map_type.clone(),
+        created_at,
+        image_width: processed.work_width,
+        image_height: processed.work_height,
+        bounds: processed.bounds,
+        transform: processed.transform.clone(),
+        image_path: image_rel_path,
+        vlm_status: vlm_status_str.to_string(),
+        source: "unified-cv-vlm".to_string(),
+    };
+
+    let database = app_state.database.clone();
+    let merged_clone = processed.merged.clone();
+    let persist_result = tokio::task::spawn_blocking(move || {
+        graph::persist_merged_graph(&database, &map_record, &merged_clone)
+    })
+    .await;
+
+    let cypher_diff = match persist_result {
+        Ok(Ok(statements)) => statements,
+        Ok(Err(error_message)) => {
+            app_state.refund_credit();
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, error_message);
+        }
+        Err(join_error) => {
+            app_state.refund_credit();
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("persist map task: {join_error}"),
+            );
+        }
+    };
+
+    let geojson = processed.merged.to_geojson();
+    let snapped_poi_count = processed
+        .merged
+        .pois
+        .iter()
+        .filter(|poi| poi.snapped_junction_id.is_some())
+        .count();
+    let poi_count = processed.merged.pois.len();
+    let junction_count = processed.merged.junctions.len();
+    let edge_count = processed.merged.edges.len();
+
+    let mut all_nodes = Vec::with_capacity(poi_count + junction_count);
+    for poi in &processed.merged.pois {
+        all_nodes.push(json!({
+            "id": poi.id,
+            "name": poi.name,
+            "name_en": poi.name_en,
+            "kind": poi.category,
+            "category": poi.category,
+            "lat": poi.latitude,
+            "lon": poi.longitude,
+            "goal": poi.is_goal,
+            "hidden": false,
+            "label": "POI",
+            "snapped_junction_id": poi.snapped_junction_id,
+        }));
+    }
+    for junction in &processed.merged.junctions {
+        all_nodes.push(json!({
+            "id": junction.id,
+            "name": junction.id,
+            "kind": "junction",
+            "lat": junction.latitude,
+            "lon": junction.longitude,
+            "goal": false,
+            "hidden": true,
+            "label": "Junction",
+            "split": junction.is_split_node,
+        }));
+    }
+
+    let network_edges: Vec<JsonValue> = processed
+        .merged
+        .edges
+        .iter()
+        .map(|edge| {
+            json!({
+                "id": edge.id,
+                "type": edge.edge_type,
+                "from": edge.from_id,
+                "to": edge.to_id,
+                "polyline": edge.polyline_gps,
+                "dist_m": edge.distance_meters.round() as i64,
+                "kind": edge.kind,
+                "difficulty": edge.difficulty,
+                "step_free": edge.is_step_free,
+                "color": edge.color,
+                "bridged": edge.is_bridged,
+                "confidence": edge.confidence,
+            })
+        })
+        .collect();
+
+    let credits_left = *app_state.credits.lock().unwrap();
+    let image_url = format!("/api/maps/{}/image", processed.map_id);
+    let response_status = if legacy_scan_response {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
+
+    let body = json!({
+        "id": processed.map_id,
+        "map_id": processed.map_id,
+        "scenario": processed.map_id,
+        "name": processed.name,
+        "map_type": processed.map_type,
+        "engine": format!("unified-cv+{}", vlm_status_str),
+        "vlm_status": vlm_status_str,
+        "vlm_detail": processed.plan_outcome.detail,
+        "created_at": created_at,
+        "image_width": processed.work_width,
+        "image_height": processed.work_height,
+        "image_url": image_url,
+        "bounds": processed.bounds,
+        "transform": processed.transform,
+        "credits_left": credits_left,
+        "landmarks": poi_count,
+        "junctions": junction_count,
+        "paths": edge_count,
+        "needs_pin2": false,
+        "stats": {
+            "junction_count": junction_count,
+            "poi_count": poi_count,
+            "snapped_poi_count": snapped_poi_count,
+            "unsnapped_poi_count": processed.merged.unsnapped_poi_ids.len(),
+            "edge_count": edge_count,
+            "bridges_added": processed.bridges_added,
+            "bridged_length_px": processed.bridged_length_px,
+            "component_count": processed.component_count,
+        },
+        "geojson": geojson,
+        "graph": {
+            "all_nodes": all_nodes,
+            "network": network_edges,
+        },
+        "network": {
+            "nodes": all_nodes,
+            "edges": network_edges,
+        },
+        "cypher_diff": cypher_diff,
+    });
+
+    (response_status, Json(body)).into_response()
+}
+
+async fn create_map_handler(State(app_state): State<AppState>, request: Request<Body>) -> Response {
+    handle_map_ingest(app_state, request, false).await
+}
+
+async fn scan_map_handler(State(app_state): State<AppState>, request: Request<Body>) -> Response {
+    handle_map_ingest(app_state, request, true).await
+}

@@ -1,97 +1,331 @@
-//! TrailGraph core library: VLM + Classical CV map extraction, pixel-to-GPS affine
-//! transposition, and RelateDB Cypher generation.
+//! TrailGraph core library: Classical CV + VLM map extraction, geodesic
+//! connectivity solving, POI edge-splitting merge, pixel-to-GPS transposition,
+//! and RelateDB persistence + Axum HTTP server.
 
+pub mod classical;
 pub mod graph;
-pub mod skeleton;
+pub mod merge;
+pub mod plan;
+#[cfg(feature = "server")]
+pub mod server;
+pub mod solve;
+pub mod style;
+pub mod trace;
 pub mod vlm;
 
+pub use graph::{haversine, pixel_to_gps, AffineTransform, GeoBounds};
 pub use image;
 
 use base64::Engine;
-use image::imageops::FilterType;
+use classical::{EvidenceParams, ExtractionMode};
+use image::{imageops::FilterType, DynamicImage};
+use merge::{merge_graph, MergeParams, MergedGraph};
+use plan::{plan_map_with_fallback, PlanOptions, PlanOutcome, VlmPlan};
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
-use std::path::Path;
+use solve::{solve, SolveParams, SolvedGraph};
+use style::Legend;
+use trace::{trace, TraceInput, TraceParams};
 
-/// 2D similarity/affine transform mapping pixel `(x, y)` to `(lat, lon)`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AffineTransform {
-    pub origin_px: [f64; 2],
-    pub origin_gps: [f64; 2],
-    /// 2x2 matrix mapping `[dx_px, dy_px]` -> `[d_east_m, d_north_m]`
-    pub scale_rotate: [[f64; 2]; 2],
-    /// Meters per degree of latitude (~111,320 m)
-    pub latitude_scale: f64,
-    /// Meters per degree of longitude (`111,320 * cos(lat)`)
-    pub longitude_scale: f64,
+#[derive(Clone, Debug)]
+pub struct ProcessMapRequest {
+    pub map_id: String,
+    pub name: String,
+    pub image_bytes: Vec<u8>,
+    pub anchor1_px: Option<[f64; 2]>,
+    pub anchor1_gps: [f64; 2],
+    pub anchor2_px: Option<[f64; 2]>,
+    pub anchor2_gps: Option<[f64; 2]>,
+    pub scale_m_per_px: Option<f64>,
+    pub requested_map_type: Option<String>,
+    pub goal: Option<String>,
+    pub api_key: Option<String>,
+    pub vlm_url_override: Option<String>,
+    pub fixture_plan: Option<VlmPlan>,
+    pub snap_threshold_px: Option<f64>,
+    pub client_image_width: Option<f64>,
+    pub client_image_height: Option<f64>,
+    pub max_processing_side: u32,
 }
 
-impl AffineTransform {
-    pub fn apply(&self, px: (f64, f64)) -> (f64, f64) {
-        let dx = px.0 - self.origin_px[0];
-        let dy = px.1 - self.origin_px[1];
-        let d_east = self.scale_rotate[0][0] * dx + self.scale_rotate[0][1] * dy;
-        let d_north = self.scale_rotate[1][0] * dx + self.scale_rotate[1][1] * dy;
-        let lat = self.origin_gps[0] + (d_north / self.latitude_scale);
-        let lon = self.origin_gps[1] + (d_east / self.longitude_scale);
-        (lat, lon)
-    }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProcessedMap {
+    pub map_id: String,
+    pub name: String,
+    pub map_type: String,
+    pub work_width: usize,
+    pub work_height: usize,
+    pub bounds: GeoBounds,
+    pub transform: AffineTransform,
+    pub plan_outcome: PlanOutcome,
+    pub merged: MergedGraph,
+    pub bridges_added: usize,
+    pub bridged_length_px: f32,
+    pub component_count: usize,
+    pub work_jpeg_bytes: Vec<u8>,
 }
 
-/// Calibrate a similarity transform (uniform scale + rotation + translation) from two anchor points.
-pub fn pixel_to_gps(
-    anchor1_px: (f64, f64),
-    anchor1_gps: (f64, f64),
-    anchor2_px: (f64, f64),
-    anchor2_gps: (f64, f64),
-) -> Result<AffineTransform, String> {
-    let dx_px = anchor2_px.0 - anchor1_px.0;
-    let dy_px = anchor2_px.1 - anchor1_px.1;
-    let px_dist_sq = dx_px * dx_px + dy_px * dy_px;
-    if px_dist_sq < 1e-6 {
-        return Err("anchor pixel coordinates must be distinct".into());
+pub fn decode_base64_payload(input: &str) -> Result<Vec<u8>, String> {
+    let payload = match input.split_once(',') {
+        Some((_, body)) if input.starts_with("data:") => body,
+        _ => input,
+    };
+    let clean: String = payload.chars().filter(|character| !character.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(clean.as_bytes())
+        .map_err(|error| format!("decode base64: {error}"))
+}
+
+fn encode_jpeg_bytes(dynamic_image: &DynamicImage) -> Result<Vec<u8>, String> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    dynamic_image
+        .to_rgb8()
+        .write_to(&mut buffer, image::ImageFormat::Jpeg)
+        .map_err(|error| format!("encode jpeg: {error}"))?;
+    Ok(buffer.into_inner())
+}
+
+/// Resize `dynamic_image` so its longest side does not exceed `max_side`, encode as
+/// a JPEG data URL for the VLM, and return `(data_url, vlm_width, vlm_height)`.
+pub fn encode_image_for_vlm(
+    dynamic_image: &DynamicImage,
+    max_side: u32,
+) -> Result<(String, usize, usize), String> {
+    let limit = max_side.max(128);
+    let resized = if dynamic_image.width().max(dynamic_image.height()) > limit {
+        dynamic_image.resize(limit, limit, FilterType::Triangle)
+    } else {
+        dynamic_image.clone()
+    };
+    let (vlm_width, vlm_height) = (resized.width() as usize, resized.height() as usize);
+    let jpeg_bytes = encode_jpeg_bytes(&resized)?;
+    let data_url = format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes)
+    );
+    Ok((data_url, vlm_width, vlm_height))
+}
+
+/// Run the full unified TrailGraph pipeline on an uploaded image:
+/// decode -> optional resize -> VLM plan (or fixture/offline fallback) ->
+/// classical evidence -> trace -> style -> geodesic solve -> GPS calibration ->
+/// POI edge-splitting merge.
+pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMap, String> {
+    let decoded_image = image::load_from_memory(&request.image_bytes)
+        .map_err(|error| format!("decode image bytes: {error}"))?;
+    let (original_width, original_height) = (decoded_image.width(), decoded_image.height());
+    let max_side_limit = request.max_processing_side.max(128);
+    let longest_side = original_width.max(original_height);
+    let work_image = if longest_side > max_side_limit {
+        decoded_image.resize(max_side_limit, max_side_limit, FilterType::Triangle)
+    } else {
+        decoded_image
+    };
+    let rgb_image = work_image.to_rgb8();
+    let (work_width, work_height) = (rgb_image.width() as usize, rgb_image.height() as usize);
+
+    // Map client anchor coordinates into working-image pixel coordinates.
+    let ref_width = request
+        .client_image_width
+        .filter(|value| value.is_finite() && *value > 1.0)
+        .unwrap_or(original_width as f64);
+    let ref_height = request
+        .client_image_height
+        .filter(|value| value.is_finite() && *value > 1.0)
+        .unwrap_or(original_height as f64);
+    let scale_x = work_width as f64 / ref_width;
+    let scale_y = work_height as f64 / ref_height;
+
+    let work_jpeg_bytes = encode_jpeg_bytes(&work_image)?;
+    let image_data_url = format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&work_jpeg_bytes)
+    );
+
+    let plan_options = PlanOptions {
+        endpoint_override: request.vlm_url_override.clone(),
+        model_override: None,
+        api_key: request.api_key.clone(),
+        fixture_plan: request.fixture_plan.clone(),
+        requested_map_type: request.requested_map_type.clone(),
+        timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
+    };
+    let plan_outcome = plan_map_with_fallback(
+        &image_data_url,
+        work_width as f64,
+        work_height as f64,
+        &plan_options,
+    )
+    .await;
+
+    let requested_mode = plan_outcome
+        .plan
+        .resolved_extraction_mode(request.requested_map_type.as_deref());
+
+    let anchor1_work_px = request
+        .anchor1_px
+        .map(|[px, py]| [px * scale_x, py * scale_y])
+        .or_else(|| {
+            plan_outcome
+                .plan
+                .you_are_here
+                .map(|[nx, ny]| [nx * work_width as f64, ny * work_height as f64])
+        })
+        .unwrap_or([0.25 * work_width as f64, 0.5 * work_height as f64]);
+    let anchor1_gps = (request.anchor1_gps[0], request.anchor1_gps[1]);
+
+    let (anchor2_work_px, anchor2_gps) = match (
+        request.anchor2_px,
+        request.anchor2_gps,
+        request
+            .scale_m_per_px
+            .filter(|meters| meters.is_finite() && *meters > 0.0),
+    ) {
+        (Some([px, py]), Some(gps), _) => ([px * scale_x, py * scale_y], (gps[0], gps[1])),
+        (None, Some(gps), _) => ([0.75 * work_width as f64, 0.5 * work_height as f64], (gps[0], gps[1])),
+        (_, _, Some(meters_per_pixel)) => {
+            let adjusted_mpp = meters_per_pixel / scale_x.max(1e-6);
+            let delta_x = 100.0;
+            let delta_lon = delta_x * adjusted_mpp
+                / (111_320.0 * anchor1_gps.0.to_radians().cos().max(1e-4));
+            (
+                [anchor1_work_px[0] + delta_x, anchor1_work_px[1]],
+                (anchor1_gps.0, anchor1_gps.1 + delta_lon),
+            )
+        }
+        _ => {
+            return Err("needs_pin2: provide anchor2_px + anchor2_gps or scale_m_per_px".to_string());
+        }
+    };
+
+    let transform = pixel_to_gps(
+        (anchor1_work_px[0], anchor1_work_px[1]),
+        anchor1_gps,
+        (anchor2_work_px[0], anchor2_work_px[1]),
+        anchor2_gps,
+    )?;
+    let bounds = transform.image_bounds(work_width as f64, work_height as f64);
+
+    // Run classical evidence + trace + style + solve on a blocking worker thread.
+    let map_bbox = plan_outcome.plan.map_bbox;
+    let plan_legend = plan_outcome.plan.to_style_legend();
+    let solved_and_mode = tokio::task::spawn_blocking(move || {
+        let mut outside = vec![false; work_width * work_height];
+        if let Some([xmin, ymin, xmax, ymax]) = map_bbox {
+            let bx0 = (xmin * work_width as f64).floor().max(0.0) as usize;
+            let by0 = (ymin * work_height as f64).floor().max(0.0) as usize;
+            let bx1 = (xmax * work_width as f64).ceil().min(work_width as f64) as usize;
+            let by1 = (ymax * work_height as f64).ceil().min(work_height as f64) as usize;
+            for y in 0..work_height {
+                for x in 0..work_width {
+                    if x < bx0 + 3 || x + 3 >= bx1 || y < by0 + 3 || y + 3 >= by1 {
+                        outside[y * work_width + x] = true;
+                    }
+                }
+            }
+        }
+
+        let evidence_params = EvidenceParams {
+            mode: requested_mode,
+            ..Default::default()
+        };
+        let evidence = classical::compute(
+            rgb_image.as_raw(),
+            work_width,
+            work_height,
+            &outside,
+            &evidence_params,
+        );
+        let max_side = work_width.max(work_height) as f32;
+        let trace_params = TraceParams {
+            min_component_px: 24,
+            spur_len: (max_side / 60.0).max(8.0),
+            min_island_len: (max_side / 28.0).max(12.0),
+            ..Default::default()
+        };
+        let traced = trace(
+            &TraceInput {
+                w: work_width,
+                h: work_height,
+                centerline: &evidence.centerline,
+                road_like: &evidence.road_like,
+                text: &evidence.text,
+                outside: &evidence.excluded,
+            },
+            &trace_params,
+        );
+        let active_legend = plan_legend.or_else(|| {
+            (evidence.resolved_mode == ExtractionMode::Ski).then(Legend::ski_convention)
+        });
+        let styles = style::classify(&traced, &evidence, active_legend.as_ref());
+        let solved: SolvedGraph = solve(&traced, &styles, &evidence, &SolveParams::default());
+        (solved, evidence.resolved_mode)
+    })
+    .await
+    .map_err(|error| format!("CV pipeline task failed: {error}"))?;
+
+    let (solved, resolved_mode) = solved_and_mode;
+    let mut merge_params = MergeParams::for_image_dimensions(work_width, work_height);
+    if let Some(custom_snap) = request.snap_threshold_px.filter(|val| *val > 0.0) {
+        merge_params.snap_threshold_px = custom_snap;
     }
 
-    let mid_lat_rad = ((anchor1_gps.0 + anchor2_gps.0) * 0.5).to_radians();
-    let latitude_scale = 111_320.0;
-    let longitude_scale = 111_320.0 * mid_lat_rad.cos().max(1e-4);
+    let merged = merge_graph(
+        &request.map_id,
+        &solved,
+        &plan_outcome.plan,
+        &transform,
+        resolved_mode,
+        request.goal.as_deref(),
+        &merge_params,
+    );
 
-    let d_east = (anchor2_gps.1 - anchor1_gps.1) * longitude_scale;
-    let d_north = (anchor2_gps.0 - anchor1_gps.0) * latitude_scale;
+    let resolved_map_type = match resolved_mode {
+        ExtractionMode::Ski => "ski",
+        ExtractionMode::Town => "town",
+        ExtractionMode::Station => "station",
+        ExtractionMode::General | ExtractionMode::Auto => {
+            if plan_outcome.plan.map_type.is_empty() {
+                "general"
+            } else {
+                plan_outcome.plan.map_type.as_str()
+            }
+        }
+    }
+    .to_string();
 
-    // Solve similarity matrix [[a, -b], [b, a]] * [dx_px, dy_px]^T = [d_east, d_north]^T
-    let a = (d_east * dx_px + d_north * dy_px) / px_dist_sq;
-    let b = (d_north * dx_px - d_east * dy_px) / px_dist_sq;
-
-    Ok(AffineTransform {
-        origin_px: [anchor1_px.0, anchor1_px.1],
-        origin_gps: [anchor1_gps.0, anchor1_gps.1],
-        scale_rotate: [[a, -b], [b, a]],
-        latitude_scale,
-        longitude_scale,
+    Ok(ProcessedMap {
+        map_id: request.map_id,
+        name: request.name,
+        map_type: resolved_map_type,
+        work_width,
+        work_height,
+        bounds,
+        transform,
+        plan_outcome,
+        merged,
+        bridges_added: solved.bridges_added,
+        bridged_length_px: solved.bridged_length_px,
+        component_count: solved.component_count,
+        work_jpeg_bytes,
     })
 }
 
 /// Encode an image file as a base64 JPEG resized to `max_dim` on its longest side,
 /// returning `(base64_jpeg, original_width, original_height)`.
-pub fn encode_vlm_image<P: AsRef<Path>>(
+pub fn encode_vlm_image<P: AsRef<std::path::Path>>(
     path: P,
     max_dim: u32,
 ) -> Result<(String, u32, u32), String> {
-    let img = image::open(&path).map_err(|e| format!("open image: {e}"))?;
-    let (orig_w, orig_h) = (img.width(), img.height());
-    let resized = if orig_w.max(orig_h) > max_dim {
-        img.resize(max_dim, max_dim, FilterType::Triangle)
+    let loaded_image = image::open(&path).map_err(|error| format!("open image: {error}"))?;
+    let (orig_width, orig_height) = (loaded_image.width(), loaded_image.height());
+    let resized = if orig_width.max(orig_height) > max_dim {
+        loaded_image.resize(max_dim, max_dim, FilterType::Triangle)
     } else {
-        img
+        loaded_image
     };
-    let mut buf = Cursor::new(Vec::new());
-    resized
-        .to_rgb8()
-        .write_to(&mut buf, image::ImageFormat::Jpeg)
-        .map_err(|e| format!("encode jpeg: {e}"))?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
-    Ok((b64, orig_w, orig_h))
+    let bytes = encode_jpeg_bytes(&resized)?;
+    let encoded_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok((encoded_base64, orig_width, orig_height))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,9 +344,9 @@ pub struct TranspositionResult {
     pub cypher: Vec<String>,
 }
 
-/// End-to-end helper: extract traversable graph from a map image file, project to GPS,
-/// and emit RelateDB Cypher statements.
-pub async fn transpose_map_from_file<P: AsRef<Path>>(
+/// Legacy compatibility helper: extract traversable graph from a map image file,
+/// project to GPS, and emit Cypher statements.
+pub async fn transpose_map_from_file<P: AsRef<std::path::Path>>(
     path: P,
     anchor1_px: [f64; 2],
     anchor1_gps: [f64; 2],
@@ -121,15 +355,16 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
     goal: Option<String>,
 ) -> Result<TranspositionResult, String> {
     let path_ref = path.as_ref();
-    let (image_base64, orig_w, orig_h) = if path_ref.extension().is_some_and(|e| e == "svg") {
-        let raw = std::fs::read(path_ref).map_err(|e| format!("read svg: {e}"))?;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
-        (format!("data:image/svg+xml;base64,{b64}"), 1000, 1000)
-    } else {
-        encode_vlm_image(path_ref, 896)?
-    };
+    let (image_base64, orig_width, orig_height) =
+        if path_ref.extension().is_some_and(|ext| ext == "svg") {
+            let raw = std::fs::read(path_ref).map_err(|error| format!("read svg: {error}"))?;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+            (format!("data:image/svg+xml;base64,{encoded}"), 1000, 1000)
+        } else {
+            encode_vlm_image(path_ref, 896)?
+        };
 
-    let req = vlm::ScanRequest {
+    let scan_request = vlm::ScanRequest {
         image_base64,
         anchor1_px: Some(anchor1_px),
         anchor1_gps,
@@ -138,12 +373,12 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
         scale_m_per_px: None,
         goal,
         api_key: None,
-        img_w: Some(orig_w as f64),
-        img_h: Some(orig_h as f64),
+        img_w: Some(orig_width as f64),
+        img_h: Some(orig_height as f64),
         sample: None,
     };
 
-    let extraction = vlm::call_vlm(&req, orig_w as f64, orig_h as f64).await?;
+    let extraction = vlm::call_vlm(&scan_request, orig_width as f64, orig_height as f64).await?;
     let transform = pixel_to_gps(
         (anchor1_px[0], anchor1_px[1]),
         (anchor1_gps[0], anchor1_gps[1]),
@@ -154,57 +389,57 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
     let mut nodes = Vec::new();
     let mut cypher = Vec::new();
 
-    for lm in &extraction.landmarks {
-        let (lat, lon) = transform.apply((lm.x, lm.y));
-        let lm_name = lm.name.clone().unwrap_or_else(|| lm.id.clone());
-        let lm_kind = lm.kind.as_deref().unwrap_or("waypoint");
+    for landmark in &extraction.landmarks {
+        let (latitude, longitude) = transform.apply((landmark.x, landmark.y));
+        let landmark_name = landmark.name.clone().unwrap_or_else(|| landmark.id.clone());
+        let landmark_kind = landmark.kind.as_deref().unwrap_or("waypoint");
         nodes.push(GeoNode {
-            id: lm.id.clone(),
-            name: lm_name.clone(),
-            kind: lm_kind.to_string(),
-            lat,
-            lon,
+            id: landmark.id.clone(),
+            name: landmark_name.clone(),
+            kind: landmark_kind.to_string(),
+            lat: latitude,
+            lon: longitude,
         });
-        let esc_name = lm_name.replace('\'', "\\'");
+        let escaped_name = landmark_name.replace('\'', "\\'");
         cypher.push(format!(
             "MERGE (n:Landmark {{id: '{}'}}) SET n.name = '{}', n.type = '{}', n.lat = {:.7}, n.lon = {:.7};",
-            lm.id, esc_name, lm_kind, lat, lon
+            landmark.id, escaped_name, landmark_kind, latitude, longitude
         ));
     }
 
-    for j in &extraction.junctions {
-        let (lat, lon) = transform.apply((j.x, j.y));
+    for junction in &extraction.junctions {
+        let (latitude, longitude) = transform.apply((junction.x, junction.y));
         nodes.push(GeoNode {
-            id: j.id.clone(),
-            name: j.id.clone(),
+            id: junction.id.clone(),
+            name: junction.id.clone(),
             kind: "junction".into(),
-            lat,
-            lon,
+            lat: latitude,
+            lon: longitude,
         });
         cypher.push(format!(
             "MERGE (j:Junction {{id: '{}'}}) SET j.lat = {:.7}, j.lon = {:.7};",
-            j.id, lat, lon
+            junction.id, latitude, longitude
         ));
     }
 
-    for p in &extraction.paths {
-        let gps_pts: Vec<[f64; 2]> = p
+    for path_segment in &extraction.paths {
+        let gps_waypoints: Vec<f64> = path_segment
             .points
             .as_deref()
             .unwrap_or(&[])
             .iter()
-            .map(|&[x, y]| {
-                let (lat, lon) = transform.apply((x, y));
-                [lat, lon]
+            .flat_map(|&[pixel_x, pixel_y]| {
+                let (latitude, longitude) = transform.apply((pixel_x, pixel_y));
+                [latitude, longitude]
             })
             .collect();
-        let pts_json = serde_json::to_string(&gps_pts).unwrap_or_else(|_| "[]".into());
-        let kind = p.kind.as_deref().unwrap_or("path");
-        let difficulty = p.difficulty.as_deref().unwrap_or("easy");
-        let step_free = p.step_free.unwrap_or(true);
+        let points_json = serde_json::to_string(&gps_waypoints).unwrap_or_else(|_| "[]".into());
+        let kind = path_segment.kind.as_deref().unwrap_or("path");
+        let difficulty = path_segment.difficulty.as_deref().unwrap_or("easy");
+        let step_free = path_segment.step_free.unwrap_or(true);
         cypher.push(format!(
-            "MATCH (a {{id: '{}'}}), (b {{id: '{}'}}) MERGE (a)-[r:PATH {{kind: '{}'}}]->(b) SET r.difficulty = '{}', r.step_free = {}, r.waypoints = '{}';",
-            p.from, p.to, kind, difficulty, step_free, pts_json
+            "MATCH (a {{id: '{}'}}), (b {{id: '{}'}}) MERGE (a)-[r:PATH {{kind: '{}'}}]->(b) SET r.difficulty = '{}', r.step_free = {}, r.mid = {};",
+            path_segment.from, path_segment.to, kind, difficulty, step_free, points_json
         ));
     }
 
@@ -213,4 +448,35 @@ pub async fn transpose_map_from_file<P: AsRef<Path>>(
         nodes,
         cypher,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_to_gps_inverse_and_bounds_round_trip() {
+        let anchor1_px = (185.0, 300.0);
+        let anchor1_gps = (35.7195830, 139.9730083);
+        let anchor2_px = (1400.0, 265.0);
+        let anchor2_gps = (35.7199986, 139.9950461);
+
+        let transform = pixel_to_gps(anchor1_px, anchor1_gps, anchor2_px, anchor2_gps)
+            .expect("distinct anchors");
+        let recovered_1 = transform.apply(anchor1_px);
+        let recovered_2 = transform.apply(anchor2_px);
+        assert!(haversine(recovered_1, anchor1_gps) < 0.01);
+        assert!(haversine(recovered_2, anchor2_gps) < 0.01);
+
+        let back_pixel = transform.inverse(recovered_2);
+        assert!((back_pixel.0 - anchor2_px.0).abs() < 1e-4);
+        assert!((back_pixel.1 - anchor2_px.1).abs() < 1e-4);
+
+        let mpp = transform.meters_per_pixel();
+        assert!(mpp > 0.5 && mpp < 5.0, "unexpected meters/pixel: {mpp}");
+
+        let bounds = transform.image_bounds(1580.0, 1030.0);
+        assert!(bounds.min_lat < bounds.center_lat && bounds.center_lat < bounds.max_lat);
+        assert!(bounds.min_lon < bounds.center_lon && bounds.center_lon < bounds.max_lon);
+    }
 }

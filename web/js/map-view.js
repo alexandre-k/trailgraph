@@ -138,6 +138,36 @@ export function showPhotoOverlay(imageUrl, pixel1, gps1, pixel2, gps2, imgW, img
   }
 }
 
+export function showBoundsPhotoOverlay(imageUrl, bounds) {
+  clearPhotoOverlay();
+  if (
+    !imageUrl ||
+    !bounds ||
+    typeof bounds.min_lat !== "number" ||
+    typeof bounds.max_lat !== "number" ||
+    typeof bounds.min_lon !== "number" ||
+    typeof bounds.max_lon !== "number"
+  ) {
+    return false;
+  }
+  try {
+    const latLngBounds = L.latLngBounds(
+      [bounds.min_lat, bounds.min_lon],
+      [bounds.max_lat, bounds.max_lon],
+    );
+    appState.photoOverlay = L.imageOverlay(imageUrl, latLngBounds, {
+      opacity: appState.photoOpacity,
+      pane: "photo",
+      interactive: false,
+    }).addTo(map);
+    map.fitBounds(latLngBounds.pad(0.12));
+    return true;
+  } catch (error) {
+    console.warn("bounds photo overlay failed", error);
+    return false;
+  }
+}
+
 export function clearPhotoOverlay() {
   if (appState.photoOverlay) {
     map.removeLayer(appState.photoOverlay);

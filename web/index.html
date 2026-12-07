@@ -61,6 +61,39 @@
     #transpose-view { display: none; flex-direction: column; }
     #transpose-view.open { display: flex; flex-direction: column; }
     .leaflet-top.leaflet-left { display: none; }
+    .cypher-route-glow-halo {
+      filter: drop-shadow(0 0 12px rgba(0, 245, 255, 0.55));
+    }
+    .cypher-route-glow-core {
+      filter: drop-shadow(0 0 8px #00f5ff);
+    }
+    @keyframes trailgraph-pulse-ring {
+      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 245, 255, 0.65); }
+      70% { transform: scale(1.06); box-shadow: 0 0 0 12px rgba(0, 245, 255, 0); }
+      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(0, 245, 255, 0); }
+    }
+    .route-endpoint-marker {
+      width: 26px;
+      height: 26px;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 12px;
+      border: 2.5px solid #ffffff;
+      animation: trailgraph-pulse-ring 1.9s ease-out infinite;
+    }
+    .route-endpoint-start {
+      background: #00f5ff;
+      color: #0f172a;
+      box-shadow: 0 0 12px rgba(0, 245, 255, 0.85);
+    }
+    .route-endpoint-end {
+      background: #f97316;
+      color: #ffffff;
+      box-shadow: 0 0 12px rgba(249, 115, 22, 0.85);
+    }
   </style>
 </head>
 <body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
@@ -87,23 +120,52 @@
           <button id="btn-mode-map" type="button" class="px-2.5 py-1 rounded-md text-ink-muted font-label text-label-sm">Map</button>
           <button id="btn-mode-sat" type="button" class="px-2.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border">Sat</button>
         </div>
-        <button id="btn-live-gps" type="button" aria-pressed="false" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-muted font-label text-label-sm">
-          <span id="live-gps-dot" class="w-1.5 h-1.5 rounded-full bg-ink-muted inline-block" aria-hidden="true"></span>
-          <span id="live-gps-label">Live GPS</span>
-        </button>
+        <div class="flex items-center gap-1.5">
+          <select id="filter-difficulty" aria-label="Max difficulty filter" class="px-2 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-secondary font-label text-label-sm focus:border-accent-cyan focus:outline-none">
+            <option value="">All Grades</option>
+            <option value="beginner">Beginner</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="expert">Expert</option>
+          </select>
+          <label class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-secondary font-label text-label-sm cursor-pointer">
+            <input id="filter-step-free" type="checkbox" class="rounded bg-slate-surface border-slate-border text-accent-cyan focus:ring-0" />
+            <span>Step-free</span>
+          </label>
+          <button id="btn-live-gps" type="button" aria-pressed="false" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-muted font-label text-label-sm">
+            <span id="live-gps-dot" class="w-1.5 h-1.5 rounded-full bg-ink-muted inline-block" aria-hidden="true"></span>
+            <span id="live-gps-label">Live GPS</span>
+          </button>
+        </div>
       </div>
     </header>
 
     <div class="absolute bottom-4 left-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-none">
-      <div id="cypher-drawer" class="hidden p-3 rounded-xl bg-slate-deep/95 backdrop-blur-md border border-slate-border shadow-2xl flex flex-col gap-2 pointer-events-auto">
+      <div id="cypher-drawer" class="hidden p-3 rounded-xl bg-slate-deep/95 backdrop-blur-md border border-slate-border shadow-2xl flex flex-col gap-2 pointer-events-auto max-h-[55vh] overflow-y-auto">
         <div class="flex items-center justify-between gap-2">
           <span class="font-label text-label-sm text-ink-secondary">RelateDB Cypher Query</span>
-          <button id="btn-copy-cypher" type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-accent-cyan font-label text-label-sm">
-            <span class="material-symbols-outlined text-[13px]" aria-hidden="true">content_copy</span>
-            <span id="copy-label">Copy</span>
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-run-cypher" type="button" class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-accent-cyan text-slate-deep font-label text-label-sm hover:opacity-95">
+              <span class="material-symbols-outlined text-[13px]" aria-hidden="true">play_arrow</span>
+              <span>Run Query</span>
+            </button>
+            <button id="btn-copy-cypher" type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-accent-cyan font-label text-label-sm">
+              <span class="material-symbols-outlined text-[13px]" aria-hidden="true">content_copy</span>
+              <span id="copy-label">Copy</span>
+            </button>
+          </div>
         </div>
-        <pre id="cypher-out" class="font-mono text-mono-sm text-accent-cyan whitespace-pre-wrap break-all">MATCH (u:GPS)-[:PATH_TO*1..3]-&gt;(p:POI) RETURN u, p</pre>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" data-cypher-preset="snapped" class="px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-ink-secondary hover:text-ink-primary font-mono text-mono-sm">Snapped POIs</button>
+          <button type="button" data-cypher-preset="gpsRoute" class="px-2 py-0.5 rounded bg-slate-surface border border-accent-cyan/50 text-accent-cyan hover:border-accent-cyan font-mono text-mono-sm">GPS → POI</button>
+          <button type="button" data-cypher-preset="shortest" class="px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-ink-secondary hover:text-ink-primary font-mono text-mono-sm">Shortest Path</button>
+          <button type="button" data-cypher-preset="runs" class="px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-ink-secondary hover:text-ink-primary font-mono text-mono-sm">Trail Edges</button>
+          <button type="button" data-cypher-preset="summary" class="px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-ink-secondary hover:text-ink-primary font-mono text-mono-sm">Node Counts</button>
+          <button type="button" data-cypher-preset="refreshPois" class="px-2 py-0.5 rounded bg-slate-surface border border-accent-cyan/50 text-accent-cyan hover:border-accent-cyan font-mono text-mono-sm">Refresh VLM POIs</button>
+          <button type="button" data-cypher-preset="createPoi" class="px-2 py-0.5 rounded bg-slate-surface border border-gps-emerald/50 text-gps-emerald hover:border-gps-emerald font-mono text-mono-sm">Create POI</button>
+        </div>
+        <textarea id="cypher-input" rows="3" aria-label="Cypher query input" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-surface border border-slate-border font-mono text-mono-sm text-accent-cyan focus:border-accent-cyan focus:outline-none">MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi, p.category AS category, p.lat AS lat, p.lon AS lon, j.id AS junction</textarea>
+        <pre id="cypher-out" class="font-mono text-mono-sm text-ink-muted whitespace-pre-wrap break-all">CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)</pre>
+        <div id="cypher-results" class="hidden rounded-lg bg-slate-surface/80 border border-slate-border p-2 font-mono text-mono-sm text-ink-secondary max-h-40 overflow-y-auto"></div>
       </div>
       <div id="status-line" class="hidden px-2.5 py-1 rounded-lg bg-slate-deep/80 backdrop-blur-sm border border-slate-border text-ink-muted font-mono text-mono-sm pointer-events-auto"></div>
       <div class="flex items-center justify-between gap-2 pointer-events-auto">
@@ -159,6 +221,15 @@
           </label>
         </div>
         <p id="photo-status" class="font-mono text-mono-sm text-ink-muted px-0.5">No image yet</p>
+        <div class="grid grid-cols-3 gap-2 pt-1">
+          <input id="map-name" type="text" placeholder="Map name (e.g. Hakuba Ski)" aria-label="Map name" class="col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-surface border border-slate-border text-ink-primary placeholder-ink-muted font-body text-body-sm focus:border-accent-cyan focus:outline-none" />
+          <select id="map-type" aria-label="Map type" class="px-2 py-1.5 rounded-lg bg-slate-surface border border-slate-border text-ink-primary font-label text-label-sm focus:border-accent-cyan focus:outline-none">
+            <option value="auto">Auto</option>
+            <option value="ski">Ski</option>
+            <option value="town">Town</option>
+            <option value="station">Station</option>
+          </select>
+        </div>
       </section>
 
       <section class="p-3 flex flex-col gap-3" aria-label="Step 2 Pin Calibration">

@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "serve": "npx serve web/",
+    "build": "node scripts/build-web.mjs",
     "build:apk": "node scripts/build-apk.mjs debug",
     "build:apk:release": "node scripts/build-apk.mjs release",
     "test": "node --test web/js/test/**/*.test.js",

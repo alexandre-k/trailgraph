@@ -1,32 +1,35 @@
-# STATUS
+# TrailGraph Unified Implementation Status
 
-## Done (current master)
+## Completed Components
 
-### Graph / Rust
-- `src/graph/` modules, Relate 1.2 query API, domain naming
-- `GET /api/maps`, `POST /api/scan-map` (JSON + multipart)
+- **Unified Rust Core (`src/`)**:
+  - Consolidated `trace.rs`, `classical.rs`, `style.rs`, and `solve.rs` into the primary root crate (`trailgraph`), retiring duplicate `src/skeleton.rs` and `trailgraph/crates/trailgraph/` while preserving `src-bk/` and `src/skeleton.bk.rs` untouched as backups.
+  - Updated `trailgraph/Cargo.toml` and `trailgraph/crates/trailgraph-synth` to depend directly on the unified root crate (`cargo check --manifest-path trailgraph/Cargo.toml --examples` passes).
+  - Ski-map extraction separates wide green/blue slope ribbons (medial axis injection + outer border suppression), thin red/black courses, and dashed orange lifts (`lift_mask`) while suppressing snowy pine clutter and dark legend banners.
+  - Geodesic connectivity solver (`src/solve.rs`) bridges gaps across text labels, dashed lifts, and slope interiors (`ribbon_mask`) without crossing parallel incompatible styles.
 
-### Frontend — v2 UI overhaul
-- Design system from Stitch prototypes (dark-slate, cyan/orange/emerald, Inter + JetBrains Mono)
-- **Main Map & History**: full-viewport Leaflet (Sat/Map), History sheet, Live GPS, Recenter, Cypher drawer + Copy
-- **Transpose a Map** (simplified calibration):
-  - Upload / camera only for map photo
-  - Center-crosshair pin placement on the **Map Photo** (Pin 1 & Pin 2)
-  - 1.8× loupe samples the **exact pixel under the crosshair** (object-contain aware)
-  - Two unified GPS cards (Pin 1 / Pin 2): text input, Paste, Clear; Pin 1 also has Live GPS
-  - **Edit photo** selects that pin and pans the viewer toward its pixel
-  - Satellite mini-map pin picker removed (main map remains the post-scan overlay surface)
-  - `POST /api/scan-map` with anchors
-- ES modules: `main`, `state`, `map-view`, `graph-api`, `calibration-ui`, `map-scanner`, `coord-math`
-- Unit tests: `npm test` / `node --test web/js/test/*.test.js`
-- **Regression guard**: `npm run check:js` (`scripts/check-js.mjs`) syntax-checks every `web/js/**/*.js` and flags common entity-corruption patterns; prefer `npm run test:all` before push
+- **VLM Planner, POI Edge Splitting & RelateDB Persistence (`src/plan.rs`, `src/merge.rs`, `src/graph/`, `src/server.rs`)**:
+  - OpenAI-compatible VLM HTTP client (`VLM_URL` / `VLM_ENDPOINT`, default `http://127.0.0.1:9931/v1/chat/completions`, `gemma-3-12b-it-Q4_K_M`, `temperature: 0.1`, `max_tokens: 2048`, `240s` timeout) with exhaustive 11-category POI extraction prompt (`park`, `mall`, `store`, `station`, `hospital`, `school`, `shrine`, `bath`, `bus_stop`, `landmark`, `pin`), markdown fence stripping, LIFO stack-based truncated JSON repair, fixture support, and graceful offline CV-only fallback.
+  - Resize-decoupled `[0, 1000]` -> `[0.0, 1.0]` UV coordinate normalization (`CoordSpace`, `normalize_poi_coords_to_uv`, `AffineTransform::apply_uv` / `inverse_uv`) so downscaling images for the VLM does not shift `(lat, lon)`.
+  - Major-component-aware arc-length POI projection, small skeleton gap bridging (`MergeParams::max_component_gap_px`), coalesced edge splits at new `:Junction` nodes (conserving Haversine `distance_m`), dual `-[:SNAPPED_TO]->` and bidirectional `:PATH_TO`/`:PATH` attachment, uphill-directed `:LIFT_TO`, complex-plane pixel-to-GPS transposition, and RFC 7946 GeoJSON export.
+  - RelateDB (`trailgraph.rl`) persists `:MapRecord`, `:Junction`, `:POI` (with `name`, `name_en`, `category`, `lat`, `lon`), and edges, powering History (`GET /api/maps`), map loading (`GET /api/maps/{id}`, `GET /api/maps/{id}/image`), VLM POI refresh (`POST /api/maps/{id}/pois/refresh` and `CALL trailgraph.refresh_pois()`), raw parameterized Cypher (`POST /api/maps/{id}/cypher`) with post-mutation auto-snapping of new `:POI` nodes, stateless read-only live GPS routing (`CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)` with auto-injected `$user_lat`/`$user_lon` from `executeMapCypher`), and distance-weighted Dijkstra routing (`GET /api/route`) with live GPS edge-snapping and POI `name` / `name_en` destination resolution.
 
-### Recent fix
-- Restored `escapeHtml` in `main.js` after a push path corrupted `&amp;` / `&quot;` escapes into invalid JS (`"""`), which broke the module and disabled all UI controls
+- **Verification & Regression Tests (`tests/funabashi_poi_routing.rs`, `tests/api_integration.rs`, `tests/map_harness.rs`, `web/`)**:
+  - Added 25-POI Funabashi fixture (`tests/fixtures/funabashi_25_pois_vlm.json`) and offline/end-to-end regression suite (`tests/funabashi_poi_routing.rs`) covering prompt/request config, fenced & truncated JSON recovery, resize-invariant `[0, 1000]` -> `[0.0, 1.0]` UV-to-GPS transforms (`1280` / `1024` / `896` / `640`), `CALL trailgraph.refresh_pois()` persistence, `:PATH` edge splitting Haversine conservation, RelateDB `:POI` persistence, `/api/route`, and stateless read-only Cypher routing (`CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)`) matching `extractCypherRouteFromResult` for all 25 POIs (including `イオンモール船橋` and `行田公園`).
+  - Renamed `examples/test_transpose.rs` (Jupyter notebook JSON) to `examples/test_transpose.ipynb` so bare `cargo test` builds all targets cleanly.
+  - `toolbox run -c toolbox-network cargo test`: **37 passed, 0 failed** (`29` lib unit tests, `2` `api_integration` tests, `5` `funabashi_poi_routing` tests, `1` `map_harness` visual regression test, `0` doc-tests).
+  - `toolbox run -c toolbox-network node scripts/check-js.mjs`: all 10 JS modules passed.
+  - `toolbox run -c toolbox-network node --test web/js/test/cypher-helpers.test.js web/js/test/coord-math.test.js`: **27 passed, 0 failed** across 9 suites.
 
-## Open
-- Playwright E2E against live Axum server
-- Capacitor APK packaging
-- VLM optional endpoint
+- **Next Steps**:
+  - Smoke-test `CALL trailgraph.refresh_pois()` against a live `llama-server` running `gemma-3-12b-it-Q4_K_M.gguf` on `http://127.0.0.1:9931/v1/chat/completions` using the Funabashi board image.
 
-See `AGENTS.md` for constraints.
+- **Frontend (`web/`) & Packaging (`dist/`, Capacitor)**:
+  - `web/index.html` and ES modules under `web/js/` support map upload with name/type, two-pin GPS transposition, difficulty/step-free route filtering, bounds-based photo overlays, History reload from RelateDB, interactive Cypher query execution with auto-injected `$user_lat`/`$user_lon`, quick-action presets (`GPS → POI`, `Refresh VLM POIs`, `Create POI` with map-click coordinate picking, `Shortest Path` A-to-B), and two-layer glowing Leaflet route highlighting with pulse markers.
+  - `scripts/build-web.mjs` builds `dist/` cleanly (`npm run build`).
+  - `npx cap add android` and `npx cap sync android` succeed and populate `android/`; Gradle APK compilation requires JDK 17/21 rather than the container's OpenJDK 25 (`Unsupported class file major version 69`).
+
+- **Documentation & Reproducible Walkthrough**:
+  - Architecture & Theory: `ARCHITECTURE.md`, `THEORETICAL_BACKGROUND.md`, `BUILD_APK.md`.
+  - Tiered Math Guides: `docs/MATH_FOR_10YO.md`, `docs/MATH_FOR_UNDERGRAD.md`, `docs/MATH_FOR_DEVELOPERS.md`.
+  - Executed Jupyter Walkthrough: `notebooks/trailgraph_walkthrough.ipynb`.

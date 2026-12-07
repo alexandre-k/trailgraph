@@ -88,26 +88,67 @@ export function formatCypherForPoi(poiName) {
   return `MATCH (u:GPS)-[:PATH_TO*1..3]->(p:POI {name: "${safe}"}) RETURN u, p`;
 }
 
+export function normalizeHistoryTimestamp(rawTimestamp) {
+  if (
+    typeof rawTimestamp === "number" &&
+    rawTimestamp > 1e9 &&
+    rawTimestamp < 1e12
+  ) {
+    return rawTimestamp * 1000;
+  }
+  return rawTimestamp;
+}
+
 export function mergeMapHistory(localItems, remoteItems) {
   const byId = new Map();
   (localItems || []).forEach((item) => {
-    if (item && item.id) byId.set(item.id, item);
+    if (!item || !item.id) return;
+    byId.set(item.id, {
+      ...item,
+      timestamp: normalizeHistoryTimestamp(item.timestamp || 0),
+    });
   });
-  (remoteItems || []).forEach((m) => {
-    const id = m.id || m.scenario || m.scn;
-    if (!id) return;
-    if (!byId.has(id)) {
-      byId.set(id, {
-        id,
-        title: m.name || m.title || id,
-        timestamp: m.timestamp || m.created_at || Date.now(),
-        nodeCount: m.node_count || m.nodes || 0,
-        scenario: id,
-        thumbnail: m.thumbnail || null,
+  (remoteItems || []).forEach((remoteEntry) => {
+    const mapId = remoteEntry.id || remoteEntry.scenario || remoteEntry.scn;
+    if (!mapId) return;
+    const remoteTimestamp = normalizeHistoryTimestamp(
+      remoteEntry.timestamp || remoteEntry.created_at || Date.now(),
+    );
+    const remoteMeta = {
+      id: mapId,
+      title: remoteEntry.name || remoteEntry.title || mapId,
+      timestamp: remoteTimestamp,
+      nodeCount: remoteEntry.node_count || remoteEntry.nodes || 0,
+      poiCount: remoteEntry.poi_count || 0,
+      edgeCount: remoteEntry.edge_count || 0,
+      scenario: mapId,
+      mapType: remoteEntry.map_type || "auto",
+      imageUrl: remoteEntry.image_url || null,
+      bounds: remoteEntry.bounds || null,
+      vlmStatus: remoteEntry.vlm_status || "",
+      thumbnail: remoteEntry.thumbnail || remoteEntry.image_url || null,
+    };
+    if (byId.has(mapId)) {
+      const existing = byId.get(mapId);
+      byId.set(mapId, {
+        ...remoteMeta,
+        ...existing,
+        title: existing.title || remoteMeta.title,
+        timestamp: existing.timestamp || remoteMeta.timestamp,
+        nodeCount: existing.nodeCount || remoteMeta.nodeCount,
+        poiCount: existing.poiCount ?? remoteMeta.poiCount,
+        edgeCount: existing.edgeCount ?? remoteMeta.edgeCount,
+        imageUrl: existing.imageUrl || remoteMeta.imageUrl,
+        bounds: existing.bounds || remoteMeta.bounds,
+        mapType: existing.mapType || remoteMeta.mapType,
+        vlmStatus: existing.vlmStatus || remoteMeta.vlmStatus,
+        thumbnail: existing.thumbnail || remoteMeta.thumbnail,
       });
+    } else {
+      byId.set(mapId, remoteMeta);
     }
   });
   return Array.from(byId.values()).sort(
-    (a, b) => (b.timestamp || 0) - (a.timestamp || 0),
+    (left, right) => (right.timestamp || 0) - (left.timestamp || 0),
   );
 }

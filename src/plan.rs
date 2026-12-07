@@ -1,0 +1,959 @@
+//! `plan.rs` — Vision-Language Model (VLM) HTTP client and offline fixture planner.
+//!
+//! Queries an OpenAI-compatible `/v1/chat/completions` endpoint (`VLM_URL` or
+//! `VLM_ENDPOINT`, defaulting to `http://127.0.0.1:9931/v1/chat/completions`)
+//! to extract semantic POIs (`name`, `name_en`, `category`, normalized `[x, y]`
+//! on a `0..=1000` scale mapped into `[0.0, 1.0]` UV space), map type,
+//! bounding box, and legend entries. Supports offline JSON fixtures and graceful
+//! CV-only fallback when no VLM server is reachable.
+
+use crate::classical::ExtractionMode;
+use crate::style::{ColorFamily, Difficulty, EdgeKind, Legend};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as JsonValue};
+use std::path::Path;
+use std::time::Duration;
+
+pub const DEFAULT_VLM_URL: &str = "http://192.168.8.176:9931/v1/chat/completions";
+pub const DEFAULT_VLM_MODEL: &str = "gemma-3-12b-it-Q4_K_M";
+pub const DEFAULT_VLM_TEMPERATURE: f64 = 0.1;
+pub const DEFAULT_VLM_MAX_TOKENS: u32 = 2048;
+pub const DEFAULT_VLM_TIMEOUT_SECONDS: u64 = 240;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VlmPoi {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub name_en: Option<String>,
+    #[serde(default = "default_poi_category")]
+    pub category: String,
+    /// Normalized horizontal coordinate in `[0.0, 1.0]` UV space (or raw before normalization).
+    pub x: f64,
+    /// Normalized vertical coordinate in `[0.0, 1.0]` UV space (or raw before normalization).
+    pub y: f64,
+}
+
+fn default_poi_category() -> String {
+    "waypoint".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VlmLegendEntry {
+    pub label: String,
+    pub color_family: String,
+    pub edge_kind: String,
+    #[serde(default = "default_unknown_difficulty")]
+    pub difficulty: String,
+    #[serde(default)]
+    pub is_dashed: bool,
+    #[serde(default = "default_true")]
+    pub is_routable: bool,
+}
+
+fn default_unknown_difficulty() -> String {
+    "unknown".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct VlmPlan {
+    #[serde(default = "default_map_type")]
+    pub map_type: String,
+    #[serde(default)]
+    pub map_bbox: Option<[f64; 4]>,
+    #[serde(default)]
+    pub you_are_here: Option<[f64; 2]>,
+    #[serde(default)]
+    pub pois: Vec<VlmPoi>,
+    #[serde(default)]
+    pub legend: Vec<VlmLegendEntry>,
+}
+
+fn default_map_type() -> String {
+    "auto".to_string()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSource {
+    Live,
+    Fixture,
+    OfflineCvOnly,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlanOutcome {
+    pub plan: VlmPlan,
+    pub status: PlanSource,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PlanOptions {
+    pub endpoint_override: Option<String>,
+    pub model_override: Option<String>,
+    pub api_key: Option<String>,
+    pub fixture_plan: Option<VlmPlan>,
+    pub requested_map_type: Option<String>,
+    pub timeout_seconds: Option<u64>,
+}
+
+impl VlmPlan {
+    /// Convert any VLM-extracted legend entries into a `style::Legend` override.
+    pub fn to_style_legend(&self) -> Option<Legend> {
+        if self.legend.is_empty() {
+            return None;
+        }
+        let mut entries = Vec::new();
+        for item in &self.legend {
+            if !item.is_routable {
+                continue;
+            }
+            let Some(family) = parse_color_family(&item.color_family) else {
+                continue;
+            };
+            let edge_kind = parse_edge_kind(&item.edge_kind, item.is_dashed);
+            let difficulty = parse_difficulty(&item.difficulty);
+            entries.push((family, edge_kind, difficulty));
+        }
+        if entries.is_empty() {
+            None
+        } else {
+            Some(Legend {
+                entries,
+                min_chroma: 26.0,
+            })
+        }
+    }
+
+    pub fn resolved_extraction_mode(&self, requested: Option<&str>) -> ExtractionMode {
+        let candidate = requested
+            .filter(|value| !value.trim().is_empty() && *value != "auto")
+            .unwrap_or(self.map_type.as_str());
+        match candidate.to_ascii_lowercase().as_str() {
+            "ski" | "ski_map" | "resort" => ExtractionMode::Ski,
+            "town" | "city" | "flyer" => ExtractionMode::Town,
+            "station" | "subway" | "transit" => ExtractionMode::Station,
+            "general" => ExtractionMode::General,
+            _ => ExtractionMode::Auto,
+        }
+    }
+}
+
+fn parse_color_family(name: &str) -> Option<ColorFamily> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "black" | "dark" => Some(ColorFamily::Black),
+        "white" => Some(ColorFamily::White),
+        "grey" | "gray" => Some(ColorFamily::Grey),
+        "red" | "crimson" => Some(ColorFamily::Red),
+        "orange" | "amber" => Some(ColorFamily::Orange),
+        "yellow" | "gold" => Some(ColorFamily::Yellow),
+        "green" | "lime" => Some(ColorFamily::Green),
+        "blue" | "cyan" => Some(ColorFamily::Blue),
+        "purple" | "violet" => Some(ColorFamily::Purple),
+        _ => None,
+    }
+}
+
+fn parse_edge_kind(name: &str, is_dashed: bool) -> EdgeKind {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "lift" | "gondola" | "chairlift" => EdgeKind::Lift,
+        "course" | "ski_run" | "run" => EdgeKind::Course,
+        _ if is_dashed => EdgeKind::Lift,
+        _ => EdgeKind::Plain,
+    }
+}
+
+fn parse_difficulty(name: &str) -> Difficulty {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "beginner" | "easy" | "novice" | "green" => Difficulty::Beginner,
+        "intermediate" | "moderate" | "medium" | "red" | "blue" => Difficulty::Intermediate,
+        "expert" | "advanced" | "hard" | "black" => Difficulty::Expert,
+        _ => Difficulty::Unknown,
+    }
+}
+
+/// Resolve the configured VLM endpoint URL (`VLM_URL` -> `VLM_ENDPOINT` -> default).
+pub fn resolve_vlm_url(override_url: Option<&str>) -> String {
+    override_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("VLM_URL").ok().filter(|value| !value.trim().is_empty()))
+        .or_else(|| {
+            std::env::var("VLM_ENDPOINT")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_VLM_URL.to_string())
+}
+
+/// Load a `VlmPlan` JSON fixture from disk.
+pub fn load_plan_fixture<P: AsRef<Path>>(path: P) -> Result<VlmPlan, String> {
+    let raw_bytes =
+        std::fs::read(path.as_ref()).map_err(|error| format!("read VLM fixture: {error}"))?;
+    let parsed_json: JsonValue =
+        serde_json::from_slice(&raw_bytes).map_err(|error| format!("parse VLM fixture: {error}"))?;
+    normalize_plan_value(&parsed_json, 1.0, 1.0)
+}
+
+/// Coordinate scale detected in a VLM JSON payload or point pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CoordSpace {
+    UnitFloat,
+    NormalizedThousand,
+    RawPixels { width: f64, height: f64 },
+}
+
+/// Normalize a single coordinate pair into `[0.0, 1.0]` UV space, accepting
+/// `[0.0, 1.0]` unit floats, `[0, 1000]` normalized integers, or raw image pixel
+/// coordinates when `image_width` and `image_height` exceed 1.
+pub fn normalize_coord(
+    raw_x: f64,
+    raw_y: f64,
+    image_width: f64,
+    image_height: f64,
+) -> Option<[f64; 2]> {
+    if !raw_x.is_finite() || !raw_y.is_finite() {
+        return None;
+    }
+    let (norm_x, norm_y) = if (0.0..=1.0).contains(&raw_x) && (0.0..=1.0).contains(&raw_y) {
+        (raw_x, raw_y)
+    } else if (0.0..=1000.0).contains(&raw_x) && (0.0..=1000.0).contains(&raw_y) {
+        (raw_x / 1000.0, raw_y / 1000.0)
+    } else if image_width > 1.0 && image_height > 1.0 {
+        (raw_x / image_width, raw_y / image_height)
+    } else {
+        (raw_x / 1000.0, raw_y / 1000.0)
+    };
+    if (0.0..=1.0).contains(&norm_x) && (0.0..=1.0).contains(&norm_y) {
+        Some([norm_x, norm_y])
+    } else {
+        None
+    }
+}
+
+/// Detect a consistent coordinate space across a batch of raw POI coordinates so
+/// `[0, 1000]` integers and `[0.0, 1.0]` floats are never mixed within one payload.
+pub fn detect_coord_space(
+    raw_points: &[[f64; 2]],
+    image_width: f64,
+    image_height: f64,
+) -> CoordSpace {
+    let finite_points: Vec<[f64; 2]> = raw_points
+        .iter()
+        .copied()
+        .filter(|point| point[0].is_finite() && point[1].is_finite())
+        .collect();
+    if finite_points.is_empty() {
+        return CoordSpace::NormalizedThousand;
+    }
+    let all_unit = finite_points
+        .iter()
+        .all(|point| (0.0..=1.0).contains(&point[0]) && (0.0..=1.0).contains(&point[1]));
+    if all_unit {
+        return CoordSpace::UnitFloat;
+    }
+    let exceeds_thousand = finite_points
+        .iter()
+        .any(|point| point[0] > 1000.0 || point[1] > 1000.0);
+    if exceeds_thousand && image_width > 1.0 && image_height > 1.0 {
+        return CoordSpace::RawPixels {
+            width: image_width,
+            height: image_height,
+        };
+    }
+    CoordSpace::NormalizedThousand
+}
+
+/// Apply a detected `CoordSpace` to convert a raw point into `[0.0, 1.0]` UV space.
+pub fn apply_coord_space(raw_point: [f64; 2], coord_space: CoordSpace) -> Option<[f64; 2]> {
+    let [raw_x, raw_y] = raw_point;
+    if !raw_x.is_finite() || !raw_y.is_finite() {
+        return None;
+    }
+    let [norm_x, norm_y] = match coord_space {
+        CoordSpace::UnitFloat => [raw_x, raw_y],
+        CoordSpace::NormalizedThousand => [raw_x / 1000.0, raw_y / 1000.0],
+        CoordSpace::RawPixels { width, height } => {
+            if width <= 1.0 || height <= 1.0 {
+                return None;
+            }
+            [raw_x / width, raw_y / height]
+        }
+    };
+    if (0.0..=1.0).contains(&norm_x) && (0.0..=1.0).contains(&norm_y) {
+        Some([norm_x, norm_y])
+    } else {
+        None
+    }
+}
+
+/// Normalize a slice of `VlmPoi` entries into `[0.0, 1.0]` UV coordinates consistently.
+pub fn normalize_poi_coords_to_uv(
+    pois: &[VlmPoi],
+    image_width: f64,
+    image_height: f64,
+) -> Vec<VlmPoi> {
+    let raw_points: Vec<[f64; 2]> = pois.iter().map(|poi| [poi.x, poi.y]).collect();
+    let coord_space = detect_coord_space(&raw_points, image_width, image_height);
+    pois.iter()
+        .filter_map(|poi| {
+            let [norm_x, norm_y] = apply_coord_space([poi.x, poi.y], coord_space)
+                .or_else(|| normalize_coord(poi.x, poi.y, image_width, image_height))?;
+            let mut normalized = poi.clone();
+            normalized.x = norm_x;
+            normalized.y = norm_y;
+            Some(normalized)
+        })
+        .collect()
+}
+
+/// Strip markdown code fences (```json ... ``` or unclosed ```json) around a VLM reply.
+pub fn strip_markdown_fences(raw_text: &str) -> &str {
+    let trimmed = raw_text.trim();
+    let without_open = if let Some(rest) = trimmed.strip_prefix("```") {
+        if let Some(newline_offset) = rest.find('\n') {
+            &rest[newline_offset + 1..]
+        } else {
+            rest.trim_start_matches("json").trim_start_matches("JSON")
+        }
+    } else {
+        trimmed
+    };
+    let trimmed_body = without_open.trim();
+    trimmed_body
+        .strip_suffix("```")
+        .map(str::trim)
+        .unwrap_or(trimmed_body)
+}
+
+fn trim_dangling_json_tail(candidate: &str) -> String {
+    let mut trimmed = candidate.trim_end().to_string();
+    loop {
+        while trimmed.ends_with(',')
+            || trimmed.ends_with(|character: char| character.is_whitespace())
+        {
+            trimmed.pop();
+        }
+        // If truncation happened after `"key":` or a trailing key inside an object, strip that incomplete entry.
+        if trimmed.ends_with(':') {
+            if let Some(last_comma) = trimmed.rfind(',') {
+                trimmed.truncate(last_comma);
+                continue;
+            }
+            if let Some(last_brace) = trimmed.rfind('{') {
+                trimmed.truncate(last_brace + 1);
+                break;
+            }
+        }
+        break;
+    }
+    trimmed
+}
+
+/// Repair truncated JSON returned by constrained or max-token-capped VLM responses
+/// using an explicit LIFO delimiter stack.
+pub fn repair_truncated_json(input: &str) -> String {
+    let stripped = strip_markdown_fences(input);
+    let start_offset = stripped.find('{').unwrap_or(0);
+    let source = &stripped[start_offset..];
+
+    let mut stack: Vec<char> = Vec::new();
+    let mut inside_string = false;
+    let mut escape_next = false;
+    let mut safe_checkpoints: Vec<(usize, Vec<char>)> = Vec::new();
+    let mut last_top_level_close: Option<usize> = None;
+
+    for (byte_offset, character) in source.char_indices() {
+        if inside_string {
+            if escape_next {
+                escape_next = false;
+            } else if character == '\\' {
+                escape_next = true;
+            } else if character == '"' {
+                inside_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => inside_string = true,
+            '{' | '[' => stack.push(character),
+            '}' => {
+                if stack.last() == Some(&'{') {
+                    stack.pop();
+                    let end_offset = byte_offset + character.len_utf8();
+                    if stack.is_empty() {
+                        last_top_level_close = Some(end_offset);
+                        break;
+                    }
+                    safe_checkpoints.push((end_offset, stack.clone()));
+                }
+            }
+            ']' => {
+                if stack.last() == Some(&'[') {
+                    stack.pop();
+                    let end_offset = byte_offset + character.len_utf8();
+                    if stack.is_empty() {
+                        last_top_level_close = Some(end_offset);
+                        break;
+                    }
+                    safe_checkpoints.push((end_offset, stack.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(close_end) = last_top_level_close {
+        return source[..close_end].to_string();
+    }
+
+    for (checkpoint_end, open_stack) in safe_checkpoints.into_iter().rev() {
+        let candidate_prefix = trim_dangling_json_tail(&source[..checkpoint_end]);
+        if candidate_prefix.is_empty() {
+            continue;
+        }
+        let mut repaired = candidate_prefix;
+        for opener in open_stack.iter().rev() {
+            match opener {
+                '{' => repaired.push('}'),
+                '[' => repaired.push(']'),
+                _ => {}
+            }
+        }
+        if serde_json::from_str::<JsonValue>(&repaired).is_ok() {
+            return repaired;
+        }
+    }
+
+    let mut fallback = trim_dangling_json_tail(source);
+    if inside_string {
+        fallback.push('"');
+    }
+    for opener in stack.iter().rev() {
+        match opener {
+            '{' => fallback.push('}'),
+            '[' => fallback.push(']'),
+            _ => {}
+        }
+    }
+    fallback
+}
+
+fn extract_first_json_object(input: &str) -> Option<&str> {
+    let start_offset = input.find('{')?;
+    let mut brace_depth = 0i32;
+    let mut inside_string = false;
+    let mut escape_next = false;
+    for (relative_offset, character) in input[start_offset..].char_indices() {
+        if inside_string {
+            if escape_next {
+                escape_next = false;
+            } else if character == '\\' {
+                escape_next = true;
+            } else if character == '"' {
+                inside_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => inside_string = true,
+            '{' => brace_depth += 1,
+            '}' => {
+                brace_depth -= 1;
+                if brace_depth == 0 {
+                    return Some(
+                        &input[start_offset..start_offset + relative_offset + character.len_utf8()],
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn entry_looks_like_poi(value: &JsonValue) -> bool {
+    let has_coords = (value.get("x").is_some() && value.get("y").is_some())
+        || value.get("coords").is_some()
+        || value.get("xy").is_some()
+        || value.get("position").is_some();
+    has_coords && (value.get("name").is_some() || value.get("id").is_some())
+}
+
+/// Last-resort recovery: scan for every complete `{...}` POI object in truncated output
+/// and wrap them in a `{"pois": [...]}` JSON object.
+fn recover_complete_poi_objects(raw_text: &str) -> Option<JsonValue> {
+    let mut recovered = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < raw_text.len() {
+        let Some(rel_start) = raw_text[cursor..].find('{') else {
+            break;
+        };
+        let obj_start = cursor + rel_start;
+        if let Some(candidate) = extract_first_json_object(&raw_text[obj_start..]) {
+            if let Ok(parsed) = serde_json::from_str::<JsonValue>(candidate) {
+                if parsed.get("pois").and_then(JsonValue::as_array).is_some() {
+                    return Some(parsed);
+                }
+                if entry_looks_like_poi(&parsed) {
+                    recovered.push(parsed);
+                    cursor = obj_start + candidate.len();
+                    continue;
+                }
+            }
+        }
+        let next_char_len = raw_text[obj_start..]
+            .chars()
+            .next()
+            .map(char::len_utf8)
+            .unwrap_or(1);
+        cursor = obj_start + next_char_len;
+    }
+
+    if recovered.is_empty() {
+        None
+    } else {
+        Some(json!({ "pois": recovered }))
+    }
+}
+
+pub fn parse_json_payload(raw_text: &str) -> Result<JsonValue, String> {
+    let cleaned = strip_markdown_fences(raw_text);
+    if let Some(exact_object) = extract_first_json_object(cleaned) {
+        if let Ok(parsed) = serde_json::from_str::<JsonValue>(exact_object) {
+            return Ok(parsed);
+        }
+    }
+    let start_offset = cleaned
+        .find('{')
+        .ok_or_else(|| "no JSON object found in VLM response".to_string())?;
+    let slice = &cleaned[start_offset..];
+    match serde_json::from_str::<JsonValue>(slice) {
+        Ok(parsed) => Ok(parsed),
+        Err(first_error) => {
+            let repaired = repair_truncated_json(slice);
+            if let Ok(parsed) = serde_json::from_str::<JsonValue>(&repaired) {
+                return Ok(parsed);
+            }
+            if let Some(recovered) = recover_complete_poi_objects(slice) {
+                return Ok(recovered);
+            }
+            Err(format!("VLM JSON parse error ({first_error}); repair failed"))
+        }
+    }
+}
+
+fn extract_raw_xy_from_entry(entry: &JsonValue) -> Option<[f64; 2]> {
+    if let (Some(x_val), Some(y_val)) = (
+        entry.get("x").and_then(JsonValue::as_f64),
+        entry.get("y").and_then(JsonValue::as_f64),
+    ) {
+        return Some([x_val, y_val]);
+    }
+    for array_key in ["coords", "xy", "position"] {
+        if let Some(coords) = entry.get(array_key).and_then(JsonValue::as_array) {
+            if coords.len() >= 2 {
+                if let (Some(x_val), Some(y_val)) = (coords[0].as_f64(), coords[1].as_f64()) {
+                    return Some([x_val, y_val]);
+                }
+            }
+        }
+    }
+    if let Some(position_obj) = entry.get("position").and_then(JsonValue::as_object) {
+        if let (Some(x_val), Some(y_val)) = (
+            position_obj.get("x").and_then(JsonValue::as_f64),
+            position_obj.get("y").and_then(JsonValue::as_f64),
+        ) {
+            return Some([x_val, y_val]);
+        }
+    }
+    if let Some(arr) = entry.as_array() {
+        if arr.len() >= 2 {
+            if let (Some(x_val), Some(y_val)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                return Some([x_val, y_val]);
+            }
+        }
+    }
+    None
+}
+
+fn extract_xy_from_entry(
+    entry: &JsonValue,
+    image_width: f64,
+    image_height: f64,
+) -> Option<[f64; 2]> {
+    let [raw_x, raw_y] = extract_raw_xy_from_entry(entry)?;
+    normalize_coord(raw_x, raw_y, image_width, image_height)
+}
+
+/// Normalize flexible VLM JSON (either `{ pois, legend }` or legacy `{ landmarks }`)
+/// into a canonical `VlmPlan` with `[0.0, 1.0]` UV coordinates.
+pub fn normalize_plan_value(
+    value: &JsonValue,
+    image_width: f64,
+    image_height: f64,
+) -> Result<VlmPlan, String> {
+    let map_type = value
+        .get("map_type")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("auto")
+        .to_string();
+
+    let poi_array = value
+        .get("pois")
+        .and_then(JsonValue::as_array)
+        .or_else(|| value.get("landmarks").and_then(JsonValue::as_array));
+
+    let mut raw_points: Vec<[f64; 2]> = Vec::new();
+    if let Some(entries) = poi_array {
+        for entry in entries {
+            if let Some(raw_xy) = extract_raw_xy_from_entry(entry) {
+                raw_points.push(raw_xy);
+            }
+        }
+    }
+    if let Some(yah_entry) = value.get("you_are_here") {
+        if let Some(raw_xy) = extract_raw_xy_from_entry(yah_entry) {
+            raw_points.push(raw_xy);
+        }
+    }
+    if let Some(bbox_array) = value.get("map_bbox").and_then(JsonValue::as_array) {
+        if bbox_array.len() == 4 {
+            if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+                bbox_array[0].as_f64(),
+                bbox_array[1].as_f64(),
+                bbox_array[2].as_f64(),
+                bbox_array[3].as_f64(),
+            ) {
+                raw_points.push([x0, y0]);
+                raw_points.push([x1, y1]);
+            }
+        }
+    }
+    let coord_space = detect_coord_space(&raw_points, image_width, image_height);
+
+    let map_bbox = value.get("map_bbox").and_then(JsonValue::as_array).and_then(|arr| {
+        if arr.len() == 4 {
+            let raw0 = [arr[0].as_f64()?, arr[1].as_f64()?];
+            let raw1 = [arr[2].as_f64()?, arr[3].as_f64()?];
+            let p0 = apply_coord_space(raw0, coord_space)
+                .or_else(|| normalize_coord(raw0[0], raw0[1], image_width, image_height))?;
+            let p1 = apply_coord_space(raw1, coord_space)
+                .or_else(|| normalize_coord(raw1[0], raw1[1], image_width, image_height))?;
+            if p1[0] > p0[0] + 0.1 && p1[1] > p0[1] + 0.1 {
+                Some([p0[0], p0[1], p1[0], p1[1]])
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    });
+
+    let you_are_here = value.get("you_are_here").and_then(|entry| {
+        let raw_xy = extract_raw_xy_from_entry(entry)?;
+        apply_coord_space(raw_xy, coord_space)
+            .or_else(|| extract_xy_from_entry(entry, image_width, image_height))
+    });
+
+    let mut pois = Vec::new();
+    if let Some(entries) = poi_array {
+        for (entry_index, entry) in entries.iter().enumerate() {
+            let Some(raw_xy) = extract_raw_xy_from_entry(entry) else {
+                continue;
+            };
+            let Some([norm_x, norm_y]) = apply_coord_space(raw_xy, coord_space)
+                .or_else(|| normalize_coord(raw_xy[0], raw_xy[1], image_width, image_height))
+            else {
+                continue;
+            };
+            let id = entry
+                .get("id")
+                .and_then(JsonValue::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| entry.get("id").and_then(JsonValue::as_i64).map(|num| format!("poi_{num}")))
+                .unwrap_or_else(|| format!("poi_{}", entry_index + 1));
+            let name = entry
+                .get("name")
+                .and_then(JsonValue::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| id.clone());
+            let name_en = entry
+                .get("name_en")
+                .and_then(JsonValue::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string);
+            let category = entry
+                .get("category")
+                .and_then(JsonValue::as_str)
+                .or_else(|| entry.get("type").and_then(JsonValue::as_str))
+                .unwrap_or("waypoint")
+                .to_string();
+            pois.push(VlmPoi {
+                id,
+                name,
+                name_en,
+                category,
+                x: norm_x,
+                y: norm_y,
+            });
+        }
+    }
+
+    let mut legend = Vec::new();
+    if let Some(legend_array) = value.get("legend").and_then(JsonValue::as_array) {
+        for entry in legend_array {
+            if let Ok(parsed_entry) = serde_json::from_value::<VlmLegendEntry>(entry.clone()) {
+                legend.push(parsed_entry);
+            }
+        }
+    }
+
+    Ok(VlmPlan {
+        map_type,
+        map_bbox,
+        you_are_here,
+        pois,
+        legend,
+    })
+}
+
+/// Build the exhaustive VLM extraction prompt for Gemma 3 12B / OpenAI-compatible VLMs.
+pub fn build_poi_extraction_prompt() -> &'static str {
+    r##"Analyze this physical map image and return ONLY a single valid JSON object (no markdown fences or commentary).
+
+Scan the map systematically from top-left to bottom-right and extract EVERY visible named place, landmark, building, station, stop, and numbered marker—not just numbered stamp-rally pins.
+
+Classify each POI using one of these exact categories:
+- "park": Parks and plazas (e.g., 公園, 広場 such as 行田公園, 長津川ふれあい広場, 北本町公園)
+- "mall": Shopping malls (e.g., イオンモール, イオンモール船橋)
+- "store": Supermarkets, drugstores, home centers, and shops often marked with a ● dot (e.g., DCM, ベルク, ヨークフーズ, スギ薬局, マツモトキヨシ, 生鮮市場TOP, マックスバリュ, ヤマダ電機)
+- "station": Train stations in rectangular boxes (e.g., 新船橋駅, 塚田駅)
+- "hospital": Hospitals (e.g., 船橋総合病院)
+- "school": Elementary and junior high schools (e.g., 塚田南小学校, 船橋中学校, 八栄小学校)
+- "shrine": Shrines and temples (e.g., 諏訪稲荷神社, 夏見日枝神社)
+- "bath": Public baths / onsen (e.g., 湯楽の里)
+- "bus_stop": Bus stops marked with ⚲ (e.g., 夏見台団地, 七軒家, 夏見北, 二軒家, 八栄小学校入口)
+- "landmark": Museums and historic sites (e.g., 飛ノ台史跡公園博物館)
+- "pin": Numbered stamp-rally checkpoint pins (e.g., 1, 2, 3, 4, 5, 6) or general map pins
+
+Coordinate rules:
+- Output normalized integer [x, y] coordinates on a 0..=1000 scale where [0, 0] is the top-left corner of the image and [1000, 1000] is the bottom-right corner.
+- Place [x, y] at the CENTER of the building footprint, park polygon, station box, ● dot, ⚲ icon, or numbered pin icon—NOT on offset text labels.
+- Ignore outer brochure/flyer margin text outside the map frame (e.g., 営業時間, opening hours, vertical side disclaimers).
+
+Return JSON matching this exact structure:
+{
+  "map_type": "town|ski|station|park|general",
+  "map_bbox": [xmin, ymin, xmax, ymax],
+  "you_are_here": {"x": 500, "y": 500} or null,
+  "pois": [
+    {"id": "p1", "name": "行田公園", "name_en": "Gyoda Park", "category": "park", "x": 170, "y": 305}
+  ],
+  "legend": [
+    {"label": "Beginner", "color_family": "green", "edge_kind": "course", "difficulty": "beginner", "is_dashed": false, "is_routable": true}
+  ]
+}"##
+}
+
+/// Build the OpenAI-compatible `/v1/chat/completions` JSON payload for VLM POI extraction.
+pub fn build_vlm_request_body(model: &str, image_data_url: &str) -> JsonValue {
+    json!({
+        "model": model,
+        "temperature": DEFAULT_VLM_TEMPERATURE,
+        "max_tokens": DEFAULT_VLM_MAX_TOKENS,
+        "response_format": { "type": "json_object" },
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "image_url", "image_url": { "url": image_data_url } },
+                { "type": "text", "text": build_poi_extraction_prompt() }
+            ]
+        }]
+    })
+}
+
+async fn query_openai_compatible_vlm(
+    image_data_url: &str,
+    image_width: f64,
+    image_height: f64,
+    options: &PlanOptions,
+) -> Result<VlmPlan, String> {
+    let endpoint = resolve_vlm_url(options.endpoint_override.as_deref());
+    let model = options
+        .model_override
+        .clone()
+        .or_else(|| std::env::var("VLM_MODEL").ok().filter(|v| !v.trim().is_empty()))
+        .unwrap_or_else(|| DEFAULT_VLM_MODEL.to_string());
+    let api_key = options
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| std::env::var("VLM_API_KEY").ok())
+        .unwrap_or_default();
+
+    let total_timeout = Duration::from_secs(
+        options
+            .timeout_seconds
+            .unwrap_or(DEFAULT_VLM_TIMEOUT_SECONDS),
+    );
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(total_timeout)
+        .build()
+        .map_err(|error| format!("build HTTP client: {error}"))?;
+
+    let body = build_vlm_request_body(&model, image_data_url);
+
+    let mut http_request = client.post(&endpoint).json(&body);
+    if !api_key.is_empty() {
+        http_request = http_request.bearer_auth(api_key);
+    }
+
+    let http_response = http_request
+        .send()
+        .await
+        .map_err(|error| format!("VLM HTTP request to {endpoint} failed: {error}"))?;
+    let status = http_response.status();
+    if !status.is_success() {
+        let error_text = http_response.text().await.unwrap_or_default();
+        return Err(format!("VLM HTTP {status}: {error_text}"));
+    }
+    let response_json: JsonValue = http_response
+        .json()
+        .await
+        .map_err(|error| format!("decode VLM HTTP response: {error}"))?;
+    let content = response_json["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| format!("missing choices[0].message.content in {response_json}"))?;
+    let parsed_json = parse_json_payload(content)?;
+    normalize_plan_value(&parsed_json, image_width, image_height)
+}
+
+/// Execute semantic VLM planning using:
+/// 1) explicit `PlanOptions::fixture_plan`, or
+/// 2) `VLM_FIXTURE_PATH` env fixture, or
+/// 3) live OpenAI-compatible HTTP endpoint (`VLM_URL` / `VLM_ENDPOINT`),
+/// falling back gracefully to `PlanSource::OfflineCvOnly` if no VLM server responds.
+pub async fn plan_map_with_fallback(
+    image_data_url: &str,
+    image_width: f64,
+    image_height: f64,
+    options: &PlanOptions,
+) -> PlanOutcome {
+    if let Some(fixture) = &options.fixture_plan {
+        return PlanOutcome {
+            plan: fixture.clone(),
+            status: PlanSource::Fixture,
+            detail: "used inline JSON fixture".to_string(),
+        };
+    }
+
+    if let Ok(fixture_path) = std::env::var("VLM_FIXTURE_PATH") {
+        let trimmed = fixture_path.trim();
+        if !trimmed.is_empty() {
+            match load_plan_fixture(trimmed) {
+                Ok(plan) => {
+                    return PlanOutcome {
+                        plan,
+                        status: PlanSource::Fixture,
+                        detail: format!("loaded fixture from {trimmed}"),
+                    };
+                }
+                Err(error) => {
+                    return PlanOutcome {
+                        plan: VlmPlan {
+                            map_type: options
+                                .requested_map_type
+                                .clone()
+                                .unwrap_or_else(|| "auto".to_string()),
+                            ..Default::default()
+                        },
+                        status: PlanSource::OfflineCvOnly,
+                        detail: format!("fixture load failed ({error}); proceeding CV-only"),
+                    };
+                }
+            }
+        }
+    }
+
+    match query_openai_compatible_vlm(image_data_url, image_width, image_height, options).await {
+        Ok(plan) => PlanOutcome {
+            plan,
+            status: PlanSource::Live,
+            detail: format!("VLM live response from {}", resolve_vlm_url(options.endpoint_override.as_deref())),
+        },
+        Err(reason) => PlanOutcome {
+            plan: VlmPlan {
+                map_type: options
+                    .requested_map_type
+                    .clone()
+                    .unwrap_or_else(|| "auto".to_string()),
+                ..Default::default()
+            },
+            status: PlanSource::OfflineCvOnly,
+            detail: reason,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_unit_thousand_and_pixel_coordinates() {
+        assert_eq!(normalize_coord(0.25, 0.75, 800.0, 600.0), Some([0.25, 0.75]));
+        assert_eq!(normalize_coord(500.0, 250.0, 800.0, 600.0), Some([0.5, 0.25]));
+        assert_eq!(normalize_coord(500.0, 250.0, 1000.0, 652.0), Some([0.5, 0.25]));
+        let pixel_norm = normalize_coord(1200.0, 600.0, 1600.0, 1200.0).unwrap();
+        assert!((pixel_norm[0] - 0.75).abs() < 1e-6);
+        assert!((pixel_norm[1] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn repairs_fenced_and_truncated_vlm_json_and_converts_legend() {
+        let raw = r#"```json
+{"map_type":"town","pois":[{"id":"p1","name":"行田公園","name_en":"Gyoda Park","category":"park","x":170,"y":305},{"id":"p2","name":"イオンモール船橋","category":"mall","coords":[305,845]},{"id":"p3","name":"CutOff"#;
+        let parsed = parse_json_payload(raw).expect("repair fenced truncated JSON");
+        let plan = normalize_plan_value(&parsed, 1000.0, 652.0).expect("normalize");
+        assert_eq!(plan.map_type, "town");
+        assert_eq!(plan.pois.len(), 2);
+        assert_eq!(plan.pois[0].name, "行田公園");
+        assert_eq!(plan.pois[0].name_en.as_deref(), Some("Gyoda Park"));
+        assert!((plan.pois[0].x - 0.170).abs() < 1e-6);
+        assert!((plan.pois[0].y - 0.305).abs() < 1e-6);
+        assert!((plan.pois[1].x - 0.305).abs() < 1e-6);
+        assert!((plan.pois[1].y - 0.845).abs() < 1e-6);
+
+        let nested_truncated = r#"{"map_type":"town","pois":[{"id":"p1","name":"塚田駅","category":"station","xy":[492,152]},{"id":"p2","name":"CutOff","xy":[12"#;
+        let parsed_nested = parse_json_payload(nested_truncated).expect("repair nested array truncation");
+        let plan_nested = normalize_plan_value(&parsed_nested, 1580.0, 1030.0).expect("normalize");
+        assert_eq!(plan_nested.pois.len(), 1);
+        assert_eq!(plan_nested.pois[0].name, "塚田駅");
+
+        let plan_with_legend: VlmPlan = serde_json::from_value(json!({
+            "map_type": "ski",
+            "pois": [],
+            "legend": [
+                {"label": "Green", "color_family": "green", "edge_kind": "course", "difficulty": "beginner", "is_dashed": false, "is_routable": true},
+                {"label": "Lift", "color_family": "orange", "edge_kind": "lift", "difficulty": "unknown", "is_dashed": true, "is_routable": true}
+            ]
+        }))
+        .unwrap();
+        let legend = plan_with_legend.to_style_legend().expect("convert legend");
+        assert_eq!(legend.entries.len(), 2);
+        assert_eq!(legend.entries[1].1, EdgeKind::Lift);
+    }
+}

@@ -73,11 +73,34 @@ describe("mergeMapHistory", () => {
     ];
     const remote = [
       { id: "c", name: "C", created_at: 200 },
-      { id: "a", name: "A-remote", created_at: 150 },
+      { id: "a", name: "A-remote", created_at: 150, poi_count: 6, image_url: "/api/maps/a/image" },
     ];
     const merged = mergeMapHistory(local, remote);
     assert.equal(merged[0].id, "c");
-    assert.equal(merged.find((x) => x.id === "a").title, "A");
+    const mergedA = merged.find((entry) => entry.id === "a");
+    assert.equal(mergedA.title, "A");
+    assert.equal(mergedA.poiCount, 6);
+    assert.equal(mergedA.imageUrl, "/api/maps/a/image");
     assert.equal(merged.length, 3);
+  });
+
+  it("scales Unix-second timestamps into milliseconds and preserves bounds", () => {
+    const remote = [
+      {
+        id: "map-1",
+        name: "Hakuba",
+        created_at: 1700000000,
+        map_type: "ski",
+        node_count: 42,
+        poi_count: 8,
+        edge_count: 45,
+        bounds: { min_lat: 36.69, max_lat: 36.71, min_lon: 137.82, max_lon: 137.84 },
+      },
+    ];
+    const merged = mergeMapHistory([], remote);
+    assert.equal(merged[0].timestamp, 1700000000000);
+    assert.equal(merged[0].mapType, "ski");
+    assert.equal(merged[0].poiCount, 8);
+    assert.equal(merged[0].bounds.min_lat, 36.69);
   });
 });
