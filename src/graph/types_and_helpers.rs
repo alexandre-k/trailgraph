@@ -1223,6 +1223,13 @@ pub fn execute_map_cypher(
         );
     }
 
+    let snap_threshold_meters = raw_params
+        .as_ref()
+        .and_then(|params| params.get("snap_threshold_m"))
+        .and_then(JsonValue::as_f64)
+        .filter(|meters| meters.is_finite() && *meters > 0.0)
+        .unwrap_or(super::poi_snap::DEFAULT_MANUAL_POI_SNAP_METERS);
+
     let mut connection = database.connect().map_err(to_error_string)?;
     let mut parameter_map: BTreeMap<String, Value> = match raw_params {
         Some(value) if !value.is_null() => params_from_value(&value)?,
@@ -1251,6 +1258,7 @@ pub fn execute_map_cypher(
     let wire_envelope = query_result_to_wire(&query_result).map_err(to_error_string)?;
 
     let mut auto_snapped_pois = Vec::new();
+    let mut unsnapped_pois = Vec::new();
     if query_mutated {
         let transform = load_map_record_from_connection(&mut connection, map_id)
             .ok()
@@ -1260,10 +1268,11 @@ pub fn execute_map_cypher(
             &mut connection,
             map_id,
             transform.as_ref(),
-            None,
+            super::poi_snap::PoiSnapPolicy::manual(snap_threshold_meters),
             "cypher_auto_snap",
         )?;
         auto_snapped_pois = snap_summary.snapped_pois;
+        unsnapped_pois = snap_summary.unsnapped_pois;
         super::poi_snap::sync_map_record_counts(&mut connection, map_id)?;
         database.checkpoint().map_err(to_error_string)?;
     }
@@ -1279,6 +1288,8 @@ pub fn execute_map_cypher(
         "elapsed_ms": wire_envelope["elapsed_ms"],
         "mutated": query_mutated,
         "auto_snapped": auto_snapped_pois,
+        "unsnapped": unsnapped_pois,
+        "snap_threshold_m": snap_threshold_meters,
     }))
 }
 

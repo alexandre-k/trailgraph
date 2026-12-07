@@ -72,6 +72,7 @@ export const appState = {
   activeCypherRouteLayer: null,
   lastClickedLatLng: null,
   customPoiCounter: 1,
+  poiSnapThresholdMeters: 80,
   cypherInputDirty: false,
   mapHistory: [],
   activeHistoryId: null,

@@ -105,13 +105,70 @@ export function buildRouteFilterParams(maxDifficulty, stepFreeOnly) {
   return params;
 }
 
-export function buildCreatePoiCypher(mapId, latLng, customPoiIndex = 1) {
+/**
+ * Create POI template. `uniqueSuffix` (e.g. a base-36 timestamp) keeps ids unique across
+ * sessions, since `customPoiIndex` restarts at 1 on every page load.
+ */
+export function buildCreatePoiCypher(mapId, latLng, customPoiIndex = 1, uniqueSuffix = "") {
   const safeMapId = escapeCypherDoubleQuoted(mapId || "park");
   const safeIndex = Math.max(1, Number.isFinite(customPoiIndex) ? Math.floor(customPoiIndex) : 1);
+  const safeSuffix = String(uniqueSuffix || "").replace(/[^A-Za-z0-9_-]/g, "");
+  const poiId = "poi-custom-" + safeIndex + (safeSuffix ? "-" + safeSuffix : "");
   const coords = isValidLatLonPair(latLng) ? latLng : DEFAULT_CUSTOM_POI_COORDS;
   const formattedLat = formatCoordinateNumber(coords[0]);
   const formattedLon = formatCoordinateNumber(coords[1]);
-  return `CREATE (p:POI {id: "poi-custom-${safeIndex}", scn: "${safeMapId}", name: "Custom Spot", category: "pin", lat: ${formattedLat}, lon: ${formattedLon}}) RETURN p`;
+  return `CREATE (p:POI {id: "${poiId}", scn: "${safeMapId}", name: "Custom Spot ${safeIndex}", category: "pin", lat: ${formattedLat}, lon: ${formattedLon}}) RETURN p`;
+}
+
+/** Default reach (meters) for snapping a new POI onto the nearest road edge. */
+export const DEFAULT_POI_SNAP_THRESHOLD_M = 80;
+
+export function isCreatePoiCypher(queryText) {
+  return typeof queryText === "string" && /\bCREATE\s*\([^)]*:POI\b/i.test(queryText);
+}
+
+/** The literal `id` a Create POI query assigns, or `null`. */
+export function extractCreatedPoiId(queryText) {
+  if (!isCreatePoiCypher(queryText)) return null;
+  const idMatch = queryText.match(/:POI\b[^)]*?\bid\s*:\s*"((?:[^"\\]|\\.)*)"/i);
+  return idMatch ? idMatch[1] : null;
+}
+
+/** Add `$snap_threshold_m` to a Create POI query's params unless one is already set. */
+export function injectPoiSnapThreshold(params, queryText, snapThresholdMeters) {
+  const mergedParams =
+    params && typeof params === "object" && !Array.isArray(params) ? { ...params } : {};
+  if (
+    isCreatePoiCypher(queryText) &&
+    mergedParams.snap_threshold_m == null &&
+    Number.isFinite(snapThresholdMeters) &&
+    snapThresholdMeters > 0
+  ) {
+    mergedParams.snap_threshold_m = snapThresholdMeters;
+  }
+  return mergedParams;
+}
+
+/** Status note for POIs the server could not connect within the snap threshold. */
+export function describeUnsnappedPois(unsnappedPois, snapThresholdMeters) {
+  if (!Array.isArray(unsnappedPois) || !unsnappedPois.length) return "";
+  return unsnappedPois
+    .map((poi) => {
+      const name = poi.poi_name || poi.poi_id || "New POI";
+      const distance =
+        typeof poi.nearest_edge_m === "number"
+          ? Math.round(poi.nearest_edge_m) + " m from the nearest road"
+          : "not near any road";
+      return (
+        name +
+        " is " +
+        distance +
+        " (snap limit " +
+        Math.round(snapThresholdMeters) +
+        " m) — not connected"
+      );
+    })
+    .join(" · ");
 }
 
 export function updateCreatePoiCoordinatesInQuery(queryText, latLng) {

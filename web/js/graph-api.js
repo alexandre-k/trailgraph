@@ -15,7 +15,9 @@ import {
   describeOriginSnap,
   extractCypherRouteFromResult,
   extractOriginSnap,
+  injectPoiSnapThreshold,
   injectUserGpsParams,
+  isCreatePoiCypher,
   isRefreshPoisCypher,
 } from "./cypher-helpers.js";
 
@@ -491,7 +493,11 @@ export async function executeMapCypher(
     setStatusLine("Refreshing VLM POIs…");
   }
 
-  const mergedParams = injectUserGpsParams(params, appState.userPosition);
+  const mergedParams = injectPoiSnapThreshold(
+    injectUserGpsParams(params, appState.userPosition),
+    queryText,
+    appState.poiSnapThresholdMeters,
+  );
   const payload =
     Object.keys(mergedParams).length > 0
       ? { query: queryText, params: mergedParams }
@@ -530,7 +536,7 @@ export async function executeMapCypher(
     (stats.relationships_deleted || 0) > 0;
 
   if (graphUpdated) {
-    if (/\bCREATE\s*\([^)]*:POI\b/i.test(queryText)) {
+    if (isCreatePoiCypher(queryText)) {
       appState.customPoiCounter = (appState.customPoiCounter || 1) + 1;
     }
     await loadRoute();

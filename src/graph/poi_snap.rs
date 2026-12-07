@@ -39,10 +39,54 @@ pub struct AutoSnappedPoiRecord {
     pub split_created: bool,
 }
 
+/// A POI left unconnected because no road edge lies within the snap threshold.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnsnappedPoiRecord {
+    pub poi_id: String,
+    pub poi_name: String,
+    /// Distance to the nearest road edge, when any edge exists.
+    pub nearest_edge_m: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PoiSnapSummary {
     pub snapped_pois: Vec<AutoSnappedPoiRecord>,
+    pub unsnapped_pois: Vec<UnsnappedPoiRecord>,
     pub splits_created: usize,
+}
+
+/// Default reach (meters) for snapping a manually created POI onto a road edge.
+pub const DEFAULT_MANUAL_POI_SNAP_METERS: f64 = 80.0;
+/// A manual POI joins the major road network instead of a nearer minor fragment only
+/// when the major edge is at most this much farther away.
+const MANUAL_MAJOR_COMPONENT_SLACK_METERS: f64 = 15.0;
+
+/// How pending POIs choose the edge they are split onto.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PoiSnapPolicy {
+    /// POIs farther than this from every edge stay unsnapped (`None` = unlimited).
+    pub max_snap_meters: Option<f64>,
+    /// Prefer a major-component edge only while it is within this distance of the
+    /// nearest edge (`None` = always prefer major components within `max_snap_meters`).
+    pub major_component_slack_meters: Option<f64>,
+}
+
+impl PoiSnapPolicy {
+    /// Policy for POIs created by hand: nearest road within `snap_threshold_meters`.
+    pub fn manual(snap_threshold_meters: f64) -> Self {
+        Self {
+            max_snap_meters: Some(snap_threshold_meters),
+            major_component_slack_meters: Some(MANUAL_MAJOR_COMPONENT_SLACK_METERS),
+        }
+    }
+
+    /// Policy for VLM-extracted POIs, whose coordinates are approximate: favor the main network.
+    pub fn vlm(max_snap_meters: Option<f64>) -> Self {
+        Self {
+            max_snap_meters,
+            major_component_slack_meters: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -552,9 +596,10 @@ pub(super) fn snap_unsnapped_pois_in_connection(
     connection: &mut Connection,
     map_id: &str,
     transform: Option<&AffineTransform>,
-    max_snap_meters: Option<f64>,
+    snap_policy: PoiSnapPolicy,
     source: &str,
 ) -> GraphResult<PoiSnapSummary> {
+    let max_snap_meters = snap_policy.max_snap_meters;
     let mut map_params = BTreeMap::new();
     map_params.insert("scn".into(), str_param(map_id));
 
@@ -817,6 +862,7 @@ pub(super) fn snap_unsnapped_pois_in_connection(
     let mut splits_by_edge: HashMap<usize, Vec<PendingEdgeSplit>> = HashMap::new();
     let mut assignments: Vec<DirectSnapAssignment> = Vec::new();
     let mut unsnapped_internal_ids: Vec<i64> = Vec::new();
+    let mut unsnapped_pois: Vec<UnsnappedPoiRecord> = Vec::new();
 
     for (poi_index, poi) in pending_pois.iter().enumerate() {
         if logical_edges.is_empty() {
@@ -827,6 +873,11 @@ pub(super) fn snap_unsnapped_pois_in_connection(
                 left_dist.total_cmp(&right_dist)
             }) else {
                 unsnapped_internal_ids.push(poi.internal_id);
+                unsnapped_pois.push(UnsnappedPoiRecord {
+                    poi_id: poi.id.clone(),
+                    poi_name: poi.name.clone(),
+                    nearest_edge_m: None,
+                });
                 continue;
             };
             let distance_meters = haversine(
@@ -835,6 +886,11 @@ pub(super) fn snap_unsnapped_pois_in_connection(
             );
             if max_snap_meters.is_some_and(|limit| distance_meters > limit) {
                 unsnapped_internal_ids.push(poi.internal_id);
+                unsnapped_pois.push(UnsnappedPoiRecord {
+                    poi_id: poi.id.clone(),
+                    poi_name: poi.name.clone(),
+                    nearest_edge_m: Some(distance_meters),
+                });
                 continue;
             }
             assignments.push(DirectSnapAssignment {
@@ -871,9 +927,16 @@ pub(super) fn snap_unsnapped_pois_in_connection(
             }
         }
 
+        let nearest_edge_meters = best_any_match
+            .as_ref()
+            .map(|(_, projection)| projection.distance_meters);
         let chosen_match = match (best_major_match, best_any_match) {
             (Some((major_idx, major_proj)), _)
-                if max_snap_meters.is_none_or(|limit| major_proj.distance_meters <= limit) =>
+                if max_snap_meters.is_none_or(|limit| major_proj.distance_meters <= limit)
+                    && snap_policy.major_component_slack_meters.is_none_or(|slack| {
+                        nearest_edge_meters
+                            .is_none_or(|nearest| major_proj.distance_meters <= nearest + slack)
+                    }) =>
             {
                 Some((major_idx, major_proj))
             }
@@ -881,15 +944,19 @@ pub(super) fn snap_unsnapped_pois_in_connection(
             _ => None,
         };
 
-        let Some((best_edge_index, best_projection)) = chosen_match else {
+        let Some((best_edge_index, best_projection)) = chosen_match
+            .filter(|(_, projection)| {
+                max_snap_meters.is_none_or(|limit| projection.distance_meters <= limit)
+            })
+        else {
             unsnapped_internal_ids.push(poi.internal_id);
+            unsnapped_pois.push(UnsnappedPoiRecord {
+                poi_id: poi.id.clone(),
+                poi_name: poi.name.clone(),
+                nearest_edge_m: nearest_edge_meters.map(|meters| (meters * 100.0).round() / 100.0),
+            });
             continue;
         };
-
-        if max_snap_meters.is_some_and(|limit| best_projection.distance_meters > limit) {
-            unsnapped_internal_ids.push(poi.internal_id);
-            continue;
-        }
 
         let target_edge = &logical_edges[best_edge_index];
         let connector_edge_type = if target_edge.edge_type == "PATH" {
@@ -1171,6 +1238,7 @@ pub(super) fn snap_unsnapped_pois_in_connection(
 
     Ok(PoiSnapSummary {
         snapped_pois,
+        unsnapped_pois,
         splits_created,
     })
 }
@@ -1256,7 +1324,7 @@ pub fn replace_and_snap_map_pois(
         &mut connection,
         &map_record.id,
         Some(&map_record.transform),
-        max_snap_meters,
+        PoiSnapPolicy::vlm(max_snap_meters),
         "vlm_refresh",
     )?;
 
@@ -1475,6 +1543,66 @@ mod tests {
         assert!(!is_mutating_cypher(
             "MATCH (n) WHERE n.name CONTAINS 'CREATE' RETURN n"
         ));
+    }
+
+    #[test]
+    fn manual_poi_splits_nearest_minor_road_instead_of_distant_major_network() {
+        let database = Database::open(":memory:").expect("open in-memory database");
+        seed_test_map(&database, "gyoda_minor");
+        // A short road fragment ~133 m north of the main road, disconnected from it.
+        let mut connection = database.connect().expect("connect");
+        for statement in [
+            "CREATE (:Junction {id: 'k1', scn: 'gyoda_minor', map_id: 'gyoda_minor', lat: 35.7212, lon: 139.9790})",
+            "CREATE (:Junction {id: 'k2', scn: 'gyoda_minor', map_id: 'gyoda_minor', lat: 35.7212, lon: 139.9800})",
+            "MATCH (a {id: 'k1'}), (b {id: 'k2'}) CREATE (a)-[:PATH_TO {id: 'k-road', mid: [], dist_m: 90.3, kind: 'road', difficulty: 'easy', step_free: true, scn: 'gyoda_minor', map_id: 'gyoda_minor', bidirectional: true}]->(b)",
+        ] {
+            connection.query(statement).expect(statement);
+        }
+        drop(connection);
+
+        let near_minor = execute_map_cypher(
+            &database,
+            "gyoda_minor",
+            r#"CREATE (p:POI {id: "poi-near-minor", scn: "gyoda_minor", name: "Near Minor", category: "pin", lat: 35.72125, lon: 139.9795}) RETURN p"#,
+            None,
+        )
+        .expect("create POI near minor road");
+        let snapped = near_minor["auto_snapped"].as_array().unwrap();
+        assert_eq!(snapped.len(), 1, "{near_minor}");
+        assert_eq!(snapped[0]["split_created"], true);
+        assert!(snapped[0]["dist_m"].as_f64().unwrap() < 7.0, "{near_minor}");
+        let junction_rows = execute_map_cypher(
+            &database,
+            "gyoda_minor",
+            r#"MATCH (:POI {id: "poi-near-minor"})-[:SNAPPED_TO]->(j) RETURN j.lat AS lat, j.lon AS lon"#,
+            None,
+        )
+        .unwrap();
+        let junction_lat = junction_rows["rows"][0]["lat"].as_f64().unwrap();
+        let junction_lon = junction_rows["rows"][0]["lon"].as_f64().unwrap();
+        assert!((junction_lat - 35.7212).abs() < 1e-6, "split lies on the minor road");
+        assert!((junction_lon - 139.9795).abs() < 1e-6, "split at the POI's projection");
+        let split_halves = execute_map_cypher(
+            &database,
+            "gyoda_minor",
+            "MATCH (a {id: 'k1'})-[r:PATH_TO]-(j)-[s:PATH_TO]-(b {id: 'k2'}) WHERE j.split = true RETURN r.dist_m + s.dist_m AS total_m",
+            None,
+        )
+        .unwrap();
+        assert!(split_halves["row_count"].as_u64().unwrap() >= 1, "{split_halves}");
+
+        let far_away = execute_map_cypher(
+            &database,
+            "gyoda_minor",
+            r#"CREATE (p:POI {id: "poi-far", scn: "gyoda_minor", name: "Far", category: "pin", lat: 35.7240, lon: 139.9795}) RETURN p"#,
+            Some(serde_json::json!({ "snap_threshold_m": 60.0 })),
+        )
+        .expect("create far POI");
+        assert!(far_away["auto_snapped"].as_array().unwrap().is_empty());
+        let unsnapped = far_away["unsnapped"].as_array().unwrap();
+        assert_eq!(unsnapped.len(), 1);
+        assert_eq!(unsnapped[0]["poi_id"], "poi-far");
+        assert!(unsnapped[0]["nearest_edge_m"].as_f64().unwrap() > 60.0);
     }
 
     #[test]

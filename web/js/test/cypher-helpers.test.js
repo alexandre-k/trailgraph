@@ -13,6 +13,10 @@ import {
   describeOriginSnap,
   resolveRouteTargetNode,
   buildRouteFilterParams,
+  isCreatePoiCypher,
+  injectPoiSnapThreshold,
+  describeUnsnappedPois,
+  extractCreatedPoiId,
 } from "../cypher-helpers.js";
 
 describe("isRefreshPoisCypher", () => {
@@ -323,5 +327,36 @@ describe("destination route helpers", () => {
       max_difficulty: "intermediate",
       step_free: true,
     });
+  });
+});
+
+describe("Create POI snapping helpers", () => {
+  it("makes ids unique per session with a suffix and numbers the name", () => {
+    const query = buildCreatePoiCypher("map-1", [35.72, 139.98], 3, "lz9k2");
+    assert.match(query, /id:\s*"poi-custom-3-lz9k2"/);
+    assert.match(query, /name:\s*"Custom Spot 3"/);
+    assert.match(buildCreatePoiCypher("map-1", [35.72, 139.98], 3, 'x"; DROP'), /id:\s*"poi-custom-3-xDROP"/);
+  });
+
+  it("injects the snap threshold only for Create POI queries", () => {
+    const createQuery = buildCreatePoiCypher("map-1", [35.72, 139.98], 1);
+    assert.equal(isCreatePoiCypher(createQuery), true);
+    assert.deepEqual(injectPoiSnapThreshold({ user_lat: 1 }, createQuery, 80), { user_lat: 1, snap_threshold_m: 80 });
+    assert.deepEqual(injectPoiSnapThreshold({ snap_threshold_m: 20 }, createQuery, 80), { snap_threshold_m: 20 });
+    assert.deepEqual(injectPoiSnapThreshold(null, "MATCH (n) RETURN n", 80), {});
+  });
+
+  it("reads the id a Create POI query assigns", () => {
+    assert.equal(extractCreatedPoiId(buildCreatePoiCypher("m", [35.7, 139.9], 4, "abc")), "poi-custom-4-abc");
+    assert.equal(extractCreatedPoiId('CREATE (p:POI {name: "x", id: "my-poi"}) RETURN p'), "my-poi");
+    assert.equal(extractCreatedPoiId("MATCH (p:POI) RETURN p"), null);
+  });
+
+  it("describes POIs left unconnected", () => {
+    assert.equal(describeUnsnappedPois([], 80), "");
+    assert.equal(
+      describeUnsnappedPois([{ poi_id: "x", poi_name: "Custom Spot 2", nearest_edge_m: 151.02 }], 80),
+      "Custom Spot 2 is 151 m from the nearest road (snap limit 80 m) — not connected",
+    );
   });
 });

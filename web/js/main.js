@@ -75,6 +75,8 @@ import {
   buildCreatePoiCypher,
   buildRouteFromGpsCypher,
   buildShortestPathCypher,
+  describeUnsnappedPois,
+  extractCreatedPoiId,
   resolveRouteTargetNode,
   updateCreatePoiCoordinatesInQuery,
 } from "./cypher-helpers.js";
@@ -267,6 +269,32 @@ function placeUserPinAt(latLng) {
   refreshRoutesAfterPositionChange();
 }
 
+/**
+ * After a Cypher mutation: route to a newly created and road-snapped POI (or refresh the
+ * active destination route over the re-split edges), and explain POIs left unconnected.
+ */
+function handleGraphMutationResult(cypherResult) {
+  if (!cypherResult) return;
+  const createdPoiId = extractCreatedPoiId(cypherResult.query);
+  const createdUnsnapped = (cypherResult.unsnapped || []).filter(
+    (poi) => createdPoiId && poi.poi_id === createdPoiId,
+  );
+  const unsnappedNote = describeUnsnappedPois(
+    createdUnsnapped,
+    cypherResult.snap_threshold_m || appState.poiSnapThresholdMeters,
+  );
+  const createdPoi = createdPoiId
+    ? (cypherResult.auto_snapped || []).find((poi) => poi.poi_id === createdPoiId)
+    : null;
+  if (createdPoi) {
+    setRouteDestination(createdPoi.poi_id);
+    loadRoute();
+  } else if (hasRouteDestination()) {
+    refreshDestinationRoute({ immediate: true });
+  }
+  if (unsnappedNote) setStatusLine(unsnappedNote);
+}
+
 function handleDestinationSelected(nodeId) {
   if (nodeId && nodeId === appState.selectedGoalId) {
     clearRouteDestination();
@@ -348,6 +376,7 @@ function wireCypherDrawer() {
           appState.activeScenario,
           appState.lastClickedLatLng || appState.userPosition,
           appState.customPoiCounter,
+          Date.now().toString(36),
         );
         cypherInput.value = template;
         appState.cypherInputDirty = true;
@@ -838,8 +867,9 @@ function wireHistorySheet() {
     );
     renderHistoryList();
   });
-  window.addEventListener("trailgraph:map-graph-updated", () => {
+  window.addEventListener("trailgraph:map-graph-updated", (event) => {
     refreshHistoryFromServer();
+    handleGraphMutationResult(event.detail && event.detail.cypherResult);
   });
   window.addEventListener("trailgraph:destination-selected", (event) => {
     handleDestinationSelected(event.detail && event.detail.nodeId);
