@@ -174,7 +174,6 @@ export function renderGlowingCypherRoute(routeInfo) {
   }
   clearActiveCypherRouteLayer();
   clearDijkstraRouteLayer();
-  appState.selectedGoalId = "";
 
   const routeLayerGroup = L.layerGroup().addTo(map);
   appState.activeCypherRouteLayer = routeLayerGroup;
@@ -237,7 +236,11 @@ export function renderGlowingCypherRoute(routeInfo) {
   endMarker.bindPopup("B • " + routeInfo.endLabel + distanceNote);
 
   const routeBounds = L.latLngBounds(coordinates);
-  if (routeBounds.isValid() && !map.getBounds().contains(routeBounds)) {
+  if (
+    routeInfo.fitRouteToView !== false &&
+    routeBounds.isValid() &&
+    !map.getBounds().contains(routeBounds)
+  ) {
     map.fitBounds(routeBounds.pad(0.22), {
       animate: true,
       duration: 0.65,
@@ -306,7 +309,7 @@ function formatCellValue(cellValue) {
   return String(cellValue);
 }
 
-export function renderCypherResults(resultJson, errorText = null) {
+export function renderCypherResults(resultJson, errorText = null, renderOptions = {}) {
   const container = $("cypher-results");
   clearCypherHighlightLayer();
   if (!container) return;
@@ -429,7 +432,10 @@ export function renderCypherResults(resultJson, errorText = null) {
 
   const glowingRoute = extractCypherRouteFromResult(resultJson);
   if (glowingRoute) {
-    renderGlowingCypherRoute(glowingRoute);
+    renderGlowingCypherRoute({
+      ...glowingRoute,
+      fitRouteToView: renderOptions.fitRouteToView !== false,
+    });
     const distPart =
       typeof glowingRoute.totalDist === "number"
         ? " · " + Math.round(glowingRoute.totalDist) + " m"
@@ -458,11 +464,18 @@ export function renderCypherResults(resultJson, errorText = null) {
   }
 }
 
+/**
+ * Run Cypher against `mapId` with `$user_lat`/`$user_lon` injected from the current
+ * `appState.userPosition`. `options.isCurrent()` returning `false` once the response
+ * arrives discards it unrendered (a newer request superseded it);
+ * `options.fitRouteToView: false` keeps the map view when a route renders.
+ */
 export async function executeMapCypher(
   mapId,
   queryText,
   params = null,
   timeoutMs = null,
+  options = {},
 ) {
   const targetId = mapId || appState.activeScenario || "park";
   const isRefreshCall = isRefreshPoisCypher(queryText);
@@ -488,6 +501,9 @@ export async function executeMapCypher(
     payload,
     resolvedTimeout,
   );
+  if (typeof options.isCurrent === "function" && !options.isCurrent()) {
+    return null;
+  }
   if (!response) {
     renderCypherResults(null, "Server unreachable");
     return null;
@@ -500,7 +516,9 @@ export async function executeMapCypher(
     return null;
   }
 
-  renderCypherResults(response.json);
+  renderCypherResults(response.json, null, {
+    fitRouteToView: options.fitRouteToView,
+  });
 
   const stats = response.json.stats || {};
   const graphUpdated =
@@ -632,7 +650,8 @@ export async function loadRoute() {
     L.polyline(latlngs, options).addTo(appState.routeLayer);
   });
 
-  if (!appState.activeCypherRouteLayer) {
+  const destinationRouteIsReactive = Boolean(appState.selectedGoalId);
+  if (!appState.activeCypherRouteLayer && !destinationRouteIsReactive) {
     (routeJson.edges || []).forEach((edge) => {
       const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
       if (latlngs.length < 2) return;
@@ -650,7 +669,7 @@ export async function loadRoute() {
     renderedNodeIds.add(node.id);
     const isStart =
       node.id === activeStartNodeId || node.id === appState.selectedStartId;
-    const isGoal = Boolean(node.goal);
+    const isGoal = Boolean(node.goal) || node.id === appState.selectedGoalId;
     const isPoi = node.label === "POI" || node.hidden === false;
     if (!isStart && !isGoal && !isPoi) return;
     const marker = L.circleMarker([node.lat, node.lon], {
@@ -666,9 +685,11 @@ export async function loadRoute() {
       if (clickEvent && clickEvent.originalEvent) {
         L.DomEvent.stopPropagation(clickEvent);
       }
-      clearActiveCypherRouteLayer();
-      appState.selectedGoalId = node.id;
-      loadRoute();
+      window.dispatchEvent(
+        new CustomEvent("trailgraph:destination-selected", {
+          detail: { nodeId: node.id },
+        }),
+      );
     });
   };
 
@@ -685,7 +706,9 @@ export async function loadRoute() {
   );
   if (originNote) statusParts.push(originNote);
   if (appState.isOffline) statusParts.push("offline");
-  setStatusLine(statusParts.join(" · ") || "");
+  if (!destinationRouteIsReactive) {
+    setStatusLine(statusParts.join(" · ") || "");
+  }
 
   if (routeJson.cypher && $("cypher-out")) {
     $("cypher-out").textContent = routeJson.cypher;

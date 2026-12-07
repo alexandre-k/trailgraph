@@ -58,6 +58,12 @@ import {
 } from "./map-scanner.js";
 import { mergeMapHistory, removeHistoryEntries } from "./coord-math.js";
 import {
+  clearRouteDestination,
+  hasRouteDestination,
+  refreshDestinationRoute,
+  setRouteDestination,
+} from "./route-sync.js";
+import {
   LOCATION_MODES,
   isKnownLocationMode,
   nextModeForLocationPill,
@@ -69,6 +75,7 @@ import {
   buildCreatePoiCypher,
   buildRouteFromGpsCypher,
   buildShortestPathCypher,
+  resolveRouteTargetNode,
   updateCreatePoiCoordinatesInQuery,
 } from "./cypher-helpers.js";
 
@@ -121,12 +128,11 @@ function startGpsWatch() {
       const latLng = [pos.coords.latitude, pos.coords.longitude];
       appState.manualPositionSet = false;
       setUserPositionWithSync(latLng, USER_POSITION_SOURCES.GPS);
-      clearActiveCypherRouteLayer();
       if (isFirstFix) {
         isFirstFix = false;
         map.setView(latLng, Math.max(map.getZoom(), 16));
       }
-      loadRoute();
+      refreshRoutesAfterPositionChange();
     },
     (err) => {
       if (!shouldAcceptGpsFix(appState.locationMode)) return;
@@ -237,14 +243,37 @@ function setLocationMode(requestedMode) {
   updateLocationModeUi(mode);
 }
 
+/**
+ * Re-route after `appState.userPosition` moved (GPS fix or manual pin). With a
+ * destination selected, the route to it is recomputed from the new position
+ * (debounced); otherwise stale Cypher results are cleared and the overview route reloads.
+ */
+function refreshRoutesAfterPositionChange() {
+  if (hasRouteDestination()) {
+    loadRoute();
+    refreshDestinationRoute();
+    return;
+  }
+  clearCypherHighlightLayer();
+  loadRoute();
+}
+
 function placeUserPinAt(latLng) {
   appState.manualPositionSet = true;
   setUserPositionWithSync(latLng, USER_POSITION_SOURCES.MANUAL);
-  clearActiveCypherRouteLayer();
-  clearCypherHighlightLayer();
   setStatusLine(
     "Position pinned at " + latLng[0].toFixed(5) + ", " + latLng[1].toFixed(5),
   );
+  refreshRoutesAfterPositionChange();
+}
+
+function handleDestinationSelected(nodeId) {
+  if (nodeId && nodeId === appState.selectedGoalId) {
+    clearRouteDestination();
+    setStatusLine("Destination cleared");
+  } else {
+    setRouteDestination(nodeId);
+  }
   loadRoute();
 }
 
@@ -330,6 +359,15 @@ function wireCypherDrawer() {
       }
 
       if (presetKey === "gpsRoute") {
+        const targetNode = resolveRouteTargetNode(
+          appState.activeMapNodes,
+          appState.selectedGoalId,
+        );
+        if (targetNode) {
+          setRouteDestination(targetNode.id);
+          loadRoute();
+          return;
+        }
         const gpsRouteQuery = buildRouteFromGpsCypher(
           appState.activeMapNodes,
           appState.selectedGoalId,
@@ -390,21 +428,29 @@ function wireCypherDrawer() {
   }
 }
 
+function refreshRoutesAfterFilterChange() {
+  if (hasRouteDestination()) {
+    loadRoute();
+    refreshDestinationRoute({ immediate: true });
+    return;
+  }
+  clearActiveCypherRouteLayer();
+  loadRoute();
+}
+
 function wireRouteFilters() {
   const difficultySelect = $("filter-difficulty");
   if (difficultySelect) {
     difficultySelect.onchange = () => {
       appState.maxDifficulty = difficultySelect.value || "";
-      clearActiveCypherRouteLayer();
-      loadRoute();
+      refreshRoutesAfterFilterChange();
     };
   }
   const stepFreeCheckbox = $("filter-step-free");
   if (stepFreeCheckbox) {
     stepFreeCheckbox.onchange = () => {
       appState.stepFreeOnly = Boolean(stepFreeCheckbox.checked);
-      clearActiveCypherRouteLayer();
-      loadRoute();
+      refreshRoutesAfterFilterChange();
     };
   }
 }
@@ -589,7 +635,7 @@ function resetActiveMapState() {
   appState.activeScenario = DEFAULT_SCENARIO;
   appState.activeMapDetail = null;
   appState.activeMapNodes = [];
-  appState.selectedGoalId = "";
+  clearRouteDestination();
   appState.selectedStartId = "";
   appState.cypherInputDirty = false;
   clearPhotoOverlay();
@@ -654,7 +700,7 @@ async function clearAllHistoryMaps() {
 async function selectHistoryItem(item) {
   appState.activeHistoryId = item.id;
   appState.activeScenario = item.scenario || item.id;
-  appState.selectedGoalId = "";
+  clearRouteDestination();
   appState.selectedStartId = "";
   appState.cypherInputDirty = false;
   appState.historyConfirmation = null;
@@ -794,6 +840,9 @@ function wireHistorySheet() {
   });
   window.addEventListener("trailgraph:map-graph-updated", () => {
     refreshHistoryFromServer();
+  });
+  window.addEventListener("trailgraph:destination-selected", (event) => {
+    handleDestinationSelected(event.detail && event.detail.nodeId);
   });
 }
 

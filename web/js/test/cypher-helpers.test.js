@@ -11,6 +11,8 @@ import {
   extractCypherRouteFromResult,
   extractOriginSnap,
   describeOriginSnap,
+  resolveRouteTargetNode,
+  buildRouteFilterParams,
 } from "../cypher-helpers.js";
 
 describe("isRefreshPoisCypher", () => {
@@ -287,5 +289,39 @@ describe("origin snap helpers", () => {
       "nearest road (5 m) isn't connected to ヨークフーズ — joining 1.8 km away",
     );
     assert.equal(describeOriginSnap(null, "Goal"), "");
+  });
+});
+
+describe("destination route helpers", () => {
+  const nodes = [
+    { id: "j1", label: "Junction", hidden: true, name: "j1" },
+    { id: "p1", label: "POI", name: "行田公園" },
+    { id: "p2", label: "POI", name: "Cafe" },
+    { id: "p3", label: "POI", name: "Cafe" },
+  ];
+
+  it("resolves the selected POI and ignores non-POI selections", () => {
+    assert.equal(resolveRouteTargetNode(nodes, "p2").id, "p2");
+    assert.equal(resolveRouteTargetNode(nodes, "j1").id, "p1");
+    assert.equal(resolveRouteTargetNode([], "p2"), null);
+  });
+
+  it("targets ambiguous POI names by node id", () => {
+    assert.equal(
+      buildRouteFromGpsCypher(nodes, "p3"),
+      'CALL trailgraph.route_from_gps($user_lat, $user_lon, "p3")',
+    );
+    assert.equal(
+      buildRouteFromGpsCypher(nodes, "p1"),
+      'CALL trailgraph.route_from_gps($user_lat, $user_lon, "行田公園")',
+    );
+  });
+
+  it("mirrors active route filters as Cypher params", () => {
+    assert.deepEqual(buildRouteFilterParams("", false), {});
+    assert.deepEqual(buildRouteFilterParams("intermediate", true), {
+      max_difficulty: "intermediate",
+      step_free: true,
+    });
   });
 });

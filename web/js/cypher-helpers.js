@@ -53,29 +53,56 @@ export function injectUserGpsParams(params, userPosition) {
   return mergedParams;
 }
 
-export function buildRouteFromGpsCypher(availableNodes = [], selectedGoalId = "") {
+function routablePoiNodes(availableNodes) {
   const candidateList = Array.isArray(availableNodes) ? availableNodes : [];
-  const poiNodes = candidateList.filter(
+  return candidateList.filter(
     (node) =>
       node &&
       (node.label === "POI" || node.hidden === false) &&
       typeof node.name === "string" &&
       node.name.trim().length > 0,
   );
-  let targetNode = null;
+}
+
+/** The POI a GPS → POI route should target: the selected one, else a sensible default. */
+export function resolveRouteTargetNode(availableNodes = [], selectedGoalId = "") {
+  const poiNodes = routablePoiNodes(availableNodes);
   if (selectedGoalId) {
-    targetNode = poiNodes.find((node) => node.id === selectedGoalId) || null;
+    const selectedNode = poiNodes.find((node) => node.id === selectedGoalId);
+    if (selectedNode) return selectedNode;
   }
+  return (
+    poiNodes.find((node) => node.name.includes("イオンモール")) ||
+    poiNodes.find((node) => node.name.includes("行田公園")) ||
+    poiNodes.find((node) => Boolean(node.goal)) ||
+    poiNodes[0] ||
+    null
+  );
+}
+
+/**
+ * `CALL trailgraph.route_from_gps(...)` for the resolved target. The target is named by
+ * its POI name for readability, or by node id when several POIs share that name.
+ */
+export function buildRouteFromGpsCypher(availableNodes = [], selectedGoalId = "") {
+  const targetNode = resolveRouteTargetNode(availableNodes, selectedGoalId);
   if (!targetNode) {
-    targetNode =
-      poiNodes.find((node) => node.name.includes("イオンモール")) ||
-      poiNodes.find((node) => node.name.includes("行田公園")) ||
-      poiNodes.find((node) => Boolean(node.goal)) ||
-      poiNodes[0] ||
-      null;
+    return `CALL trailgraph.route_from_gps($user_lat, $user_lon, "イオンモール船橋")`;
   }
-  const targetName = targetNode ? targetNode.name.trim() : "イオンモール船橋";
-  return `CALL trailgraph.route_from_gps($user_lat, $user_lon, "${escapeCypherDoubleQuoted(targetName)}")`;
+  const targetName = targetNode.name.trim();
+  const isNameAmbiguous =
+    routablePoiNodes(availableNodes).filter((node) => node.name.trim() === targetName)
+      .length > 1;
+  const targetReference = isNameAmbiguous && targetNode.id ? targetNode.id : targetName;
+  return `CALL trailgraph.route_from_gps($user_lat, $user_lon, "${escapeCypherDoubleQuoted(targetReference)}")`;
+}
+
+/** Optional `route_from_gps` params mirroring the active difficulty / step-free filters. */
+export function buildRouteFilterParams(maxDifficulty, stepFreeOnly) {
+  const params = {};
+  if (maxDifficulty) params.max_difficulty = maxDifficulty;
+  if (stepFreeOnly) params.step_free = true;
+  return params;
 }
 
 export function buildCreatePoiCypher(mapId, latLng, customPoiIndex = 1) {

@@ -856,6 +856,10 @@ struct RouteFromGpsArgs {
     user_lat: f64,
     user_lon: f64,
     target_poi_name: Option<String>,
+    /// Optional `$step_free` param: skip edges marked `step_free: false`.
+    require_step_free: bool,
+    /// Optional `$max_difficulty` param (`beginner` | `intermediate` | `expert`).
+    max_difficulty_rank: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -1132,10 +1136,23 @@ fn parse_route_from_gps_args(
         &["target_poi_name", "target_poi", "to", "dest", "destination"],
     )?;
 
+    let require_step_free = raw_params
+        .and_then(|params| params.get("step_free"))
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let max_difficulty_rank = raw_params
+        .and_then(|params| params.get("max_difficulty"))
+        .and_then(JsonValue::as_str)
+        .map(str::trim)
+        .filter(|difficulty| !difficulty.is_empty())
+        .map(difficulty_rank);
+
     Ok(RouteFromGpsArgs {
         user_lat,
         user_lon,
         target_poi_name,
+        require_step_free,
+        max_difficulty_rank,
     })
 }
 
@@ -1291,7 +1308,8 @@ pub fn route_from_gps_cypher(
          RETURN type(r) AS type, a.id AS from_id, b.id AS to_id, \
                 a.lat AS a_lat, a.lon AS a_lon, b.lat AS b_lat, b.lon AS b_lon, \
                 r.mid AS mid, r.dist_m AS dist_m, r.distance_m AS distance_m, r.length_m AS length_m, \
-                r.kind AS kind, r.bridged AS bridged",
+                r.kind AS kind, r.bridged AS bridged, \
+                r.difficulty AS difficulty, r.step_free AS step_free",
         &map_params,
     )?;
 
@@ -1324,6 +1342,17 @@ pub fn route_from_gps_cypher(
         };
         let kind = row_string(&row, "kind").unwrap_or_default();
         let is_bridged = row_bool(&row, "bridged").unwrap_or(false);
+        if edge_type != "SNAPPED_TO" {
+            if args.require_step_free && row_bool(&row, "step_free") == Some(false) {
+                continue;
+            }
+            if let Some(limit_rank) = args.max_difficulty_rank {
+                let edge_difficulty = row_string(&row, "difficulty").unwrap_or_default();
+                if difficulty_rank(&edge_difficulty) > limit_rank {
+                    continue;
+                }
+            }
+        }
 
         let mut polyline_gps = Vec::new();
         polyline_gps.push([from_lat, from_lon]);
@@ -1679,6 +1708,35 @@ mod tests {
         assert!((snap["snap_lat"].as_f64().unwrap() - 35.0).abs() < 1e-6);
         let reported_nearest = snap["nearest_road_m"].as_f64().unwrap();
         assert!((4.0..7.0).contains(&reported_nearest), "{reported_nearest}");
+    }
+
+    #[test]
+    fn route_from_gps_honors_step_free_and_max_difficulty_params() {
+        let database = seed_two_component_map();
+        database
+            .connect()
+            .unwrap()
+            .query(
+                "MATCH (a {id: 'j1'})-[r:PATH_TO]->(b {id: 'j2'}) SET r.step_free = false, r.difficulty = 'expert'",
+            )
+            .unwrap();
+        let query = "CALL trailgraph.route_from_gps($user_lat, $user_lon, \"Goal\")";
+        let run = |params: JsonValue| {
+            route_from_gps_cypher(&database, TEST_MAP_ID, query, Some(&params)).unwrap()["row_count"]
+                .as_u64()
+                .unwrap()
+        };
+        let base = json!({ "user_lat": 35.00002, "user_lon": 139.0005 });
+        assert_eq!(run(base.clone()), 1);
+        let mut step_free = base.clone();
+        step_free["step_free"] = json!(true);
+        assert_eq!(run(step_free), 0);
+        let mut beginner_only = base.clone();
+        beginner_only["max_difficulty"] = json!("beginner");
+        assert_eq!(run(beginner_only), 0);
+        let mut expert_ok = base;
+        expert_ok["max_difficulty"] = json!("expert");
+        assert_eq!(run(expert_ok), 1);
     }
 
     #[test]

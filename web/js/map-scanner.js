@@ -26,6 +26,7 @@ import {
   normalizeRotationDeg,
   computeRotatedDimensions,
 } from "./coord-math.js";
+import { clearRouteDestination } from "./route-sync.js";
 import {
   map,
   setUserPosition,
@@ -334,7 +335,7 @@ export async function runMapScan() {
   appState.activeScenario = scenarioId;
   appState.lastScanResult = scanJson;
   appState.activeMapDetail = scanJson;
-  appState.selectedGoalId = "";
+  clearRouteDestination();
   appState.selectedStartId = "";
   appState.cypherInputDirty = false;
   clearCypherHighlightLayer();
