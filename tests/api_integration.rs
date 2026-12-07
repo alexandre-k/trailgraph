@@ -1,0 +1,473 @@
+use serde_json::{json, Value as JsonValue};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use trailgraph::server::{build_router, AppState};
+
+struct TempDirGuard {
+    path: std::path::PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("{prefix}_{nanos}"));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+async fn spawn_test_server() -> (String, TempDirGuard) {
+    let temp_dir = TempDirGuard::new("trailgraph_api_test");
+    let app_state = AppState::open_with_dirs(temp_dir.path.clone(), Path::new("web").to_path_buf())
+        .expect("open test AppState");
+    let router = build_router(app_state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral port");
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    (format!("http://{}", addr), temp_dir)
+}
+
+fn append_multipart_field(body: &mut Vec<u8>, boundary: &str, name: &str, value: &[u8], file_info: Option<(&str, &str)>) {
+    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+    if let Some((filename, mime)) = file_info {
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+    } else {
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        );
+    }
+    body.extend_from_slice(value);
+    body.extend_from_slice(b"\r\n");
+}
+
+#[tokio::test]
+async fn maps_upload_history_cypher_and_routing_end_to_end() {
+    let (base_url, _guard) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    // 1. Health check
+    let health = client
+        .get(format!("{base_url}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), 200);
+    assert_eq!(health.text().await.unwrap(), "ok");
+
+    // 2. Multipart upload with cached ski image + VLM fixture
+    let image_bytes = fs::read("tests/fixtures/hakuba_ski.png").unwrap();
+    let fixture_bytes = fs::read("tests/fixtures/hakuba_ski_vlm.json").unwrap();
+    let boundary = "----TrailGraphTestBoundary7357";
+    let mut multipart_body = Vec::new();
+    append_multipart_field(
+        &mut multipart_body,
+        boundary,
+        "image",
+        &image_bytes,
+        Some(("hakuba_ski.png", "image/png")),
+    );
+    append_multipart_field(
+        &mut multipart_body,
+        boundary,
+        "vlm_fixture",
+        &fixture_bytes,
+        Some(("hakuba_ski_vlm.json", "application/json")),
+    );
+    append_multipart_field(&mut multipart_body, boundary, "name", b"Hakuba Integration Ski", None);
+    append_multipart_field(&mut multipart_body, boundary, "map_type", b"ski", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin1_px", b"190,490", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin1_gps", b"36.69800,137.83300", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin2_px", b"380,120", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin2_gps", b"36.70620,137.82350", None);
+    multipart_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let create_response = client
+        .post(format!("{base_url}/api/maps"))
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(multipart_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_response.status(), 201);
+    let created: JsonValue = create_response.json().await.unwrap();
+    let map_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["name"], "Hakuba Integration Ski");
+    assert_eq!(created["map_type"], "ski");
+    assert_eq!(created["vlm_status"], "fixture");
+    assert_eq!(created["geojson"]["type"], "FeatureCollection");
+    assert!(created["stats"]["snapped_poi_count"].as_u64().unwrap() >= 2);
+
+    // 3. List maps in History
+    let list_response = client
+        .get(format!("{base_url}/api/maps"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(list_response.status(), 200);
+    let listed: JsonValue = list_response.json().await.unwrap();
+    let maps = listed["maps"].as_array().unwrap();
+    assert!(maps.iter().any(|entry| entry["id"] == map_id));
+
+    // 4. Load map detail + saved JPEG image
+    let detail_response = client
+        .get(format!("{base_url}/api/maps/{map_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail_response.status(), 200);
+    let detail: JsonValue = detail_response.json().await.unwrap();
+    assert_eq!(detail["id"], map_id);
+    assert_eq!(detail["geojson"]["type"], "FeatureCollection");
+    assert!(detail["bounds"]["min_lat"].as_f64().is_some());
+
+    let image_response = client
+        .get(format!("{base_url}/api/maps/{map_id}/image"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(image_response.status(), 200);
+    assert!(!image_response.bytes().await.unwrap().is_empty());
+
+    // 5. Execute raw Cypher queries (SNAPPED_TO check + shortestPath filtered by ski difficulty)
+    let snap_cypher = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({
+            "query": "MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi_name, p.lat AS lat, p.lon AS lon, j.id AS junction_id"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(snap_cypher.status(), 200);
+    let snap_json: JsonValue = snap_cypher.json().await.unwrap();
+    assert!(snap_json["row_count"].as_u64().unwrap() >= 2);
+
+    let shortest_cypher = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({
+            "query": "MATCH (a:POI {map_id: $map_id}), (b:POI {map_id: $map_id}) WHERE a.id <> b.id MATCH p = shortestPath((a)-[:SNAPPED_TO|SKI_RUN|LIFT_TO*1..30]-(b)) RETURN a.name AS from_poi, b.name AS to_poi, length(p) AS hops LIMIT 5"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shortest_cypher.status(), 200);
+    let shortest_json: JsonValue = shortest_cypher.json().await.unwrap();
+    assert!(shortest_json["row_count"].as_u64().unwrap() >= 1);
+
+    // 6. Routing endpoint against persisted map
+    let route_response = client
+        .get(format!(
+            "{base_url}/api/route?scenario={map_id}&lat=36.69800&lon=137.83300"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(route_response.status(), 200);
+    let route_json: JsonValue = route_response.json().await.unwrap();
+    assert!(!route_json["network"].as_array().unwrap().is_empty());
+
+    // 7. JSON upload with base64 gyoda town fixture (and graceful offline CV-only fallback when no fixture)
+    let gyoda_bytes = fs::read("tests/fixtures/gyoda_town.png").unwrap();
+    let gyoda_b64 = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(gyoda_bytes)
+    };
+    let json_create = client
+        .post(format!("{base_url}/api/maps"))
+        .json(&json!({
+            "image_base64": gyoda_b64,
+            "name": "Gyoda JSON Upload",
+            "map_type": "town",
+            "anchor1_px": [185.0, 300.0],
+            "anchor1_gps": [35.7195830, 139.9730083],
+            "anchor2_px": [1400.0, 265.0],
+            "anchor2_gps": [35.7199986, 139.9950461],
+            "vlm_url": "http://127.0.0.1:1/v1/chat/completions"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(json_create.status(), 201);
+    let json_created: JsonValue = json_create.json().await.unwrap();
+    assert_eq!(json_created["name"], "Gyoda JSON Upload");
+    assert!(json_created["stats"]["edge_count"].as_u64().unwrap() >= 1);
+    let gyoda_map_id = json_created["id"].as_str().unwrap().to_string();
+
+    // 8. Delete a single map: record, scoped graph, and image disappear; demo scenarios stay
+    let delete_response = client
+        .delete(format!("{base_url}/api/maps/{map_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_response.status(), 200);
+    let delete_json: JsonValue = delete_response.json().await.unwrap();
+    assert_eq!(delete_json["deleted"], json!([map_id]));
+
+    let deleted_detail = client
+        .get(format!("{base_url}/api/maps/{map_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted_detail.status(), 404);
+    let deleted_image = client
+        .get(format!("{base_url}/api/maps/{map_id}/image"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted_image.status(), 404);
+    let deleted_route: JsonValue = client
+        .get(format!(
+            "{base_url}/api/route?scenario={map_id}&lat=36.69800&lon=137.83300"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap_or(JsonValue::Null);
+    assert!(deleted_route["network"]
+        .as_array()
+        .map_or(true, |network| network.is_empty()));
+
+    let repeat_delete = client
+        .delete(format!("{base_url}/api/maps/{map_id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repeat_delete.status(), 404);
+    let demo_delete = client
+        .delete(format!("{base_url}/api/maps/park"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(demo_delete.status(), 404);
+
+    let listed_after_delete: JsonValue = client
+        .get(format!("{base_url}/api/maps"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let remaining_ids: Vec<&str> = listed_after_delete["maps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .collect();
+    assert_eq!(remaining_ids, vec![gyoda_map_id.as_str()]);
+
+    // 9. Clear all maps
+    let clear_response = client
+        .delete(format!("{base_url}/api/maps"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_response.status(), 200);
+    let clear_json: JsonValue = clear_response.json().await.unwrap();
+    assert_eq!(clear_json["deleted"], json!([gyoda_map_id]));
+    let listed_after_clear: JsonValue = client
+        .get(format!("{base_url}/api/maps"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(listed_after_clear["maps"].as_array().unwrap().is_empty());
+
+    let demo_route = client
+        .get(format!("{base_url}/api/route?scenario=park&lat=35.66905&lon=139.6985"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(demo_route.status(), 200);
+    let demo_route_json: JsonValue = demo_route.json().await.unwrap();
+    assert!(!demo_route_json["network"].as_array().unwrap().is_empty());
+}
+
+async fn spawn_mock_vlm_server(plan_json: JsonValue) -> String {
+    let payload_text = plan_json.to_string();
+    let router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let content_text = payload_text.clone();
+            async move {
+                axum::Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": content_text
+                        }
+                    }]
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock VLM listener");
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    format!("http://{address}/v1/chat/completions")
+}
+
+#[tokio::test]
+async fn vlm_poi_refresh_cypher_hook_and_manual_poi_auto_snap_end_to_end() {
+    let (base_url, _guard) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+
+    let gyoda_bytes = fs::read("tests/fixtures/gyoda_town.png").unwrap();
+    let gyoda_b64 = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(gyoda_bytes)
+    };
+    let gyoda_fixture: JsonValue =
+        serde_json::from_slice(&fs::read("tests/fixtures/gyoda_town_vlm.json").unwrap()).unwrap();
+
+    let create_response = client
+        .post(format!("{base_url}/api/maps"))
+        .json(&json!({
+            "image_base64": gyoda_b64,
+            "name": "Gyoda Refresh E2E",
+            "map_type": "town",
+            "anchor1_px": [185.0, 300.0],
+            "anchor1_gps": [35.7195830, 139.9730083],
+            "anchor2_px": [1400.0, 265.0],
+            "anchor2_gps": [35.7199986, 139.9950461],
+            "vlm_fixture": gyoda_fixture
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_response.status(), 201);
+    let created: JsonValue = create_response.json().await.unwrap();
+    let map_id = created["id"].as_str().unwrap().to_string();
+
+    let mock_vlm_url = spawn_mock_vlm_server(json!({
+        "map_type": "town",
+        "pois": [
+            {"id": "vlm_1", "name": "行田公園 (Gyoda Park)", "category": "park", "x": 0.215, "y": 0.305},
+            {"id": "vlm_2", "name": "ヨークフーズ (York Foods)", "category": "shop", "x": 0.565, "y": 0.625}
+        ],
+        "legend": []
+    }))
+    .await;
+
+    // 1. Direct POST /api/maps/{id}/pois/refresh
+    let refresh_response = client
+        .post(format!("{base_url}/api/maps/{map_id}/pois/refresh"))
+        .json(&json!({ "vlm_url": mock_vlm_url }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refresh_response.status(), 200);
+    let refresh_json: JsonValue = refresh_response.json().await.unwrap();
+    assert_eq!(refresh_json["vlm_status"], "live");
+    assert_eq!(refresh_json["poi_count"], 2);
+    assert_eq!(refresh_json["snapped_poi_count"], 2);
+    let refreshed_pois = refresh_json["pois"].as_array().unwrap();
+    assert!(refreshed_pois.iter().all(|poi| {
+        poi["snapped"] == true && poi["snapped_junction_id"].as_str().is_some()
+    }));
+
+    // 2. Unreachable VLM endpoint returns 502 and preserves existing POIs
+    let failed_refresh = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({
+            "query": "CALL trailgraph.refresh_pois()",
+            "params": { "vlm_url": "http://127.0.0.1:1/v1/chat/completions" }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed_refresh.status(), 502);
+
+    // 3. Successful CALL trailgraph.refresh_pois() via Cypher endpoint
+    let cypher_refresh = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({
+            "query": "CALL trailgraph.refresh_pois()",
+            "params": { "vlm_url": mock_vlm_url }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cypher_refresh.status(), 200);
+    let cypher_refresh_json: JsonValue = cypher_refresh.json().await.unwrap();
+    assert_eq!(cypher_refresh_json["refreshed_pois"], true);
+    assert_eq!(cypher_refresh_json["row_count"], 2);
+
+    // Find a junction reachable from 行田公園 so the custom POI snaps onto the same connected component
+    let reachable_res = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({
+            "query": "MATCH (a:POI {scn: $scn})-[:SNAPPED_TO]->(start)-[:PATH_TO|PATH|SKI_RUN|LIFT_TO|EXIT_TO*1..8]-(other:Junction) WHERE a.name CONTAINS '行田公園' AND other.id <> start.id RETURN other.lat AS lat, other.lon AS lon LIMIT 1"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reachable_res.status(), 200);
+    let reachable_json: JsonValue = reachable_res.json().await.unwrap();
+    let target_lat = reachable_json["rows"][0]["lat"].as_f64().unwrap_or(35.7200);
+    let target_lon = reachable_json["rows"][0]["lon"].as_f64().unwrap_or(139.9800);
+
+    // 4. Manual CREATE (p:POI ...) triggers auto-snap
+    let create_poi_query = format!(
+        "CREATE (p:POI {{id: \"poi-custom-1\", scn: \"{map_id}\", name: \"Custom Spot\", category: \"pin\", lat: {target_lat}, lon: {target_lon}}}) RETURN p"
+    );
+    let create_poi_res = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({ "query": create_poi_query }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_poi_res.status(), 200);
+    let create_poi_json: JsonValue = create_poi_res.json().await.unwrap();
+    assert_eq!(create_poi_json["mutated"], true);
+    let auto_snapped = create_poi_json["auto_snapped"].as_array().unwrap();
+    assert_eq!(auto_snapped.len(), 1);
+    assert_eq!(auto_snapped[0]["poi_id"], "poi-custom-1");
+
+    // 5. Immediately route between 行田公園 and Custom Spot using shortestPath
+    let shortest_res = client
+        .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+        .json(&json!({
+            "query": format!(
+                "MATCH (a:POI {{scn: \"{map_id}\"}})-[:SNAPPED_TO]->(start), (b:POI {{scn: \"{map_id}\"}})-[:SNAPPED_TO]->(goal) WHERE a.name CONTAINS \"行田公園\" AND b.name CONTAINS \"Custom Spot\" MATCH p = shortestPath((start)-[:PATH_TO|PATH|SKI_RUN|LIFT_TO|EXIT_TO*..40]-(goal)) RETURN a.name AS from_poi, b.name AS to_poi, [n IN nodes(p) | [n.lat, n.lon]] AS route_coords, reduce(m = 0.0, r IN relationships(p) | m + coalesce(r.dist_m, r.length_m, r.length_px, 0.0)) AS total_dist, p AS path"
+            )
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(shortest_res.status(), 200);
+    let shortest_json: JsonValue = shortest_res.json().await.unwrap();
+    assert!(shortest_json["row_count"].as_u64().unwrap() >= 1);
+    let route_coords = shortest_json["rows"][0]["route_coords"].as_array().unwrap();
+    assert!(route_coords.len() >= 2);
+    assert!(shortest_json["rows"][0]["total_dist"].as_f64().unwrap() > 0.0);
+    assert!(!shortest_json["rows"][0]["path"].as_array().unwrap().is_empty());
+}

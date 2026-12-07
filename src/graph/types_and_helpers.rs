@@ -1120,6 +1120,91 @@ pub fn get_map_image_path(database: &Database, map_id: &str) -> GraphResult<Opti
         .filter(|path| !path.is_empty()))
 }
 
+/// Result of deleting one persisted map: its id and the stored relative image path (if any),
+/// so the caller can remove the image file from disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedMapRecord {
+    pub map_id: String,
+    pub image_path: Option<String>,
+}
+
+fn delete_map_from_connection(
+    connection: &mut Connection,
+    map_id: &str,
+) -> GraphResult<Option<DeletedMapRecord>> {
+    let mut params = BTreeMap::new();
+    params.insert("id".into(), str_param(map_id));
+    let record_rows = query_to_row_maps(
+        connection,
+        "MATCH (m:MapRecord {id: $id}) RETURN m.image_path AS image_path",
+        &params,
+    )?;
+    let Some(record_row) = record_rows.first() else {
+        return Ok(None);
+    };
+    let image_path = row_string(record_row, "image_path").filter(|path| !path.is_empty());
+
+    connection
+        .query_with_params(
+            "MATCH (graph_node {scn: $id}) DETACH DELETE graph_node",
+            params.clone(),
+        )
+        .map_err(to_error_string)?;
+    connection
+        .query_with_params(
+            "MATCH (graph_node {map_id: $id}) DETACH DELETE graph_node",
+            params.clone(),
+        )
+        .map_err(to_error_string)?;
+    connection
+        .query_with_params(
+            "MATCH (record:MapRecord {id: $id}) DETACH DELETE record",
+            params,
+        )
+        .map_err(to_error_string)?;
+
+    Ok(Some(DeletedMapRecord {
+        map_id: map_id.to_string(),
+        image_path,
+    }))
+}
+
+/// Delete a saved `:MapRecord` and every node scoped to it (`scn` / `map_id`).
+/// Returns `None` when no `:MapRecord` with that id exists, so built-in demo
+/// scenarios (which have no `:MapRecord`) can never be removed through this path.
+pub fn delete_map_record(
+    database: &Database,
+    map_id: &str,
+) -> GraphResult<Option<DeletedMapRecord>> {
+    let mut connection = database.connect().map_err(to_error_string)?;
+    let deleted = delete_map_from_connection(&mut connection, map_id)?;
+    if deleted.is_some() {
+        database.checkpoint().map_err(to_error_string)?;
+    }
+    Ok(deleted)
+}
+
+/// Delete every saved `:MapRecord` together with its scoped graph nodes.
+pub fn delete_all_map_records(database: &Database) -> GraphResult<Vec<DeletedMapRecord>> {
+    let mut connection = database.connect().map_err(to_error_string)?;
+    let id_rows = query_to_row_maps(
+        &mut connection,
+        "MATCH (m:MapRecord) RETURN m.id AS id",
+        &BTreeMap::new(),
+    )?;
+    let mut deleted_records = Vec::with_capacity(id_rows.len());
+    for id_row in id_rows {
+        let Some(map_id) = row_string(&id_row, "id").filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if let Some(deleted) = delete_map_from_connection(&mut connection, &map_id)? {
+            deleted_records.push(deleted);
+        }
+    }
+    database.checkpoint().map_err(to_error_string)?;
+    Ok(deleted_records)
+}
+
 /// Execute an arbitrary Cypher query scoped with `$map_id` and `$scn` bound to `map_id`.
 /// After any mutating query, automatically snaps unsnapped `:POI` vertices onto the nearest
 /// edge/junction and updates `:MapRecord` counts.

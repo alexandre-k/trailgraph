@@ -86,8 +86,16 @@ impl AppState {
 pub fn build_router(app_state: AppState) -> Router {
     Router::new()
         .route("/api/route", get(route_handler))
-        .route("/api/maps", get(list_maps_handler).post(create_map_handler))
-        .route("/api/maps/{id}", get(get_map_handler))
+        .route(
+            "/api/maps",
+            get(list_maps_handler)
+                .post(create_map_handler)
+                .delete(delete_all_maps_handler),
+        )
+        .route(
+            "/api/maps/{id}",
+            get(get_map_handler).delete(delete_map_handler),
+        )
         .route("/api/maps/{id}/image", get(get_map_image_handler))
         .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
         .route("/api/maps/{id}/cypher", post(map_cypher_handler))
@@ -157,7 +165,7 @@ fn apply_cors(headers: &mut HeaderMap, origin: Option<&str>) {
     }
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, OPTIONS"),
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
@@ -309,6 +317,72 @@ async fn get_map_handler(
         Err(join_error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("get map task: {join_error}"),
+        ),
+    }
+}
+
+/// Remove a deleted map's stored image from `$DATA_DIR`, ignoring files that are already gone.
+async fn remove_deleted_map_image(data_dir: &std::path::Path, deleted: &graph::DeletedMapRecord) {
+    let Some(relative_path) = deleted.image_path.as_deref() else {
+        return;
+    };
+    if relative_path.contains("..") {
+        return;
+    }
+    let disk_path = data_dir.join(relative_path);
+    if let Err(error) = tokio::fs::remove_file(&disk_path).await {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "delete map {}: could not remove image {}: {error}",
+                deleted.map_id,
+                disk_path.display()
+            );
+        }
+    }
+}
+
+async fn delete_map_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+) -> Response {
+    let database = app_state.database.clone();
+    let id_for_query = map_id.clone();
+    let result =
+        tokio::task::spawn_blocking(move || graph::delete_map_record(&database, &id_for_query))
+            .await;
+    match result {
+        Ok(Ok(Some(deleted))) => {
+            remove_deleted_map_image(&app_state.data_dir, &deleted).await;
+            Json(json!({ "deleted": [deleted.map_id] })).into_response()
+        }
+        Ok(Ok(None)) => error_response(StatusCode::NOT_FOUND, "map not found"),
+        Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("delete map task: {join_error}"),
+        ),
+    }
+}
+
+async fn delete_all_maps_handler(State(app_state): State<AppState>) -> Response {
+    let database = app_state.database.clone();
+    let result =
+        tokio::task::spawn_blocking(move || graph::delete_all_map_records(&database)).await;
+    match result {
+        Ok(Ok(deleted_records)) => {
+            for deleted in &deleted_records {
+                remove_deleted_map_image(&app_state.data_dir, deleted).await;
+            }
+            let deleted_ids: Vec<&str> = deleted_records
+                .iter()
+                .map(|deleted| deleted.map_id.as_str())
+                .collect();
+            Json(json!({ "deleted": deleted_ids })).into_response()
+        }
+        Ok(Err(message)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("delete all maps task: {join_error}"),
         ),
     }
 }

@@ -43,12 +43,12 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
 - **`src/merge.rs`**: Bridges small residual skeleton component gaps (`MergeParams::max_component_gap_px`), projects UV-normalized VLM POIs onto nearest major-component solved edges via `AffineTransform::apply_uv`, coalesces close splits, subdivides polylines at new `:Junction` split nodes, orients `LIFT_TO` edges uphill, transforms pixel geometry into WGS84 GPS coordinates, and exports RFC 7946 GeoJSON (`MergedGraph::to_geojson`).
 - **`src/vlm.rs`**: Re-exports the active planner API (`PlanOutcome`, `PlanSource`, `VlmLegendEntry`, `VlmPlan`, `VlmPoi`, `plan_map_with_fallback`, `normalize_plan_value`).
 - **`src/graph.rs` & `src/graph/*`**:
-  - `types_and_helpers.rs`: `AffineTransform` (including `apply_uv` / `inverse_uv`), `GeoBounds`, `haversine`, `MapRecord`, `load_map_record`, `persist_merged_graph` (persisting `:POI` nodes with `name`, `name_en`, `category`, `lat`, `lon`, `px_x`, `px_y`, `scn`, `map_id`, `snapped`, `goal`, plus dual `:SNAPPED_TO` and bidirectional `:PATH_TO`/`:PATH` connector edges with `dist_m` / `distance_m` / `length_m`), `list_map_records`, `load_map_record_and_graph`, `get_map_image_path`, `execute_map_cypher` (with post-mutation POI auto-snapping), plus legacy `seed_graph`.
+  - `types_and_helpers.rs`: `AffineTransform` (including `apply_uv` / `inverse_uv`), `GeoBounds`, `haversine`, `MapRecord`, `load_map_record`, `persist_merged_graph` (persisting `:POI` nodes with `name`, `name_en`, `category`, `lat`, `lon`, `px_x`, `px_y`, `scn`, `map_id`, `snapped`, `goal`, plus dual `:SNAPPED_TO` and bidirectional `:PATH_TO`/`:PATH` connector edges with `dist_m` / `distance_m` / `length_m`), `list_map_records`, `load_map_record_and_graph`, `delete_map_record` / `delete_all_map_records` (removing the `:MapRecord` plus all `scn`/`map_id`-scoped nodes, never demo scenarios), `get_map_image_path`, `execute_map_cypher` (with post-mutation POI auto-snapping), plus legacy `seed_graph`.
   - `poi_snap.rs`: `replace_and_snap_map_pois`, `snap_unsnapped_pois_in_connection`, `is_refresh_pois_procedure_call`, `is_mutating_cypher`, major-component-aware edge splitting along GPS polylines (conserving Haversine `distance_m`), dual `:SNAPPED_TO` + bidirectional `:PATH_TO`/`:PATH` attachment, and `:MapRecord` count synchronization.
   - `routing.rs`: Distance-weighted Dijkstra (`route_with_options`) supporting `from`, `to` (resolved by node ID, exact `name`/`name_en`, or substring), `step_free`, and `max_difficulty`, live GPS `(lat, lon)` snapping onto the nearest reachable road edge segment (`gps-snap` virtual split) or junction, bidirectional `SNAPPED_TO`, directed `LIFT_TO`, plus stateless read-only Cypher routing `CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)` (`route_from_gps_cypher`) returning `route_coords` and `total_dist` over undirected `-[:PATH|PATH_TO|SNAPPED_TO|LIFT_TO|SKI_RUN|EXIT_TO*]-` edges.
   - `seed_demo.rs`: Built-in demo scenarios (`park`, `ski`, `forest`, `subway`).
   - `scan_insert.rs`: Standalone synthetic path/POI insertion helper.
-- **`src/server.rs`**: Axum HTTP server exposing `/health`, `POST /api/maps`, `GET /api/maps`, `GET /api/maps/{id}`, `GET /api/maps/{id}/image`, `POST /api/maps/{id}/pois/refresh`, `POST /api/maps/{id}/cypher` (including `CALL trailgraph.refresh_pois()` interception and post-mutation auto-snap), legacy `POST /api/scan-map`, `GET /api/route`, and static assets from `web/`.
+- **`src/server.rs`**: Axum HTTP server exposing `/health`, `POST /api/maps`, `GET /api/maps`, `DELETE /api/maps` (clear all), `GET /api/maps/{id}`, `DELETE /api/maps/{id}` (also removes the stored image), `GET /api/maps/{id}/image`, `POST /api/maps/{id}/pois/refresh`, `POST /api/maps/{id}/cypher` (including `CALL trailgraph.refresh_pois()` interception and post-mutation auto-snap), legacy `POST /api/scan-map`, `GET /api/route`, and static assets from `web/`.
 - **Bench/Synthetic Crates (`trailgraph/`)**: `trailgraph/crates/trailgraph-synth` depends on root `trailgraph` (`path = "../../.."`) for synthetic benchmarks/examples. Legacy backups remain untouched in `src-bk/` and `src/skeleton.bk.rs`.
 
 ### Frontend & Build Scripts (`web/`, `scripts/`)
@@ -81,6 +81,10 @@ curl -fsS -X POST http://127.0.0.1:3033/api/maps \
 # 3. List History / Load saved map detail
 curl -fsS http://127.0.0.1:3033/api/maps
 curl -fsS http://127.0.0.1:3033/api/maps/<map_id>
+
+# 3b. Delete one saved map (404 if unknown) / clear all saved maps -> {"deleted": [<map_id>, ...]}
+curl -fsS -X DELETE http://127.0.0.1:3033/api/maps/<map_id>
+curl -fsS -X DELETE http://127.0.0.1:3033/api/maps
 
 # 4. Run raw Cypher shortestPath query against RelateDB
 curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/cypher \

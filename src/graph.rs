@@ -17,9 +17,9 @@ pub use poi_snap::{
 };
 #[allow(unused_imports)]
 pub use types_and_helpers::{
-    execute_map_cypher, get_map_image_path, haversine, json_to_relate_value, list_map_records,
+    delete_all_map_records, delete_map_record, execute_map_cypher, get_map_image_path, haversine, json_to_relate_value, list_map_records,
     load_map_record, load_map_record_and_graph, open, persist_merged_graph, pixel_to_gps,
-    relate_value_to_json, AffineTransform, GeoBounds, GraphEdge, GraphNode, GraphResult, MapRecord,
+    relate_value_to_json, AffineTransform, DeletedMapRecord, GeoBounds, GraphEdge, GraphNode, GraphResult, MapRecord,
 };
 #[allow(unused_imports)]
 pub use routing::{
