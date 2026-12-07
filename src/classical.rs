@@ -6,6 +6,7 @@
 
 use std::f32::consts::PI;
 
+use crate::band::{extract_ink_bands, BandParams};
 use crate::trace::chamfer_edt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,10 @@ pub struct EvidenceParams {
     /// A glyph-like component only counts as text if at least this many sit in one window.
     pub text_cluster_min: f32,
     pub enable_tree_mask: bool,
+    /// Add colour-agnostic road/trail *bands* (`band.rs`) to the centerline evidence on
+    /// non-ski maps, so wide grey/beige/white roads are traced, not only thin ridges.
+    pub enable_band_extraction: bool,
+    pub band: BandParams,
 }
 
 impl Default for EvidenceParams {
@@ -63,6 +68,8 @@ impl Default for EvidenceParams {
             glyph_max_frac: 0.035,
             text_cluster_min: 5.0,
             enable_tree_mask: false,
+            enable_band_extraction: true,
+            band: BandParams::default(),
         }
     }
 }
@@ -81,6 +88,8 @@ pub struct Evidence {
     pub lift_mask: Vec<bool>,
     /// Wide colored slope/ribbon interior mask (used by `solve` to bridge entering runs).
     pub ribbon_mask: Vec<bool>,
+    /// Road/trail band pixels from `band::extract_ink_bands` (empty-false on ski maps).
+    pub band_mask: Vec<bool>,
     /// Resolved extraction mode (`Ski`, `Town`, `Station`, or `General`).
     pub resolved_mode: ExtractionMode,
     /// Raw scale-normalised ridge strength (max over scales/channels).
@@ -965,8 +974,24 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
         }
     }
 
+    // ---- colour-agnostic road bands: full-strength centerline, never text
+    let band_mask = if !is_ski && p.enable_band_extraction {
+        extract_ink_bands(&lab, outside, w, h, &p.band).mask
+    } else {
+        vec![false; n]
+    };
+    for i in 0..n {
+        if band_mask[i] {
+            centerline[i] = 1.0;
+            text[i] = false;
+        }
+    }
+
     let road_like: Vec<f32> = (0..n)
         .map(|i| {
+            if band_mask[i] {
+                return 1.0;
+            }
             if let Some(priors) = &ski_priors {
                 if priors.badge_text_mask[i] {
                     return 0.25;
@@ -998,6 +1023,7 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
         excluded,
         lift_mask,
         ribbon_mask,
+        band_mask,
         resolved_mode,
         ridge: rel,
         lab,

@@ -4,6 +4,7 @@
 //! Cypher property keys and JSON wire fields remain stable.
 
 mod poi_snap;
+mod proximity;
 mod routing;
 mod scan_insert;
 mod seed_demo;
@@ -12,8 +13,9 @@ mod types_and_helpers;
 // Public API surface (some symbols are for external consumers / future call sites).
 #[allow(unused_imports)]
 pub use poi_snap::{
-    is_mutating_cypher, is_refresh_pois_procedure_call, replace_and_snap_map_pois,
-    AutoSnappedPoiRecord, PoiRefreshResult, RefreshedPoiRecord,
+    is_mutating_cypher, is_refresh_pois_procedure_call, load_map_pois, replace_and_snap_map_pois,
+    restore_and_snap_map_pois, AutoSnappedPoiRecord, PoiRefreshResult, PoiRestoreSummary,
+    RefreshedPoiRecord, RetainedPoi, UnsnappedPoiRecord,
 };
 #[allow(unused_imports)]
 pub use types_and_helpers::{
@@ -24,6 +26,11 @@ pub use types_and_helpers::{
 #[allow(unused_imports)]
 pub use routing::{
     is_route_from_gps_procedure_call, route, route_from_gps_cypher, route_with_options,
+};
+#[allow(unused_imports)]
+pub use proximity::{
+    is_traversable_relationship, line_style_for, path_type_for, DEFAULT_NEAR_RADIUS_METERS,
+    NEAR_LINKS_PER_NODE, NEAR_RELATIONSHIP_TYPE, TRAVERSABLE_RELATIONSHIP_TYPES,
 };
 pub use seed_demo::seed_demo;
 #[allow(unused_imports)]

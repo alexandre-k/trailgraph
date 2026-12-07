@@ -20,6 +20,12 @@ pub struct SolveParams {
     pub max_cost_per_px: f32,
     pub min_endpoint_evidence: f32,
     pub close_node_merge_px: f32,
+    /// Split polylines that cross without a shared node into a junction (lifts excluded).
+    pub split_crossings: bool,
+    /// Dead ends are joined to a road within this many px ...
+    pub endpoint_snap_px: f32,
+    /// ... or within this multiple of their own stroke width, whichever is larger.
+    pub endpoint_snap_width_factor: f32,
 }
 
 impl Default for SolveParams {
@@ -35,6 +41,9 @@ impl Default for SolveParams {
             max_cost_per_px: 4.8,
             min_endpoint_evidence: 0.28,
             close_node_merge_px: 5.0,
+            split_crossings: true,
+            endpoint_snap_px: 12.0,
+            endpoint_snap_width_factor: 2.5,
         }
     }
 }
@@ -752,6 +761,308 @@ fn compact_nodes(nodes: Vec<Node>, edges: &mut [SolvedEdge]) -> (Vec<Node>, usiz
     (compacted_nodes, roots.len())
 }
 
+/// One pending split of an edge polyline: `(arc_length, segment_index, t, point, node_id)`,
+/// the layout `slice_polyline_at_splits` expects.
+type PolylineSplit = (f32, usize, f32, [f32; 2], u32);
+
+/// Proper intersection of segments `start_a→end_a` and `start_b→end_b`, as the
+/// parameters `(t_a, t_b)` along each.
+fn segment_intersection(
+    start_a: [f32; 2],
+    end_a: [f32; 2],
+    start_b: [f32; 2],
+    end_b: [f32; 2],
+) -> Option<(f32, f32)> {
+    let direction_a = [end_a[0] - start_a[0], end_a[1] - start_a[1]];
+    let direction_b = [end_b[0] - start_b[0], end_b[1] - start_b[1]];
+    let denominator = direction_a[0] * direction_b[1] - direction_a[1] * direction_b[0];
+    if denominator.abs() < 1e-9 {
+        return None;
+    }
+    let offset = [start_b[0] - start_a[0], start_b[1] - start_a[1]];
+    let t_a = (offset[0] * direction_b[1] - offset[1] * direction_b[0]) / denominator;
+    let t_b = (offset[0] * direction_a[1] - offset[1] * direction_a[0]) / denominator;
+    ((0.0..=1.0).contains(&t_a) && (0.0..=1.0).contains(&t_b)).then_some((t_a, t_b))
+}
+
+fn polyline_arc_at(polyline: &[[f32; 2]], segment_index: usize, t: f32) -> f32 {
+    let mut arc = 0.0;
+    for segment in polyline.windows(2).take(segment_index) {
+        arc += (segment[1][0] - segment[0][0]).hypot(segment[1][1] - segment[0][1]);
+    }
+    let segment = &polyline[segment_index..segment_index + 2];
+    arc + t * (segment[1][0] - segment[0][0]).hypot(segment[1][1] - segment[0][1])
+}
+
+fn polyline_bounds(polyline: &[[f32; 2]]) -> [f32; 4] {
+    polyline.iter().fold(
+        [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+        |bounds, point| {
+            [bounds[0].min(point[0]), bounds[1].min(point[1]), bounds[2].max(point[0]), bounds[3].max(point[1])]
+        },
+    )
+}
+
+fn bounds_overlap(left: [f32; 4], right: [f32; 4], margin: f32) -> bool {
+    left[0] - margin <= right[2] && right[0] - margin <= left[2] && left[1] - margin <= right[3] && right[1] - margin <= left[3]
+}
+
+/// Replace every edge that has pending splits by its pieces.
+fn apply_polyline_splits(edges: &mut Vec<SolvedEdge>, mut splits_by_edge: HashMap<usize, Vec<PolylineSplit>>) {
+    if splits_by_edge.is_empty() {
+        return;
+    }
+    let mut rebuilt = Vec::with_capacity(edges.len() + splits_by_edge.len() * 2);
+    for (edge_index, solved_edge) in edges.drain(..).enumerate() {
+        let Some(mut splits) = splits_by_edge.remove(&edge_index) else {
+            rebuilt.push(solved_edge);
+            continue;
+        };
+        splits.sort_by(|left, right| left.0.total_cmp(&right.0));
+        splits.dedup_by(|later, earlier| (later.0 - earlier.0).abs() < 0.5);
+        let edge = &solved_edge.edge;
+        for (piece_start, piece_end, piece_points) in slice_polyline_at_splits(&edge.pts, &splits, edge.a, edge.b) {
+            let piece_length = poly_len(&piece_points);
+            rebuilt.push(SolvedEdge {
+                edge: Edge { a: piece_start, b: piece_end, pts: piece_points, length: piece_length, ..edge.clone() },
+                style: solved_edge.style.clone(),
+                provenance: solved_edge.provenance.clone(),
+                confidence: solved_edge.confidence,
+            });
+        }
+    }
+    *edges = rebuilt;
+}
+
+/// Split edges that cross each other without a shared node, creating one junction per
+/// crossing. Lifts pass over runs and roads, so they are never split this way.
+fn split_unjunctioned_crossings(nodes: &mut Vec<Node>, edges: &mut Vec<SolvedEdge>) -> usize {
+    const ENDPOINT_CLEARANCE_PX: f32 = 2.0;
+    let bounds: Vec<[f32; 4]> = edges.iter().map(|solved_edge| polyline_bounds(&solved_edge.edge.pts)).collect();
+    let mut splits_by_edge: HashMap<usize, Vec<PolylineSplit>> = HashMap::new();
+    let mut crossings_split = 0usize;
+    for left_index in 0..edges.len() {
+        let left = &edges[left_index];
+        if left.style.kind == EdgeKind::Lift {
+            continue;
+        }
+        for right_index in (left_index + 1)..edges.len() {
+            let right = &edges[right_index];
+            if right.style.kind == EdgeKind::Lift
+                || !bounds_overlap(bounds[left_index], bounds[right_index], 0.0)
+                || [left.edge.a, left.edge.b].iter().any(|node| *node == right.edge.a || *node == right.edge.b)
+            {
+                continue;
+            }
+            let endpoint_positions = [left.edge.a, left.edge.b, right.edge.a, right.edge.b].map(|node| nodes[node as usize].pos);
+            let mut found = None;
+            'search: for (left_segment, left_pair) in left.edge.pts.windows(2).enumerate() {
+                for (right_segment, right_pair) in right.edge.pts.windows(2).enumerate() {
+                    if let Some((left_t, right_t)) = segment_intersection(left_pair[0], left_pair[1], right_pair[0], right_pair[1]) {
+                        let point = [
+                            left_pair[0][0] + left_t * (left_pair[1][0] - left_pair[0][0]),
+                            left_pair[0][1] + left_t * (left_pair[1][1] - left_pair[0][1]),
+                        ];
+                        let near_endpoint = endpoint_positions
+                            .iter()
+                            .any(|position| (position[0] - point[0]).hypot(position[1] - point[1]) < ENDPOINT_CLEARANCE_PX);
+                        if !near_endpoint {
+                            found = Some((left_segment, left_t, right_segment, right_t, point));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            let Some((left_segment, left_t, right_segment, right_t, point)) = found else {
+                continue;
+            };
+            let junction = nodes.len() as u32;
+            nodes.push(Node { pos: point });
+            let left_arc = polyline_arc_at(&edges[left_index].edge.pts, left_segment, left_t);
+            let right_arc = polyline_arc_at(&edges[right_index].edge.pts, right_segment, right_t);
+            splits_by_edge.entry(left_index).or_default().push((left_arc, left_segment, left_t, point, junction));
+            splits_by_edge.entry(right_index).or_default().push((right_arc, right_segment, right_t, point, junction));
+            crossings_split += 1;
+        }
+    }
+    // An edge crossed by several others may only be split once per arc position; a
+    // dropped duplicate leaves its junction on the other edge only, which stays valid.
+    apply_polyline_splits(edges, splits_by_edge);
+    crossings_split
+}
+
+/// Shortest network distance (px along edges) from `source` to every node within `radius`.
+fn bounded_network_distances(
+    adjacency: &[Vec<(u32, f32)>],
+    source: u32,
+    radius: f32,
+) -> HashMap<u32, f32> {
+    let mut distances: HashMap<u32, f32> = HashMap::new();
+    let mut heap = BinaryHeap::new();
+    distances.insert(source, 0.0);
+    heap.push(HeapEntry { cost: 0.0, pixel_index: source as usize });
+    while let Some(HeapEntry { cost, pixel_index }) = heap.pop() {
+        if cost > distances.get(&(pixel_index as u32)).copied().unwrap_or(f32::INFINITY) {
+            continue;
+        }
+        for &(neighbor, length) in &adjacency[pixel_index] {
+            let next_cost = cost + length;
+            if next_cost <= radius && next_cost < distances.get(&neighbor).copied().unwrap_or(f32::INFINITY) {
+                distances.insert(neighbor, next_cost);
+                heap.push(HeapEntry { cost: next_cost, pixel_index: neighbor as usize });
+            }
+        }
+    }
+    distances
+}
+
+/// Join dead ends to a road just across a small gap (text label, badge, dashed-trail break)
+/// with a short straight bridge, splitting the target edge at the landing point. A gap is
+/// only bridged when going around through the existing network is much longer than the gap,
+/// and, beyond a few pixels, when the dead end points towards the landing point and both
+/// strokes share a compatible style (a green run never joins a red one). Lifts are skipped.
+fn join_dead_ends_across_small_gaps(
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<SolvedEdge>,
+    params: &SolveParams,
+) -> (usize, f32) {
+    const NODE_LANDING_PX: f32 = 2.0;
+    const SHORT_GAP_PX: f32 = 4.0;
+    const MAX_HEADING_DEVIATION_DEG: f32 = 75.0;
+    let mut adjacency: Vec<Vec<(u32, f32)>> = vec![Vec::new(); nodes.len()];
+    let mut incident_edges: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (edge_index, solved_edge) in edges.iter().enumerate() {
+        let edge = &solved_edge.edge;
+        adjacency[edge.a as usize].push((edge.b, edge.length));
+        adjacency[edge.b as usize].push((edge.a, edge.length));
+        incident_edges[edge.a as usize].push(edge_index);
+        incident_edges[edge.b as usize].push(edge_index);
+    }
+    let bounds: Vec<[f32; 4]> = edges.iter().map(|solved_edge| polyline_bounds(&solved_edge.edge.pts)).collect();
+    let min_heading_cosine = MAX_HEADING_DEVIATION_DEG.to_radians().cos();
+
+    struct GapBridge {
+        dead_end: u32,
+        source_edge: usize,
+        target_edge: usize,
+        landing: [f32; 2],
+        segment_index: usize,
+        t: f32,
+        gap: f32,
+    }
+    let mut proposals = Vec::new();
+    for dead_end in 0..nodes.len() {
+        if incident_edges[dead_end].len() != 1 {
+            continue;
+        }
+        let source_edge = incident_edges[dead_end][0];
+        let source = &edges[source_edge];
+        if source.style.kind == EdgeKind::Lift {
+            continue;
+        }
+        let reach = params.endpoint_snap_px.max(source.edge.width * params.endpoint_snap_width_factor);
+        let position = nodes[dead_end].pos;
+        let at_start = source.edge.a as usize == dead_end;
+        let heading = trace::end_tangent(&source.edge.pts, at_start, 8.0);
+        let network_distances = bounded_network_distances(&adjacency, dead_end as u32, 4.0 * reach + 20.0);
+        let mut best: Option<GapBridge> = None;
+        for (target_edge, target) in edges.iter().enumerate() {
+            if target_edge == source_edge
+                || target.style.kind == EdgeKind::Lift
+                || !bounds_overlap(bounds[target_edge], [position[0], position[1], position[0], position[1]], reach)
+            {
+                continue;
+            }
+            let (landing, segment_index, t, arc) = project_point_onto_polyline(position, &target.edge.pts);
+            let gap = (landing[0] - position[0]).hypot(landing[1] - position[1]);
+            if gap > reach || best.as_ref().is_some_and(|current| current.gap <= gap) {
+                continue;
+            }
+            let around_network = [
+                network_distances.get(&target.edge.a).map(|distance| distance + arc),
+                network_distances.get(&target.edge.b).map(|distance| distance + (target.edge.length - arc).max(0.0)),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(f32::INFINITY, f32::min);
+            if around_network <= 3.0 * gap + 10.0 {
+                continue;
+            }
+            if gap > SHORT_GAP_PX
+                && !styles_are_compatible(&source.style, source.edge.width, &target.style, target.edge.width, params)
+            {
+                continue;
+            }
+            if gap > SHORT_GAP_PX {
+                let towards = [(landing[0] - position[0]) / gap, (landing[1] - position[1]) / gap];
+                if heading[0] * towards[0] + heading[1] * towards[1] < min_heading_cosine {
+                    continue;
+                }
+            }
+            best = Some(GapBridge { dead_end: dead_end as u32, source_edge, target_edge, landing, segment_index, t, gap });
+        }
+        proposals.extend(best);
+    }
+    proposals.sort_by(|left, right| left.gap.total_cmp(&right.gap));
+
+    let mut splits_by_edge: HashMap<usize, Vec<PolylineSplit>> = HashMap::new();
+    let mut new_bridges = Vec::new();
+    let mut joined_dead_ends: HashSet<u32> = HashSet::new();
+    for proposal in proposals {
+        // Two dead ends bridging to each other would produce a duplicate link.
+        if joined_dead_ends.contains(&proposal.dead_end) {
+            continue;
+        }
+        let target = &edges[proposal.target_edge].edge;
+        let endpoint_landing = [target.a, target.b].into_iter().find(|&node| {
+            let node_position = nodes[node as usize].pos;
+            (node_position[0] - proposal.landing[0]).hypot(node_position[1] - proposal.landing[1]) <= NODE_LANDING_PX
+        });
+        let landing_node = if let Some(node) = endpoint_landing {
+            node
+        } else if let Some(existing) = splits_by_edge.get(&proposal.target_edge).and_then(|splits| {
+            splits.iter().find(|split| (split.3[0] - proposal.landing[0]).hypot(split.3[1] - proposal.landing[1]) <= NODE_LANDING_PX)
+        }) {
+            existing.4
+        } else {
+            let node = nodes.len() as u32;
+            nodes.push(Node { pos: proposal.landing });
+            let arc = polyline_arc_at(&target.pts, proposal.segment_index, proposal.t);
+            splits_by_edge
+                .entry(proposal.target_edge)
+                .or_default()
+                .push((arc, proposal.segment_index, proposal.t, proposal.landing, node));
+            node
+        };
+        if landing_node == proposal.dead_end {
+            continue;
+        }
+        joined_dead_ends.insert(proposal.dead_end);
+        joined_dead_ends.insert(landing_node);
+        let source = &edges[proposal.source_edge];
+        let bridge_points = vec![nodes[proposal.dead_end as usize].pos, nodes[landing_node as usize].pos];
+        new_bridges.push(SolvedEdge {
+            edge: Edge {
+                a: proposal.dead_end,
+                b: landing_node,
+                length: poly_len(&bridge_points),
+                pts: bridge_points,
+                width: source.edge.width,
+                mean_p: source.edge.mean_p,
+                text_frac: 0.0,
+            },
+            style: source.style.clone(),
+            provenance: EdgeProvenance::Bridged { geodesic_cost: proposal.gap, crosses_text: false },
+            confidence: 0.6,
+        });
+    }
+    apply_polyline_splits(edges, splits_by_edge);
+    let bridged_length = new_bridges.iter().map(|bridge| bridge.edge.length).sum();
+    let bridge_count = new_bridges.len();
+    edges.extend(new_bridges);
+    (bridge_count, bridged_length)
+}
+
 /// Bridge fragmented gaps across text, icons, and dashed lines using bounded
 /// style-gated Dijkstra + Kruskal union-find spanning forest selection.
 pub fn solve(
@@ -911,6 +1222,16 @@ pub fn solve(
         bridged_length_px += length;
     }
 
+    if params.split_crossings {
+        split_unjunctioned_crossings(&mut nodes, &mut solved_edges);
+    }
+    if params.endpoint_snap_px > 0.0 {
+        let (gap_bridges, gap_bridge_length) =
+            join_dead_ends_across_small_gaps(&mut nodes, &mut solved_edges, params);
+        bridges_added += gap_bridges;
+        bridged_length_px += gap_bridge_length;
+    }
+
     merge_close_compatible_nodes(&mut nodes, &mut solved_edges, params);
     let (compacted_nodes, component_count) = compact_nodes(nodes, &mut solved_edges);
 
@@ -948,6 +1269,7 @@ mod tests {
             excluded: vec![false; pixel_count],
             lift_mask: vec![false; pixel_count],
             ribbon_mask: vec![false; pixel_count],
+            band_mask: vec![false; pixel_count],
             resolved_mode: ExtractionMode::Ski,
             ridge: vec![0.0; pixel_count],
             lab: vec![lab_bg; pixel_count],
@@ -1050,6 +1372,117 @@ mod tests {
         let solved = solve(&traced, &styles, &evidence, &SolveParams::default());
         assert_eq!(solved.bridges_added, 1);
         assert_eq!(solved.component_count, 1);
+    }
+
+    fn grey_road_style(kind: EdgeKind) -> EdgeStyle {
+        EdgeStyle {
+            ink_lab: srgb_to_lab(170, 160, 140),
+            family: ColorFamily::Grey,
+            kind,
+            difficulty: Difficulty::Unknown,
+            coverage: 0.9,
+            is_dashed: false,
+        }
+    }
+
+    fn straight_edge(a: u32, b: u32, start: [f32; 2], end: [f32; 2], kind: EdgeKind) -> SolvedEdge {
+        let pts = vec![start, [(start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0], end];
+        SolvedEdge {
+            edge: Edge { a, b, length: poly_len(&pts), pts, width: 4.0, mean_p: 0.9, text_frac: 0.0 },
+            style: grey_road_style(kind),
+            provenance: EdgeProvenance::Traced,
+            confidence: 0.9,
+        }
+    }
+
+    fn component_count_of(node_count: usize, edges: &[SolvedEdge]) -> usize {
+        let mut sets = DisjointSet::new(node_count);
+        for solved_edge in edges {
+            sets.union(solved_edge.edge.a, solved_edge.edge.b);
+        }
+        let used: HashSet<u32> = edges.iter().flat_map(|solved_edge| [solved_edge.edge.a, solved_edge.edge.b]).collect();
+        used.into_iter().map(|node| sets.find(node)).collect::<HashSet<_>>().len()
+    }
+
+    #[test]
+    fn crossing_roads_get_a_shared_junction_but_lifts_pass_over() {
+        let mut nodes = vec![
+            Node { pos: [0.0, 50.0] },
+            Node { pos: [100.0, 50.0] },
+            Node { pos: [50.0, 0.0] },
+            Node { pos: [50.0, 100.0] },
+        ];
+        let mut edges = vec![
+            straight_edge(0, 1, [0.0, 50.0], [100.0, 50.0], EdgeKind::Plain),
+            straight_edge(2, 3, [50.0, 0.0], [50.0, 100.0], EdgeKind::Plain),
+        ];
+        assert_eq!(split_unjunctioned_crossings(&mut nodes, &mut edges), 1);
+        assert_eq!(edges.len(), 4, "each road split into two pieces");
+        let junction = nodes.len() as u32 - 1;
+        assert!((nodes[junction as usize].pos[0] - 50.0).abs() < 1e-3 && (nodes[junction as usize].pos[1] - 50.0).abs() < 1e-3);
+        assert_eq!(edges.iter().filter(|solved_edge| solved_edge.edge.a == junction || solved_edge.edge.b == junction).count(), 4);
+        assert!((edges.iter().map(|solved_edge| solved_edge.edge.length).sum::<f32>() - 200.0).abs() < 1e-3);
+        assert_eq!(component_count_of(nodes.len(), &edges), 1);
+
+        let mut lift_nodes = vec![
+            Node { pos: [0.0, 50.0] },
+            Node { pos: [100.0, 50.0] },
+            Node { pos: [50.0, 0.0] },
+            Node { pos: [50.0, 100.0] },
+        ];
+        let mut lift_edges = vec![
+            straight_edge(0, 1, [0.0, 50.0], [100.0, 50.0], EdgeKind::Plain),
+            straight_edge(2, 3, [50.0, 0.0], [50.0, 100.0], EdgeKind::Lift),
+        ];
+        assert_eq!(split_unjunctioned_crossings(&mut lift_nodes, &mut lift_edges), 0);
+        assert_eq!(lift_edges.len(), 2);
+    }
+
+    #[test]
+    fn dead_end_stopping_short_of_a_road_is_joined_with_a_split() {
+        // A side road stops 8 px short of a main road (a label covered the join).
+        let mut nodes = vec![
+            Node { pos: [0.0, 50.0] },
+            Node { pos: [120.0, 50.0] },
+            Node { pos: [60.0, 0.0] },
+            Node { pos: [60.0, 42.0] },
+        ];
+        let mut edges = vec![
+            straight_edge(0, 1, [0.0, 50.0], [120.0, 50.0], EdgeKind::Plain),
+            straight_edge(2, 3, [60.0, 0.0], [60.0, 42.0], EdgeKind::Plain),
+        ];
+        let (bridges, bridged_length) = join_dead_ends_across_small_gaps(&mut nodes, &mut edges, &SolveParams::default());
+        assert_eq!(bridges, 1);
+        assert!((bridged_length - 8.0).abs() < 1e-3);
+        assert_eq!(component_count_of(nodes.len(), &edges), 1);
+        let landing = nodes.len() - 1;
+        assert!((nodes[landing].pos[0] - 60.0).abs() < 1e-3 && (nodes[landing].pos[1] - 50.0).abs() < 1e-3);
+        assert_eq!(edges.len(), 4, "main road split at the landing point plus the bridge");
+
+        // Already connected nearby through the network: no redundant shortcut.
+        let mut looped_nodes = vec![Node { pos: [0.0, 50.0] }, Node { pos: [40.0, 50.0] }, Node { pos: [40.0, 44.0] }];
+        let mut looped_edges = vec![
+            straight_edge(0, 1, [0.0, 50.0], [40.0, 50.0], EdgeKind::Plain),
+            straight_edge(1, 2, [40.0, 50.0], [40.0, 44.0], EdgeKind::Plain),
+        ];
+        assert_eq!(join_dead_ends_across_small_gaps(&mut looped_nodes, &mut looped_edges, &SolveParams::default()).0, 0);
+
+        // A dead end facing the road joins it; one running parallel beside it does not.
+        let mut facing_nodes = vec![Node { pos: [0.0, 50.0] }, Node { pos: [120.0, 50.0] }, Node { pos: [60.0, 58.0] }, Node { pos: [60.0, 100.0] }];
+        let mut facing_edges = vec![
+            straight_edge(0, 1, [0.0, 50.0], [120.0, 50.0], EdgeKind::Plain),
+            straight_edge(2, 3, [60.0, 58.0], [60.0, 100.0], EdgeKind::Plain),
+        ];
+        let mut params = SolveParams::default();
+        params.endpoint_snap_px = 12.0;
+        let (facing_bridges, _) = join_dead_ends_across_small_gaps(&mut facing_nodes, &mut facing_edges, &params);
+        assert_eq!(facing_bridges, 1, "the end at y=58 faces the road and joins it");
+        let mut sideways_nodes = vec![Node { pos: [0.0, 50.0] }, Node { pos: [120.0, 50.0] }, Node { pos: [60.0, 58.0] }, Node { pos: [100.0, 58.0] }];
+        let mut sideways_edges = vec![
+            straight_edge(0, 1, [0.0, 50.0], [120.0, 50.0], EdgeKind::Plain),
+            straight_edge(2, 3, [60.0, 58.0], [100.0, 58.0], EdgeKind::Plain),
+        ];
+        assert_eq!(join_dead_ends_across_small_gaps(&mut sideways_nodes, &mut sideways_edges, &params).0, 0, "parallel ends are not joined sideways");
     }
 
     #[test]

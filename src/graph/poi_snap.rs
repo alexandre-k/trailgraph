@@ -546,7 +546,7 @@ fn create_relationship_segment(
 
     let forward_cypher = format!(
         "MATCH (from_node), (to_node) WHERE id(from_node) = $from_internal_id AND id(to_node) = $to_internal_id \
-         CREATE (from_node)-[:{} {{id: $id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: $bidirectional}}]->(to_node)",
+         CREATE (from_node)-[:{} {{id: $id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: $bidirectional}}]->(to_node)",
         edge.edge_type
     );
     let mut params = BTreeMap::new();
@@ -556,6 +556,15 @@ fn create_relationship_segment(
     params.insert("mid".into(), Value::List(Arc::new(mid_forward)));
     params.insert("dist_m".into(), Value::Float(distance_meters));
     params.insert("kind".into(), str_param(&edge.kind));
+    params.insert(
+        "path_type".into(),
+        str_param(super::proximity::path_type_for(&edge.edge_type, &edge.kind)),
+    );
+    params.insert("line_style".into(), str_param(super::proximity::line_style_for(&edge.kind)));
+    params.insert(
+        "extraction".into(),
+        str_param(if edge.is_bridged { "bridged" } else { "traced" }),
+    );
     params.insert("difficulty".into(), str_param(&edge.difficulty));
     params.insert("step_free".into(), Value::Bool(edge.is_step_free));
     params.insert("source".into(), str_param(&edge.source));
@@ -577,7 +586,7 @@ fn create_relationship_segment(
             .collect();
         let reverse_cypher = format!(
             "MATCH (from_node), (to_node) WHERE id(from_node) = $from_internal_id AND id(to_node) = $to_internal_id \
-             CREATE (to_node)-[:{} {{id: $rev_id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: true}}]->(from_node)",
+             CREATE (to_node)-[:{} {{id: $rev_id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: true}}]->(from_node)",
             edge.edge_type
         );
         params.insert("rev_id".into(), str_param(&format!("{edge_id}-rev")));
@@ -781,6 +790,9 @@ pub(super) fn snap_unsnapped_pois_in_connection(
         polyline_gps.push([to_lat, to_lon]);
 
         let edge_type = row_string(&row, "edge_type").unwrap_or_else(|| "PATH_TO".to_string());
+        if !super::proximity::is_traversable_relationship(&edge_type) {
+            continue;
+        }
         raw_edges.push(RawEdgeRow {
             rel_internal_id,
             edge_id: row_string(&row, "edge_id").unwrap_or_default(),
@@ -1217,8 +1229,8 @@ pub(super) fn snap_unsnapped_pois_in_connection(
              WHERE id(p) = $poi_internal_id AND id(j) = $vertex_internal_id \
              SET p.snapped = true \
              CREATE (p)-[:SNAPPED_TO {{dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, snap_px: $snap_px, difficulty: 'easy', step_free: true, source: $source, scn: $scn, map_id: $scn}}]->(j) \
-             CREATE (p)-[:{connector_type} {{id: $fwd_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', difficulty: 'easy', step_free: true, source: $source, scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}}]->(j) \
-             CREATE (j)-[:{connector_type} {{id: $rev_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', difficulty: 'easy', step_free: true, source: $source, scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}}]->(p)"
+             CREATE (p)-[:{connector_type} {{id: $fwd_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', path_type: 'walkway', grade: 'easy', line_style: 'solid', extraction: 'poi_snap', difficulty: 'easy', step_free: true, source: $source, scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}}]->(j) \
+             CREATE (j)-[:{connector_type} {{id: $rev_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', path_type: 'walkway', grade: 'easy', line_style: 'solid', extraction: 'poi_snap', difficulty: 'easy', step_free: true, source: $source, scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}}]->(p)"
         );
         snap_params.insert("fwd_id".into(), str_param(&format!("{}-path-snap", poi.id)));
         snap_params.insert("rev_id".into(), str_param(&format!("{}-path-snap-rev", poi.id)));
@@ -1241,6 +1253,136 @@ pub(super) fn snap_unsnapped_pois_in_connection(
         unsnapped_pois,
         splits_created,
     })
+}
+
+/// A `:POI` as stored, carried over unchanged when a map's path network is re-extracted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetainedPoi {
+    pub id: String,
+    pub name: String,
+    pub name_en: Option<String>,
+    pub category: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub pixel_x: Option<f64>,
+    pub pixel_y: Option<f64>,
+    pub is_goal: bool,
+    pub source: Option<String>,
+}
+
+impl RetainedPoi {
+    /// POIs placed by the VLM or merge (`{map_id}-poi_N`) have approximate coordinates;
+    /// all others were placed by hand at an exact spot.
+    fn is_extracted(&self, map_id: &str) -> bool {
+        self.id.starts_with(&format!("{map_id}-poi_"))
+    }
+}
+
+/// Outcome of re-creating retained POIs on a new path network.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PoiRestoreSummary {
+    pub restored: usize,
+    pub snapped: Vec<AutoSnappedPoiRecord>,
+    pub unsnapped: Vec<UnsnappedPoiRecord>,
+}
+
+/// Read every `:POI` of `map_id` with the properties needed to re-create it.
+pub fn load_map_pois(database: &Database, map_id: &str) -> GraphResult<Vec<RetainedPoi>> {
+    let mut connection = database.connect().map_err(to_error_string)?;
+    let mut map_params = BTreeMap::new();
+    map_params.insert("scn".into(), str_param(map_id));
+    let rows = query_to_row_maps(
+        &mut connection,
+        "MATCH (p:POI) WHERE p.scn = $scn OR p.map_id = $scn \
+         RETURN p.id AS id, p.name AS name, p.name_en AS name_en, p.category AS category, p.kind AS kind, \
+                p.lat AS lat, p.lon AS lon, p.px_x AS px_x, p.px_y AS px_y, p.goal AS goal, p.source AS source",
+        &map_params,
+    )?;
+    let mut seen_ids = std::collections::HashSet::new();
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let id = row_string(row, "id")?;
+            if !seen_ids.insert(id.clone()) {
+                return None;
+            }
+            Some(RetainedPoi {
+                name: row_string(row, "name").unwrap_or_else(|| id.clone()),
+                name_en: row_string(row, "name_en"),
+                category: row_string(row, "category")
+                    .or_else(|| row_string(row, "kind"))
+                    .unwrap_or_else(|| "pin".into()),
+                latitude: row_f64(row, "lat").filter(|value| value.is_finite())?,
+                longitude: row_f64(row, "lon").filter(|value| value.is_finite())?,
+                pixel_x: row_f64(row, "px_x"),
+                pixel_y: row_f64(row, "px_y"),
+                is_goal: row_bool(row, "goal").unwrap_or(false),
+                source: row_string(row, "source"),
+                id,
+            })
+        })
+        .collect())
+}
+
+/// Re-create `pois` (ids, names, coordinates and goal flags unchanged) on `map_record`'s
+/// current path network and snap them onto it: hand-placed POIs with the manual policy,
+/// VLM-placed ones with the VLM policy. Rebuilds `:NEAR` links and the record counts.
+pub fn restore_and_snap_map_pois(
+    database: &Database,
+    map_record: &MapRecord,
+    pois: &[RetainedPoi],
+) -> GraphResult<PoiRestoreSummary> {
+    let mut connection = database.connect().map_err(to_error_string)?;
+    let mut summary = PoiRestoreSummary::default();
+    let (extracted, hand_placed): (Vec<&RetainedPoi>, Vec<&RetainedPoi>) =
+        pois.iter().partition(|poi| poi.is_extracted(&map_record.id));
+    for (batch, policy, source) in [
+        (hand_placed, PoiSnapPolicy::manual(DEFAULT_MANUAL_POI_SNAP_METERS), "reextract_manual"),
+        (extracted, PoiSnapPolicy::vlm(None), "reextract_vlm"),
+    ] {
+        for poi in &batch {
+            let (pixel_x, pixel_y) = match (poi.pixel_x, poi.pixel_y) {
+                (Some(pixel_x), Some(pixel_y)) => (pixel_x, pixel_y),
+                _ => map_record.transform.inverse((poi.latitude, poi.longitude)),
+            };
+            let mut poi_params = BTreeMap::new();
+            poi_params.insert("id".into(), str_param(&poi.id));
+            poi_params.insert("name".into(), str_param(&poi.name));
+            poi_params.insert("name_en".into(), poi.name_en.as_deref().map(str_param).unwrap_or(Value::Null));
+            poi_params.insert("category".into(), str_param(&poi.category));
+            poi_params.insert("lat".into(), Value::Float(poi.latitude));
+            poi_params.insert("lon".into(), Value::Float(poi.longitude));
+            poi_params.insert("px_x".into(), Value::Float(pixel_x));
+            poi_params.insert("px_y".into(), Value::Float(pixel_y));
+            poi_params.insert("goal".into(), Value::Bool(poi.is_goal));
+            poi_params.insert("source".into(), poi.source.as_deref().map(str_param).unwrap_or(Value::Null));
+            poi_params.insert("scn".into(), str_param(&map_record.id));
+            connection
+                .query_with_params(
+                    "CREATE (:POI {id: $id, name: $name, name_en: $name_en, kind: $category, category: $category, lat: $lat, lon: $lon, px_x: $px_x, px_y: $px_y, scn: $scn, map_id: $scn, hidden: false, goal: $goal, snapped: false, source: $source})",
+                    poi_params,
+                )
+                .map_err(to_error_string)?;
+        }
+        summary.restored += batch.len();
+        let snap_summary = snap_unsnapped_pois_in_connection(
+            &mut connection,
+            &map_record.id,
+            Some(&map_record.transform),
+            policy,
+            source,
+        )?;
+        summary.snapped.extend(snap_summary.snapped_pois);
+        summary.unsnapped.extend(snap_summary.unsnapped_pois);
+    }
+    super::proximity::rebuild_near_links_in_connection(
+        &mut connection,
+        &map_record.id,
+        super::proximity::DEFAULT_NEAR_RADIUS_METERS,
+    )?;
+    sync_map_record_counts(&mut connection, &map_record.id)?;
+    database.checkpoint().map_err(to_error_string)?;
+    Ok(summary)
 }
 
 /// Replace all `:POI` nodes for `map_record.id` from a fresh VLM extraction, project coordinates
@@ -1338,6 +1480,11 @@ pub fn replace_and_snap_map_pois(
         )
         .map_err(to_error_string)?;
 
+    super::proximity::rebuild_near_links_in_connection(
+        &mut connection,
+        &map_record.id,
+        super::proximity::DEFAULT_NEAR_RADIUS_METERS,
+    )?;
     sync_map_record_counts(&mut connection, &map_record.id)?;
     database.checkpoint().map_err(to_error_string)?;
 
@@ -1403,7 +1550,7 @@ pub(super) fn sync_map_record_counts(connection: &mut Connection, map_id: &str) 
     )?;
     let edge_rows = query_to_row_maps(
         connection,
-        "MATCH (a)-[r]->(b) WHERE (a.scn = $scn OR a.map_id = $scn) AND (b.scn = $scn OR b.map_id = $scn) AND type(r) <> 'SNAPPED_TO' AND coalesce(r.kind, '') <> 'poi_snap' RETURN count(r) AS total",
+        "MATCH (a)-[r]->(b) WHERE (a.scn = $scn OR a.map_id = $scn) AND (b.scn = $scn OR b.map_id = $scn) AND type(r) <> 'SNAPPED_TO' AND type(r) <> 'NEAR' AND coalesce(r.kind, '') <> 'poi_snap' RETURN count(r) AS total",
         &params,
     )?;
 

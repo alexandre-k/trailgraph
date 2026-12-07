@@ -3,6 +3,10 @@
 //! Cypher property keys (`lat`, `lon`, `scn`, `difficulty`, `step_free`, …) stay
 //! stable on the wire; Rust identifiers use full domain words.
 
+use super::proximity::{
+    is_traversable_relationship, line_style_for, path_type_for, rebuild_near_links_in_connection,
+    DEFAULT_NEAR_RADIUS_METERS,
+};
 use crate::merge::MergedGraph;
 use relate::{params_from_value, query_result_to_wire, Connection, Database, Value};
 use serde::{Deserialize, Serialize};
@@ -664,9 +668,9 @@ pub fn persist_merged_graph(
     let snap_poi_cypher = "MATCH (p:POI {id: $poi_id}), (j:Junction {id: $junction_id}) \
          CREATE (p)-[:SNAPPED_TO {dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, snap_px: $snap_px, difficulty: 'easy', step_free: true, source: 'merge', scn: $scn, map_id: $scn}]->(j)";
     let path_snap_forward_cypher = "MATCH (p:POI {id: $poi_id}), (j:Junction {id: $junction_id}) \
-         CREATE (p)-[:PATH_TO {id: $fwd_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', difficulty: 'easy', step_free: true, source: 'merge', scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}]->(j)";
+         CREATE (p)-[:PATH_TO {id: $fwd_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', path_type: 'walkway', grade: 'easy', line_style: 'solid', extraction: 'poi_snap', difficulty: 'easy', step_free: true, source: 'merge', scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}]->(j)";
     let path_snap_reverse_cypher = "MATCH (p:POI {id: $poi_id}), (j:Junction {id: $junction_id}) \
-         CREATE (j)-[:PATH_TO {id: $rev_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', difficulty: 'easy', step_free: true, source: 'merge', scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}]->(p)";
+         CREATE (j)-[:PATH_TO {id: $rev_id, mid: [], dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: 'poi_snap', path_type: 'walkway', grade: 'easy', line_style: 'solid', extraction: 'poi_snap', difficulty: 'easy', step_free: true, source: 'merge', scn: $scn, map_id: $scn, color: null, bridged: false, confidence: 1.0, bidirectional: true}]->(p)";
     for poi in &merged.pois {
         let mut poi_params = BTreeMap::new();
         let name_en_value = poi
@@ -740,7 +744,7 @@ pub fn persist_merged_graph(
             .unwrap_or(Value::Null);
 
         let forward_cypher = format!(
-            "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (a)-[:{edge_label} {{id: $id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: $bidirectional}}]->(b)"
+            "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (a)-[:{edge_label} {{id: $id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: $bidirectional}}]->(b)"
         );
         let mut edge_params = BTreeMap::new();
         edge_params.insert("id".into(), str_param(&edge.id));
@@ -749,6 +753,12 @@ pub fn persist_merged_graph(
         edge_params.insert("mid".into(), Value::List(Arc::new(mid_forward)));
         edge_params.insert("dist_m".into(), Value::Float(edge.distance_meters));
         edge_params.insert("kind".into(), str_param(&edge.kind));
+        edge_params.insert("path_type".into(), str_param(path_type_for(edge_label, &edge.kind)));
+        edge_params.insert("line_style".into(), str_param(line_style_for(&edge.kind)));
+        edge_params.insert(
+            "extraction".into(),
+            str_param(if edge.is_bridged { "bridged" } else { "traced" }),
+        );
         edge_params.insert("difficulty".into(), str_param(&edge.difficulty));
         edge_params.insert("step_free".into(), Value::Bool(edge.is_step_free));
         edge_params.insert("source".into(), str_param(&map_record.source));
@@ -769,7 +779,7 @@ pub fn persist_merged_graph(
                 .flat_map(|&[latitude, longitude]| [Value::Float(latitude), Value::Float(longitude)])
                 .collect();
             let reverse_cypher = format!(
-                "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (b)-[:{edge_label} {{id: $rev_id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: true}}]->(a)"
+                "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (b)-[:{edge_label} {{id: $rev_id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: true}}]->(a)"
             );
             edge_params.insert("rev_id".into(), str_param(&format!("{}-rev", edge.id)));
             edge_params.insert("mid".into(), Value::List(Arc::new(mid_reverse)));
@@ -783,6 +793,10 @@ pub fn persist_merged_graph(
         }
     }
     statements.push(format!("CREATE {} graph edges", merged.edges.len()));
+
+    let near_link_count =
+        rebuild_near_links_in_connection(&mut connection, &map_record.id, DEFAULT_NEAR_RADIUS_METERS)?;
+    statements.push(format!("CREATE {near_link_count} :NEAR proximity links"));
 
     database.checkpoint().map_err(to_error_string)?;
     Ok(statements)
@@ -922,6 +936,9 @@ pub fn load_map_record_and_graph(
     let mut edges_json = Vec::new();
     for row in &edge_rows {
         let edge_type = row_string(row, "edge_type").unwrap_or_else(|| "PATH_TO".into());
+        if !is_traversable_relationship(&edge_type) {
+            continue;
+        }
         let from_id = row_string(row, "from_id").unwrap_or_default();
         let to_id = row_string(row, "to_id").unwrap_or_default();
         let a_lat = row_f64(row, "a_lat").unwrap_or(0.0);
@@ -1273,6 +1290,7 @@ pub fn execute_map_cypher(
         )?;
         auto_snapped_pois = snap_summary.snapped_pois;
         unsnapped_pois = snap_summary.unsnapped_pois;
+        rebuild_near_links_in_connection(&mut connection, map_id, DEFAULT_NEAR_RADIUS_METERS)?;
         super::poi_snap::sync_map_record_counts(&mut connection, map_id)?;
         database.checkpoint().map_err(to_error_string)?;
     }
@@ -1445,5 +1463,50 @@ mod tests {
         assert_eq!(cypher_res["rows"][0]["start_poi"], "Top Gate");
         assert_eq!(cypher_res["rows"][0]["end_poi"], "Base Cafe");
         assert!(cypher_res["rows"][0]["hops"].as_i64().unwrap() >= 3);
+
+        // Path edges carry structured properties for filtering and weighting.
+        let typed_edges = execute_map_cypher(
+            &database,
+            "ski_unit",
+            "MATCH (a:Junction {map_id: $map_id})-[r:SKI_RUN]->(b) RETURN r.path_type AS path_type, r.grade AS grade, r.length_m AS length_m, r.line_style AS line_style, r.extraction AS extraction",
+            None,
+        )
+        .expect("typed edges");
+        assert!(typed_edges["row_count"].as_u64().unwrap() >= 1);
+        for row in typed_edges["rows"].as_array().unwrap() {
+            assert_eq!(row["path_type"], "ski_run");
+            assert!(row["grade"].is_string());
+            assert!(row["length_m"].as_f64().unwrap() > 0.0);
+            assert!(row["line_style"].is_string());
+            assert!(row["extraction"] == "traced" || row["extraction"] == "bridged");
+        }
+
+        // :NEAR links relate POIs to nearby path nodes by distance ...
+        let nearby = execute_map_cypher(
+            &database,
+            "ski_unit",
+            "MATCH (p:POI {map_id: $map_id})-[n:NEAR]->(j:Junction) WHERE n.distance_m <= $radius RETURN p.name AS poi, j.id AS junction, n.distance_m AS distance_m ORDER BY n.distance_m",
+            Some(json!({ "radius": 500.0 })),
+        )
+        .expect("nearby path nodes");
+        assert!(nearby["row_count"].as_u64().unwrap() >= 2, "{nearby}");
+        // ... but are never part of the walkable network the map view and routers read.
+        let network = loaded["graph"]["network"].as_array().unwrap();
+        assert!(network.iter().all(|edge| edge["type"] != "NEAR"));
+
+        // Reachable nodes within a distance and grade threshold, by plain Cypher.
+        let reachable = execute_map_cypher(
+            &database,
+            "ski_unit",
+            "MATCH (p:POI {name: 'Top Gate', map_id: $map_id})-[:SNAPPED_TO]->(start) \
+             MATCH path = (start)-[:SKI_RUN|PATH_TO|LIFT_TO*1..6]->(node) \
+             WHERE all(r IN relationships(path) WHERE r.grade IN $grades) \
+             WITH node, reduce(total = 0.0, r IN relationships(path) | total + r.length_m) AS walked_m \
+             WHERE walked_m <= $max_m \
+             RETURN node.id AS node_id, min(walked_m) AS distance_m",
+            Some(json!({ "grades": ["easy", "beginner", "intermediate", "expert"], "max_m": 100000.0 })),
+        )
+        .expect("reachable within threshold");
+        assert!(reachable["row_count"].as_u64().unwrap() >= 1, "{reachable}");
     }
 }

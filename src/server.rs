@@ -12,7 +12,9 @@
 //! - `GET  /api/billing/credits`, `POST /api/billing/topup`, `GET /health`
 
 use crate::plan::{normalize_plan_value, PlanSource, VlmPlan};
-use crate::{decode_base64_payload, graph, process_map_image, ProcessMapRequest};
+use crate::{
+    decode_base64_payload, graph, process_map_image, reextract_map_network, ProcessMapRequest,
+};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
@@ -98,6 +100,7 @@ pub fn build_router(app_state: AppState) -> Router {
         )
         .route("/api/maps/{id}/image", get(get_map_image_handler))
         .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
+        .route("/api/maps/{id}/reextract", post(reextract_map_handler))
         .route("/api/maps/{id}/cypher", post(map_cypher_handler))
         .route("/api/scan-map", post(scan_map_handler))
         .route("/api/billing/credits", get(credits_get_handler))
@@ -615,6 +618,80 @@ async fn refresh_map_pois_handler(
         .into_response(),
         Err(response) => response,
     }
+}
+
+/// `POST /api/maps/{id}/reextract`: rebuild a saved map's path network from its stored
+/// image and calibration with the current CV pipeline (no VLM call, no credit), then
+/// re-create its existing POIs unchanged and snap them onto the new network.
+async fn reextract_map_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+) -> Response {
+    let started = Instant::now();
+    let database = app_state.database.clone();
+    let map_id_lookup = map_id.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        let map_record = graph::load_map_record(&database, &map_id_lookup)?;
+        let retained_pois = graph::load_map_pois(&database, &map_id_lookup)?;
+        Ok::<_, String>(map_record.map(|record| (record, retained_pois)))
+    })
+    .await;
+    let (map_record, retained_pois) = match loaded {
+        Ok(Ok(Some(found))) => found,
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map record not found"),
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("load map record task: {join_error}"),
+            )
+        }
+    };
+    if map_record.image_path.trim().is_empty() || map_record.image_path.contains("..") {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "map record has no usable stored image path");
+    }
+    let image_bytes = match tokio::fs::read(app_state.data_dir.join(&map_record.image_path)).await {
+        Ok(bytes) => bytes,
+        Err(_) => return error_response(StatusCode::NOT_FOUND, "map image file missing on disk"),
+    };
+
+    let processed = match reextract_map_network(&map_record, image_bytes).await {
+        Ok(processed) => processed,
+        Err(message) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, message),
+    };
+
+    let database = app_state.database.clone();
+    let merged = processed.merged.clone();
+    let record_for_persist = map_record.clone();
+    let persisted = tokio::task::spawn_blocking(move || {
+        graph::persist_merged_graph(&database, &record_for_persist, &merged)?;
+        graph::restore_and_snap_map_pois(&database, &record_for_persist, &retained_pois)
+    })
+    .await;
+    let restore_summary = match persisted {
+        Ok(Ok(summary)) => summary,
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("persist re-extracted map task: {join_error}"),
+            )
+        }
+    };
+
+    Json(json!({
+        "map_id": map_record.id,
+        "junction_count": processed.merged.junctions.len(),
+        "edge_count": processed.merged.edges.len(),
+        "component_count": processed.component_count,
+        "bridges_added": processed.bridges_added,
+        "bridged_length_px": (processed.bridged_length_px as f64 * 10.0).round() / 10.0,
+        "pois_restored": restore_summary.restored,
+        "pois_snapped": restore_summary.snapped.len(),
+        "unsnapped": restore_summary.unsnapped,
+        "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+    }))
+    .into_response()
 }
 
 #[derive(Deserialize)]

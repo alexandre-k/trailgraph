@@ -7,6 +7,8 @@
   - Updated `trailgraph/Cargo.toml` and `trailgraph/crates/trailgraph-synth` to depend directly on the unified root crate (`cargo check --manifest-path trailgraph/Cargo.toml --examples` passes).
   - Ski-map extraction separates wide green/blue slope ribbons (medial axis injection + outer border suppression), thin red/black courses, and dashed orange lifts (`lift_mask`) while suppressing snowy pine clutter and dark legend banners.
   - Geodesic connectivity solver (`src/solve.rs`) bridges gaps across text labels, dashed lifts, and slope interiors (`ribbon_mask`) without crossing parallel incompatible styles.
+  - Colour-agnostic road bands (`src/band.rs`): grey, beige and white roads are found by adaptive Lab ΔE against the local paper colour plus a width filter measured from the map itself, then skeletonized by `trace`. A planar topology pass in `solve.rs` splits unjunctioned crossings and joins dead ends across small gaps. Extraction probe (largest connected share of traced length): Gyoda photo 19% → 85% (22 → 9 components), Gyoda scan 11% → 90%, Monzen 11% → 16%, Hakuba unchanged (ski maps keep their own priors).
+  - Typed RelateDB paths and proximity (`src/graph/proximity.rs`): every path edge stores `path_type`, `grade`, `length_m`, `step_free`, `line_style`, `extraction` and `color`; `:NEAR {distance_m}` links POIs and dead ends to nearby path nodes and are excluded from every router and map reader. `POST /api/maps/{id}/reextract` rebuilds a saved map's network with the current extractor and keeps its POIs. GPS routes now join the nearest goal-reachable road (12 m slack) instead of a farther road reached by a diagonal shortcut: on the Gyoda photo, routes joining > 25 m beyond the nearest road fell from 88% to 6%.
 
 - **VLM Planner, POI Edge Splitting & RelateDB Persistence (`src/plan.rs`, `src/merge.rs`, `src/graph/`, `src/server.rs`)**:
   - OpenAI-compatible VLM HTTP client (`VLM_URL` / `VLM_ENDPOINT`, default `http://127.0.0.1:9931/v1/chat/completions`, `gemma-3-12b-it-Q4_K_M`, `temperature: 0.1`, `max_tokens: 2048`, `240s` timeout) with exhaustive 11-category POI extraction prompt (`park`, `mall`, `store`, `station`, `hospital`, `school`, `shrine`, `bath`, `bus_stop`, `landmark`, `pin`), markdown fence stripping, LIFO stack-based truncated JSON repair, fixture support, and graceful offline CV-only fallback.
@@ -22,6 +24,8 @@
   - `toolbox run -c toolbox-network node --test web/js/test/cypher-helpers.test.js web/js/test/coord-math.test.js`: **27 passed, 0 failed** across 9 suites.
 
 - **Next Steps**:
+  - Gyoda photo: the 行田公園 arc (top left) is still a separate fragment, and the map's POIs sit on the CV-only placeholder grid (the VLM was offline when it was scanned); run `CALL trailgraph.refresh_pois()` once the VLM is reachable.
+  - Monzen-style dense city maps: white roads between building blocks are only partly found by the light-band pass.
   - Smoke-test `CALL trailgraph.refresh_pois()` against a live `llama-server` running `gemma-3-12b-it-Q4_K_M.gguf` on `http://127.0.0.1:9931/v1/chat/completions` using the Funabashi board image.
 
 - **Frontend (`web/`) & Packaging (`dist/`, Capacitor)**:

@@ -10,6 +10,7 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
         |                        -> POIs (`[0, 1000]` -> `[0.0, 1.0]` UV, `name`, `name_en`, 11 categories), `map_bbox`, legend
         v
   [src/classical.rs]  CIE Lab + 6-scale Hessian ridges + CFAR NMS + Ski priors + pine suppression
+        |             + [src/band.rs] colour-agnostic road bands (non-ski maps)
         |
         v
   [src/trace.rs]      Hysteresis + chamfer EDT + topology-preserving thinning + RDP polylines
@@ -19,12 +20,13 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
         |
         v
   [src/solve.rs]      Geodesic Dijkstra bridging + style compatibility / T-junction snaps + Kruskal UF
+        |             + crossing splits + dead-end gap joins (planar topology pass)
         |
         v
   [src/merge.rs]      POI-to-segment projection -> coalesced edge splits -> `:SNAPPED_TO` -> GPS GeoJSON
         |
         v
-  [src/graph/*]       RelateDB (`trailgraph.rl`) persistence (`:MapRecord`, `:Junction`, `:POI`, edges)
+  [src/graph/*]       RelateDB (`trailgraph.rl`) persistence (`:MapRecord`, `:Junction`, `:POI`, typed path edges, `:NEAR`)
         |             + Cypher (`POST /api/maps/{id}/cypher`) + Dijkstra routing (`GET /api/route`)
         v
   [web/]              Leaflet map, bounds image overlay, History sheet, interactive Cypher drawer
@@ -33,22 +35,24 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
 ## Module Map
 
 ### Rust Core & Server (`src/`)
-- **`src/lib.rs`**: Orchestrates `process_map_image` (`ProcessMapRequest` -> `ProcessedMap`) and re-exports `pixel_to_gps`, `AffineTransform`, `GeoBounds`, and `haversine`.
+- **`src/band.rs`**: Colour-agnostic road/trail band extraction (`extract_ink_bands`, `BandParams`). Estimates the local paper colour with a masked mean, thresholds Lab ΔE adaptively (Otsu, clamped 10–22) for ink darker than the paper and for lighter near-neutral ink (white roads), excludes water-blue and park-green fills, measures the dominant stroke half-width from the exact Euclidean distance transform on the ink's medial axis, then keeps strokes of road width: an opening removes text and hairlines, pixels near cores thicker than ~2.2× the road are removed as area fills, and small components are dropped. `classical::compute` writes the mask into `centerline` at full strength (and clears `text` there) on non-ski maps (`EvidenceParams::enable_band_extraction`), so `trace` skeletonizes wide grey/beige/white roads; crossing roads share one blob and therefore one junction. Thin lines (dashed trails, rails) stay with the Hessian ridge detector; ski maps keep their ribbon/lift priors.
+- **`src/lib.rs`**: Orchestrates `process_map_image` (`ProcessMapRequest` -> `ProcessedMap`) and `reextract_map_network` (re-runs the CV pipeline on a saved map's stored work image and calibration with an empty inline plan, so no VLM call) and re-exports `pixel_to_gps`, `AffineTransform`, `GeoBounds`, and `haversine`.
 - **`src/main.rs`**: CLI/daemon entry point opening `$DATA_DIR` (`trailgraph.rl`, seeding demo scenarios if empty) and serving the Axum router on `0.0.0.0:$PORT` (`3000` default).
 - **`src/classical.rs`**: Multi-scale CIE Lab Hessian ridge detector (`ExtractionMode`: `Auto`, `General`, `Ski`, `Town`, `Station`), wide-ribbon EDT spine extraction + outer border suppression, dashed-orange lift closing, legend banner masking, and snowy pine forest texture suppression.
 - **`src/trace.rs`**: Hysteresis thresholding, chamfer 3-4 Euclidean Distance Transform (`chamfer_edt`), simple-pixel thinning, degree-based junction splitting, spur pruning, smoothing, RDP simplification, and `TraceGraph::edge_label_raster`.
 - **`src/style.rs`**: Samples ink Lab colors around each edge, identifies `ColorFamily` & `is_dashed`, maps legend entries to `(EdgeKind, Difficulty)`, and emits RelateDB/GeoJSON wire attributes (`to_wire_attributes`).
-- **`src/solve.rs`**: Runs bounded 8-connected geodesic Dijkstra from dead-end endpoints, checks tangent cones, crossing guards, and style compatibility (plus short transverse T-junction snaps over colored slope interiors), and commits non-cyclic bridges via Kruskal Union-Find.
+- **`src/solve.rs`**: Runs bounded 8-connected geodesic Dijkstra from dead-end endpoints, checks tangent cones, crossing guards, and style compatibility (plus short transverse T-junction snaps over colored slope interiors), and commits non-cyclic bridges via Kruskal Union-Find. After bridging, a planar topology pass splits polylines that cross without a shared node into a junction (`split_crossings`; lifts excluded, they pass over runs) and joins each dead end to a road just across a small gap (`endpoint_snap_px` 12 px or `endpoint_snap_width_factor` 2.5× its stroke width), only when the way around through the network is much longer than the gap, the dead end faces the landing point, and the styles are compatible beyond 4 px.
 - **`src/plan.rs`**: Async VLM client (`VLM_URL` / `VLM_ENDPOINT`, default `http://127.0.0.1:9931/v1/chat/completions`, `gemma-3-12b-it-Q4_K_M`, `temperature: 0.1`, `max_tokens: 2048`, `240s` timeout) with exhaustive top-left-to-bottom-right 11-category POI prompt (`park`, `mall`, `store`, `station`, `hospital`, `school`, `shrine`, `bath`, `bus_stop`, `landmark`, `pin`), `[0, 1000]` -> `[0.0, 1.0]` UV coordinate normalization (`CoordSpace` / `normalize_poi_coords_to_uv`, decoupled from image downscaling), markdown fence stripping, LIFO stack-based truncated JSON repair, fixture loader (`load_plan_fixture`), and offline CV-only fallback (`plan_map_with_fallback`).
 - **`src/merge.rs`**: Bridges small residual skeleton component gaps (`MergeParams::max_component_gap_px`), projects UV-normalized VLM POIs onto nearest major-component solved edges via `AffineTransform::apply_uv`, coalesces close splits, subdivides polylines at new `:Junction` split nodes, orients `LIFT_TO` edges uphill, transforms pixel geometry into WGS84 GPS coordinates, and exports RFC 7946 GeoJSON (`MergedGraph::to_geojson`).
 - **`src/vlm.rs`**: Re-exports the active planner API (`PlanOutcome`, `PlanSource`, `VlmLegendEntry`, `VlmPlan`, `VlmPoi`, `plan_map_with_fallback`, `normalize_plan_value`).
 - **`src/graph.rs` & `src/graph/*`**:
   - `types_and_helpers.rs`: `AffineTransform` (including `apply_uv` / `inverse_uv`), `GeoBounds`, `haversine`, `MapRecord`, `load_map_record`, `persist_merged_graph` (persisting `:POI` nodes with `name`, `name_en`, `category`, `lat`, `lon`, `px_x`, `px_y`, `scn`, `map_id`, `snapped`, `goal`, plus dual `:SNAPPED_TO` and bidirectional `:PATH_TO`/`:PATH` connector edges with `dist_m` / `distance_m` / `length_m`), `list_map_records`, `load_map_record_and_graph`, `delete_map_record` / `delete_all_map_records` (removing the `:MapRecord` plus all `scn`/`map_id`-scoped nodes, never demo scenarios), `get_map_image_path`, `execute_map_cypher` (with post-mutation POI auto-snapping: manual POIs are split onto the nearest road edge within `$snap_threshold_m`, default 80 m, and prefer the major network only when it is at most 15 m farther; POIs out of reach are left unconnected and listed in the response's `unsnapped`), plus legacy `seed_graph`.
-  - `poi_snap.rs`: `replace_and_snap_map_pois`, `snap_unsnapped_pois_in_connection`, `is_refresh_pois_procedure_call`, `is_mutating_cypher`, major-component-aware edge splitting along GPS polylines (conserving Haversine `distance_m`), dual `:SNAPPED_TO` + bidirectional `:PATH_TO`/`:PATH` attachment, and `:MapRecord` count synchronization.
+  - `proximity.rs`: Path vocabulary shared by every graph reader: `TRAVERSABLE_RELATIONSHIP_TYPES` (`PATH`, `PATH_TO`, `SNAPPED_TO`, `LIFT_TO`, `SKI_RUN`, `EXIT_TO`; the only walkable types, enforced in `route_with_options`, `route_from_gps`, the map-detail loader and the POI edge splitter), `path_type_for` (`road`, `hiking_trail`, `ski_run`, `lift`, `walkway`, `exit`), `line_style_for` (`solid` / `dashed`), and `rebuild_near_links_in_connection`, which replaces a map's `:NEAR {distance_m, near_kind, radius_m}` links after every persist, Cypher mutation, VLM refresh and re-extraction: each `:POI` → its 3 nearest `:Junction`s within 120 m (`poi_to_path`), each dead-end junction → its 3 nearest junctions it is not already joined to (`dead_end_to_path`). `:NEAR` is a spatial fact for queries, never a path.
+  - `poi_snap.rs`: `load_map_pois` / `restore_and_snap_map_pois` (re-create a map's POIs unchanged on a re-extracted network: hand-placed POIs with the manual snap policy, `{map_id}-poi_N` VLM POIs with the VLM policy), `replace_and_snap_map_pois`, `snap_unsnapped_pois_in_connection`, `is_refresh_pois_procedure_call`, `is_mutating_cypher`, major-component-aware edge splitting along GPS polylines (conserving Haversine `distance_m`), dual `:SNAPPED_TO` + bidirectional `:PATH_TO`/`:PATH` attachment, and `:MapRecord` count synchronization.
   - `routing.rs`: Distance-weighted Dijkstra (`route_with_options`) supporting `from`, `to` (resolved by node ID, exact `name`/`name_en`, or substring), `step_free`, and `max_difficulty`, multi-candidate origin snapping (the user's exact `(lat, lon)` becomes a virtual `user` node joined by straight `GPS_CONNECTOR` edges, weighted 2× as off-network walking, to `gps-snap-N` projections on the 6 nearest goal-reachable road polylines, so Dijkstra picks the entry point and `origin_snap.nearest_road_m` reports when the nearest road is disconnected from the goal; shared by `route_with_options` and `route_from_gps_cypher`), bidirectional `SNAPPED_TO`, directed `LIFT_TO`, plus stateless read-only Cypher routing `CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)` (`route_from_gps_cypher`, honoring optional `$max_difficulty` / `$step_free` params) returning `route_coords` and `total_dist` over undirected `-[:PATH|PATH_TO|SNAPPED_TO|LIFT_TO|SKI_RUN|EXIT_TO*]-` edges.
   - `seed_demo.rs`: Built-in demo scenarios (`park`, `ski`, `forest`, `subway`).
   - `scan_insert.rs`: Standalone synthetic path/POI insertion helper.
-- **`src/server.rs`**: Axum HTTP server exposing `/health`, `POST /api/maps`, `GET /api/maps`, `DELETE /api/maps` (clear all), `GET /api/maps/{id}`, `DELETE /api/maps/{id}` (also removes the stored image), `GET /api/maps/{id}/image`, `POST /api/maps/{id}/pois/refresh`, `POST /api/maps/{id}/cypher` (including `CALL trailgraph.refresh_pois()` interception and post-mutation auto-snap), legacy `POST /api/scan-map`, `GET /api/route`, and static assets from `web/`.
+- **`src/server.rs`**: Axum HTTP server exposing `/health`, `POST /api/maps`, `GET /api/maps`, `DELETE /api/maps` (clear all), `GET /api/maps/{id}`, `DELETE /api/maps/{id}` (also removes the stored image), `GET /api/maps/{id}/image`, `POST /api/maps/{id}/pois/refresh`, `POST /api/maps/{id}/reextract` (rebuild the path network of a saved map with the current CV pipeline, keep its POIs; no VLM call, no credit), `POST /api/maps/{id}/cypher` (including `CALL trailgraph.refresh_pois()` interception and post-mutation auto-snap), legacy `POST /api/scan-map`, `GET /api/route`, and static assets from `web/`.
 - **Bench/Synthetic Crates (`trailgraph/`)**: `trailgraph/crates/trailgraph-synth` depends on root `trailgraph` (`path = "../../.."`) for synthetic benchmarks/examples. Legacy backups remain untouched in `src-bk/` and `src/skeleton.bk.rs`.
 
 ### Frontend & Build Scripts (`web/`, `scripts/`)
@@ -99,6 +103,22 @@ curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/pois/refresh \
   -H "Content-Type: application/json" \
   -d '{}'
 
+# 5b. Rebuild a saved map's path network with the current extractor (POIs kept, no VLM call)
+curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/reextract
+# -> {"map_id": ..., "junction_count": 181, "edge_count": 241, "component_count": 9, "bridges_added": 6, "pois_restored": 26, "pois_snapped": 26, "unsnapped": [], ...}
+
+# 5c. Path edges carry path_type / grade / length_m / step_free / line_style / extraction / color
+curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/cypher -H "Content-Type: application/json" \
+  -d '{"query":"MATCH (a:Junction {map_id: $map_id})-[r:PATH_TO]->(b) WHERE r.path_type = \"road\" AND r.step_free RETURN r.length_m AS length_m, r.grade AS grade LIMIT 5"}'
+
+# 5d. Nearby path nodes of every POI (proximity, not walkable)
+curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/cypher -H "Content-Type: application/json" \
+  -d '{"query":"MATCH (p:POI {map_id: $map_id})-[n:NEAR]->(j:Junction) WHERE n.distance_m <= $radius RETURN p.name AS poi, j.id AS node, n.distance_m AS distance_m ORDER BY distance_m","params":{"radius":60}}'
+
+# 5e. Nodes reachable from a POI within a walking distance and grade threshold
+curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/cypher -H "Content-Type: application/json" \
+  -d '{"query":"MATCH (p:POI {map_id: $map_id, name: $name})-[:SNAPPED_TO]->(start) MATCH path = (start)-[:PATH_TO|PATH*1..8]->(node) WHERE all(r IN relationships(path) WHERE r.grade IN $grades) WITH node, reduce(total = 0.0, r IN relationships(path) | total + r.length_m) AS walked_m WHERE walked_m <= $max_m RETURN node.id AS node_id, min(walked_m) AS distance_m","params":{"name":"DCM","grades":["easy"],"max_m":400}}'
+
 # 6. Distance-weighted Dijkstra route query from live GPS (lat, lon) to a named POI
 curl -fsS "http://127.0.0.1:3033/api/route?scenario=<map_id>&lat=35.7175&lon=139.9760&to=%E3%82%A4%E3%82%AA%E3%83%B3%E3%83%A2%E3%83%BC%E3%83%AB%E8%88%B9%E6%A9%8B"
 
@@ -112,6 +132,17 @@ curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/cypher \
   -H "Content-Type: application/json" \
   -d '{"query":"CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)","params":{"user_lat":35.7175,"user_lon":139.9760,"target_poi_name":"イオンモール船橋"}}'
 ```
+
+## Path Extraction & Origin Snapping Audit (Gyoda photo `map-1796617019-2`)
+
+The old extractor traced the Gyoda flyer photo into 15 road components whose nearest neighbours were 129–500 m apart: most beige roads were never extracted (the Hessian detector found text, badges and road borders instead), so a user 30 m from a road was routed from an entry point hundreds of meters away. Measured with `route_from_gps` from a 48-point grid over the paper to every other POI (624 routes):
+
+| | Old graph | Re-extracted (`band.rs` + topology pass) | + nearest-road origin rule |
+|---|---|---|---|
+| Routes joining > 25 m beyond the nearest road | 88% | 25% | 6% |
+| Median distance to the joined road | 903 m | 67 m | 55 m |
+
+The origin now joins the nearest goal-reachable road; roads at most `ORIGIN_ENTRY_SLACK_METERS` (12 m) farther are also offered so corners pick the right side, but a farther road reached by a diagonal across a block is not. The remaining 6% start next to the 行田公園 arc, which is still a separate fragment. Saved maps keep their old graph until `POST /api/maps/{id}/reextract` is called.
 
 ## Overlay & Transform Alignment Audit
 

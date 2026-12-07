@@ -186,6 +186,10 @@ const ORIGIN_ENTRY_CANDIDATE_LIMIT: usize = 6;
 /// Off-network walking is weighted heavier than road travel so routes join the closest road
 /// that actually leads to the goal instead of cutting across blocks.
 const OFF_NETWORK_WEIGHT_FACTOR: f64 = 2.0;
+/// Only roads at most this much farther than the nearest goal-reachable road are offered as
+/// origin entries: the route starts on the road right next to the user (or an equally close
+/// one, e.g. at a corner), never on a farther road reached by a long diagonal shortcut.
+const ORIGIN_ENTRY_SLACK_METERS: f64 = 12.0;
 
 /// A point where an off-network origin can join a routable edge, with the edge's polyline split
 /// at that point: `toward_end` runs snap → edge end (`to`), `toward_start` runs snap → edge start (`from`).
@@ -229,8 +233,9 @@ fn split_polyline_at_projection(
     (toward_end, toward_start)
 }
 
-/// Project `(latitude, longitude)` onto every candidate polyline and keep the
-/// `ORIGIN_ENTRY_CANDIDATE_LIMIT` nearest projections, closest first.
+/// Project `(latitude, longitude)` onto every candidate polyline and keep the nearest
+/// projection plus any within `ORIGIN_ENTRY_SLACK_METERS` of it (at most
+/// `ORIGIN_ENTRY_CANDIDATE_LIMIT`), closest first.
 fn collect_origin_entries<'a>(
     latitude: f64,
     longitude: f64,
@@ -251,6 +256,9 @@ fn collect_origin_entries<'a>(
         })
         .collect();
     projections.sort_by(|left, right| left.5.total_cmp(&right.5));
+    if let Some(nearest_distance) = projections.first().map(|projection| projection.5) {
+        projections.retain(|projection| projection.5 <= nearest_distance + ORIGIN_ENTRY_SLACK_METERS);
+    }
     projections.truncate(ORIGIN_ENTRY_CANDIDATE_LIMIT);
     projections
         .into_iter()
@@ -439,6 +447,9 @@ pub fn route_with_options(
             continue;
         }
         let edge_type = row_string(&row, "type").unwrap_or_else(|| "PATH_TO".into());
+        if !super::proximity::is_traversable_relationship(&edge_type) {
+            continue;
+        }
         let from_id = row_string(&row, "from_id").unwrap_or_default();
         let to_id = row_string(&row, "to_id").unwrap_or_default();
         let from_latitude = row_f64(&row, "a_lat").unwrap_or(0.0);
@@ -1708,6 +1719,56 @@ mod tests {
         assert!((snap["snap_lat"].as_f64().unwrap() - 35.0).abs() < 1e-6);
         let reported_nearest = snap["nearest_road_m"].as_f64().unwrap();
         assert!((4.0..7.0).contains(&reported_nearest), "{reported_nearest}");
+    }
+
+    #[test]
+    fn near_proximity_links_are_never_walked() {
+        let database = seed_two_component_map();
+        let mut connection = database.connect().expect("connect");
+        connection
+            .query("MATCH (a {id: 'k2'}), (b {id: 'j2'}) CREATE (a)-[:NEAR {distance_m: 111.0, scn: 'origin_snap_test'}]->(b)")
+            .expect("create NEAR");
+        drop(connection);
+        let (user_lat, user_lon) = (35.00095, 139.001);
+
+        let route = route_from(&database, user_lat, user_lon);
+        let entry_lat = route["edges"][0]["polyline"][1][0].as_f64().unwrap();
+        assert!((entry_lat - 35.0).abs() < 1e-6, "the stray road stays disconnected despite :NEAR");
+        assert!(route["edges"].as_array().unwrap().iter().all(|edge| edge["type"] != "NEAR"));
+
+        let cypher_route = cypher_route_from(&database, user_lat, user_lon);
+        assert!((cypher_route["stateless_gps_snap"]["snap_lat"].as_f64().unwrap() - 35.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn origin_joins_the_nearest_connected_road_not_a_farther_shortcut() {
+        // Road B (j1 — j2) leads straight to the goal at j2. Road A runs 20 m north of the
+        // user and only reaches the goal by a long loop west through j1. The user is 40 m
+        // from road B, so joining B would be a shorter total route, but the route must start
+        // on the road right next to the user.
+        let database = seed_two_component_map();
+        let mut connection = database.connect().expect("connect");
+        for statement in [
+            "CREATE (:Junction {id: 'a1', scn: 'origin_snap_test', lat: 35.00054, lon: 138.998, hidden: true})",
+            "CREATE (:Junction {id: 'a2', scn: 'origin_snap_test', lat: 35.00054, lon: 139.0022, hidden: true})",
+            "MATCH (a {id: 'a1'}), (b {id: 'a2'}) CREATE (a)-[:PATH_TO {dist_m: 380.0, kind: 'road', bidirectional: true}]->(b)",
+            "MATCH (a {id: 'a1'}), (b {id: 'j1'}) CREATE (a)-[:PATH_TO {dist_m: 190.0, kind: 'road', bidirectional: true}]->(b)",
+        ] {
+            connection.query(statement).expect(statement);
+        }
+        drop(connection);
+        let (user_lat, user_lon) = (35.00036, 139.0019);
+
+        let route = route_from(&database, user_lat, user_lon);
+        let entry_lat = route["edges"][0]["polyline"][1][0].as_f64().unwrap();
+        assert!((entry_lat - 35.00054).abs() < 1e-6, "starts on road A, {entry_lat}");
+        let snap_m = route["snap_m"].as_i64().unwrap();
+        assert!((18..=22).contains(&snap_m), "{snap_m}");
+
+        let cypher_route = cypher_route_from(&database, user_lat, user_lon);
+        let snap = &cypher_route["stateless_gps_snap"];
+        assert!((snap["snap_lat"].as_f64().unwrap() - 35.00054).abs() < 1e-6);
+        assert!((snap["snap_dist_m"].as_f64().unwrap() - snap["nearest_road_m"].as_f64().unwrap()).abs() < 0.5);
     }
 
     #[test]

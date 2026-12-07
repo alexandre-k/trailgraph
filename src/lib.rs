@@ -2,6 +2,7 @@
 //! connectivity solving, POI edge-splitting merge, pixel-to-GPS transposition,
 //! and RelateDB persistence + Axum HTTP server.
 
+pub mod band;
 pub mod classical;
 pub mod graph;
 pub mod merge;
@@ -308,6 +309,44 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         component_count: solved.component_count,
         work_jpeg_bytes,
     })
+}
+
+/// Re-run the CV path pipeline (evidence -> trace -> style -> solve -> merge) on a saved
+/// map's stored work image with its stored calibration, without calling the VLM: the plan
+/// is empty, so the merged graph holds only the path network. Callers persist it and then
+/// re-create the map's existing POIs on it (`graph::restore_and_snap_map_pois`).
+pub async fn reextract_map_network(
+    map_record: &graph::MapRecord,
+    image_bytes: Vec<u8>,
+) -> Result<ProcessedMap, String> {
+    let width = map_record.image_width.max(1) as f64;
+    let height = map_record.image_height.max(1) as f64;
+    let top_left_gps = map_record.transform.apply((0.0, 0.0));
+    let bottom_right_gps = map_record.transform.apply((width, height));
+    let empty_plan = VlmPlan {
+        map_type: map_record.map_type.clone(),
+        ..Default::default()
+    };
+    process_map_image(ProcessMapRequest {
+        map_id: map_record.id.clone(),
+        name: map_record.name.clone(),
+        image_bytes,
+        anchor1_px: Some([0.0, 0.0]),
+        anchor1_gps: [top_left_gps.0, top_left_gps.1],
+        anchor2_px: Some([width, height]),
+        anchor2_gps: Some([bottom_right_gps.0, bottom_right_gps.1]),
+        scale_m_per_px: None,
+        requested_map_type: Some(map_record.map_type.clone()),
+        goal: None,
+        api_key: None,
+        vlm_url_override: None,
+        fixture_plan: Some(empty_plan),
+        snap_threshold_px: None,
+        client_image_width: Some(width),
+        client_image_height: Some(height),
+        max_processing_side: (map_record.image_width.max(map_record.image_height) as u32).max(128),
+    })
+    .await
 }
 
 /// Encode an image file as a base64 JPEG resized to `max_dim` on its longest side,
