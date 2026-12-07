@@ -41,6 +41,7 @@ export const appState = {
   activeScenario: "park",
   userPosition: SCENARIO_STARTS.park.slice(),
   liveGpsEnabled: false,
+  locationMode: "live_gps",
   geoWatchId: null,
   routeLayer: null,
   dijkstraRouteLayer: null,

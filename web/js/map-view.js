@@ -25,7 +25,8 @@ map.getPane("photo").style.zIndex = 250;
 export const puck = L.marker(appState.userPosition, {
   icon: L.divIcon({
     className: "",
-    html: '<div class="puck" title="YOU (GPS)"></div>',
+    html:
+      '<div class="puck-wrap" title="YOU (GPS)"><div class="placement-ring"></div><div class="puck"></div></div>',
     iconSize: [16, 16],
     iconAnchor: [8, 8],
   }),
@@ -59,6 +60,14 @@ export function applyView() {
   if (appState.photoOverlay) {
     appState.photoOverlay.setOpacity(appState.photoOpacity);
   }
+}
+
+/** Show or hide the dashed placement ring around the user puck and the crosshair map cursor. */
+export function setPlacementIndicator(isPlacing) {
+  const puckElement = puck.getElement();
+  const puckWrap = puckElement && puckElement.querySelector(".puck-wrap");
+  if (puckWrap) puckWrap.classList.toggle("placing-position", Boolean(isPlacing));
+  map.getContainer().classList.toggle("placing-position", Boolean(isPlacing));
 }
 
 export function setUserPosition(latLng) {

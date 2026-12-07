@@ -17,6 +17,7 @@ import {
 import {
   map,
   applyView,
+  setPlacementIndicator,
   setUserPosition,
   showBoundsPhotoOverlay,
   clearPhotoOverlay,
@@ -54,6 +55,14 @@ import {
 } from "./map-scanner.js";
 import { mergeMapHistory, removeHistoryEntries } from "./coord-math.js";
 import {
+  LOCATION_MODES,
+  isKnownLocationMode,
+  nextModeForLocationPill,
+  nextModeForLockToggle,
+  shouldAcceptGpsFix,
+  shouldMapTapMoveUser,
+} from "./location-mode.js";
+import {
   buildCreatePoiCypher,
   buildRouteFromGpsCypher,
   buildShortestPathCypher,
@@ -76,69 +85,164 @@ function wireLayerToggle() {
   applyView();
 }
 
-function updateLiveGpsUi(enabled) {
-  const btn = $("btn-live-gps");
-  const dot = $("live-gps-dot");
-  if (!btn) return;
-  btn.setAttribute("aria-pressed", enabled ? "true" : "false");
-  if (enabled) {
-    btn.className =
-      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-gps-emerald font-label text-label-sm";
-    if (dot)
-      dot.className = "w-1.5 h-1.5 rounded-full bg-gps-emerald inline-block";
-  } else {
-    btn.className =
-      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-muted font-label text-label-sm";
-    if (dot)
-      dot.className = "w-1.5 h-1.5 rounded-full bg-ink-muted inline-block";
-  }
+const LOCATION_PILL_BASE_CLASS =
+  "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border font-label text-label-sm shrink-0 shadow ";
+const THUMB_LOCK_BASE_CLASS =
+  "w-10 h-10 rounded-xl bg-slate-deep/90 backdrop-blur-md border items-center justify-center shadow-lg hover:opacity-90 transition-opacity ";
+const LIVE_GPS_UNAVAILABLE_MESSAGES = {
+  insecure: "Live GPS requires HTTPS — tap the map to place your position pin",
+  unsupported: "Geolocation unavailable — tap the map to place your position pin",
+};
+
+const GEOLOCATION_PERMISSION_DENIED = 1;
+
+function liveGpsUnavailableReason() {
+  if (!window.isSecureContext) return "insecure";
+  if (!navigator.geolocation) return "unsupported";
+  return null;
 }
 
-function setLiveGps(enabled) {
-  if (enabled && !window.isSecureContext) {
-    appState.liveGpsEnabled = false;
-    updateLiveGpsUi(false);
-    if (appState.geoWatchId != null && navigator.geolocation) {
-      navigator.geolocation.clearWatch(appState.geoWatchId);
-      appState.geoWatchId = null;
-    }
-    setStatusLine(
-      "Live GPS requires HTTPS — tap the map to place your GPS pin manually",
-    );
-    return;
-  }
-  if (enabled && !navigator.geolocation) {
-    appState.liveGpsEnabled = false;
-    updateLiveGpsUi(false);
-    setStatusLine(
-      "Geolocation unavailable — tap the map to place your GPS pin manually",
-    );
-    return;
-  }
-  appState.liveGpsEnabled = enabled;
-  updateLiveGpsUi(enabled);
-  if (enabled) {
-    if (appState.geoWatchId != null) {
-      navigator.geolocation.clearWatch(appState.geoWatchId);
-    }
-    appState.geoWatchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        const latLng = [pos.coords.latitude, pos.coords.longitude];
-        appState.manualPositionSet = false;
-        setUserPositionWithSync(latLng);
-        if (appState.liveGpsEnabled) {
-          clearActiveCypherRouteLayer();
-          map.setView(latLng, map.getZoom());
-          loadRoute();
-        }
-      },
-      (err) => setStatusLine("GPS error: " + (err.message || err.code)),
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
-    );
-  } else if (appState.geoWatchId != null) {
+function stopGpsWatch() {
+  if (appState.geoWatchId != null && navigator.geolocation) {
     navigator.geolocation.clearWatch(appState.geoWatchId);
-    appState.geoWatchId = null;
   }
+  appState.geoWatchId = null;
+}
+
+function startGpsWatch() {
+  stopGpsWatch();
+  let isFirstFix = true;
+  appState.geoWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      if (!shouldAcceptGpsFix(appState.locationMode)) return;
+      const latLng = [pos.coords.latitude, pos.coords.longitude];
+      appState.manualPositionSet = false;
+      setUserPositionWithSync(latLng);
+      clearActiveCypherRouteLayer();
+      if (isFirstFix) {
+        isFirstFix = false;
+        map.setView(latLng, Math.max(map.getZoom(), 16));
+      }
+      loadRoute();
+    },
+    (err) => {
+      if (!shouldAcceptGpsFix(appState.locationMode)) return;
+      if (err && err.code === GEOLOCATION_PERMISSION_DENIED) {
+        setUserPositionWithSync(appState.userPosition);
+        setLocationMode(LOCATION_MODES.MANUAL_UNLOCKED);
+        setStatusLine(
+          "Location permission denied — tap the map to place your position pin",
+        );
+        return;
+      }
+      setStatusLine("GPS error: " + (err.message || err.code));
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+  );
+}
+
+function updateLocationModeUi(mode) {
+  const isLive = mode === LOCATION_MODES.LIVE_GPS;
+  const isLocked = mode === LOCATION_MODES.MANUAL_LOCKED;
+  const isPlacing = shouldMapTapMoveUser(mode);
+  const accentClass = isPlacing
+    ? "border-amber-pin/70 text-amber-pin"
+    : "border-gps-emerald/70 text-gps-emerald";
+
+  const pill = $("btn-location-mode");
+  if (pill) {
+    pill.className = LOCATION_PILL_BASE_CLASS + accentClass;
+    pill.setAttribute("aria-pressed", isLocked ? "true" : "false");
+    pill.setAttribute(
+      "aria-label",
+      isLive
+        ? "Live GPS on — switch to manual position pin"
+        : isLocked
+          ? "Pin locked — unlock to reposition"
+          : "Placing pin — lock position",
+    );
+  }
+  const dot = $("location-mode-dot");
+  if (dot) {
+    dot.className = isLive
+      ? "w-1.5 h-1.5 rounded-full bg-gps-emerald inline-block"
+      : "hidden";
+  }
+  const icon = $("location-mode-icon");
+  if (icon) {
+    icon.classList.toggle("hidden", isLive);
+    icon.textContent = isLocked ? "lock" : "lock_open";
+  }
+  const label = $("location-mode-label");
+  if (label) {
+    label.textContent = isLive
+      ? "Live GPS"
+      : isLocked
+        ? "Pin Locked"
+        : "Tap Map to Pin";
+  }
+
+  const thumbLock = $("btn-thumb-lock");
+  if (thumbLock) {
+    thumbLock.className =
+      THUMB_LOCK_BASE_CLASS + accentClass + (isLive ? " hidden" : " flex");
+    thumbLock.setAttribute("aria-pressed", isLocked ? "true" : "false");
+    thumbLock.setAttribute(
+      "aria-label",
+      isLocked ? "Unlock pinned position" : "Lock pinned position",
+    );
+  }
+  const thumbLockIcon = $("thumb-lock-icon");
+  if (thumbLockIcon) thumbLockIcon.textContent = isLocked ? "lock" : "lock_open";
+
+  const resumeLiveGps = $("btn-resume-live-gps");
+  if (resumeLiveGps) {
+    resumeLiveGps.classList.toggle("hidden", isLive);
+    resumeLiveGps.classList.toggle("flex", !isLive);
+  }
+  const helper = $("placement-helper");
+  if (helper) {
+    helper.classList.toggle("hidden", !isPlacing);
+    helper.classList.toggle("flex", isPlacing);
+  }
+  setPlacementIndicator(isPlacing);
+  requestAnimationFrame(() => map.invalidateSize());
+}
+
+/**
+ * Switch the user-position mode. Entering `live_gps` without a secure context or
+ * geolocation support falls back to `manual_unlocked` so the user can tap to place.
+ */
+function setLocationMode(requestedMode) {
+  let mode = isKnownLocationMode(requestedMode)
+    ? requestedMode
+    : LOCATION_MODES.MANUAL_UNLOCKED;
+  if (mode === LOCATION_MODES.LIVE_GPS) {
+    const unavailableReason = liveGpsUnavailableReason();
+    if (unavailableReason) {
+      setStatusLine(LIVE_GPS_UNAVAILABLE_MESSAGES[unavailableReason]);
+      mode = LOCATION_MODES.MANUAL_UNLOCKED;
+    }
+  }
+  appState.locationMode = mode;
+  appState.liveGpsEnabled = mode === LOCATION_MODES.LIVE_GPS;
+  if (appState.liveGpsEnabled) {
+    startGpsWatch();
+  } else {
+    stopGpsWatch();
+  }
+  updateLocationModeUi(mode);
+}
+
+function placeUserPinAt(latLng) {
+  appState.manualPositionSet = true;
+  setUserPositionWithSync(latLng);
+  clearActiveCypherRouteLayer();
+  clearCypherHighlightLayer();
+  setStatusLine(
+    "Position pinned at " + latLng[0].toFixed(5) + ", " + latLng[1].toFixed(5),
+  );
+  loadRoute();
 }
 
 const CYPHER_PRESETS = {
@@ -190,11 +294,8 @@ function wireCypherDrawer() {
         return;
       }
     }
-    if (!appState.liveGpsEnabled) {
-      appState.manualPositionSet = true;
-      setUserPositionWithSync(clickedPair);
-      clearCypherHighlightLayer();
-      loadRoute();
+    if (shouldMapTapMoveUser(appState.locationMode)) {
+      placeUserPinAt(clickedPair);
     }
   });
   document.querySelectorAll("[data-cypher-preset]").forEach((presetBtn) => {
@@ -698,10 +799,19 @@ function wireRecenter() {
     };
 }
 
-function wireLiveGps() {
-  const btn = $("btn-live-gps");
-  if (btn) btn.onclick = () => setLiveGps(!appState.liveGpsEnabled);
-  updateLiveGpsUi(appState.liveGpsEnabled);
+function wireLocationMode() {
+  const pill = $("btn-location-mode");
+  if (pill)
+    pill.onclick = () =>
+      setLocationMode(nextModeForLocationPill(appState.locationMode));
+  const thumbLock = $("btn-thumb-lock");
+  if (thumbLock)
+    thumbLock.onclick = () =>
+      setLocationMode(nextModeForLockToggle(appState.locationMode));
+  const resumeLiveGps = $("btn-resume-live-gps");
+  if (resumeLiveGps)
+    resumeLiveGps.onclick = () => setLocationMode(LOCATION_MODES.LIVE_GPS);
+  updateLocationModeUi(appState.locationMode);
 }
 
 let photoViewer = null;
@@ -770,9 +880,7 @@ function wireCalibration() {
   if (resync)
     resync.onclick = () => {
       if (!window.isSecureContext) {
-        setStatusLine(
-          "Live GPS requires HTTPS — tap the map to place your GPS pin manually",
-        );
+        setStatusLine(LIVE_GPS_UNAVAILABLE_MESSAGES.insecure);
         return;
       }
       if (!navigator.geolocation) {
@@ -934,7 +1042,7 @@ function boot() {
   wireHistorySheet();
   wireTransposeNav();
   wireRecenter();
-  wireLiveGps();
+  wireLocationMode();
   wireCalibration();
 
   appState.mapHistory = removeHistoryEntries(
@@ -944,31 +1052,13 @@ function boot() {
   renderHistoryList();
   refreshHistoryFromServer();
 
-  if (window.isSecureContext && navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const latLng = [pos.coords.latitude, pos.coords.longitude];
-        setUserPositionWithSync(latLng);
-        map.setView(latLng, 16);
-        loadRoute().then(() => refreshCredits());
-      },
-      () => {
-        setUserPositionWithSync(SCENARIO_STARTS.park.slice());
-        loadRoute().then(() => refreshCredits());
-      },
-      { enableHighAccuracy: true, timeout: 8000 },
-    );
-  } else {
+  if (liveGpsUnavailableReason()) {
     setUserPositionWithSync(SCENARIO_STARTS.park.slice());
-    loadRoute().then(() => {
-      refreshCredits();
-      if (!window.isSecureContext) {
-        setStatusLine(
-          "Live GPS requires HTTPS — tap the map to place your GPS pin manually",
-        );
-      }
-    });
+  } else {
+    setUserPosition(SCENARIO_STARTS.park.slice());
   }
+  setLocationMode(LOCATION_MODES.LIVE_GPS);
+  loadRoute().then(() => refreshCredits());
 
   restoreCalibrationState();
   applyView();

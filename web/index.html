@@ -88,6 +88,20 @@
       background: #10B981; border: 2.5px solid #F8FAFC;
       box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.22);
     }
+    .puck-wrap { position: relative; width: 16px; height: 16px; }
+    .puck-wrap .puck { position: absolute; inset: 1px; width: auto; height: auto; }
+    .placement-ring {
+      display: none;
+      position: absolute; inset: -14px;
+      border-radius: 9999px;
+      border: 2px dashed rgba(245, 158, 11, 0.9);
+      animation: trailgraph-placement-spin 14s linear infinite;
+      pointer-events: none;
+    }
+    .puck-wrap.placing-position .placement-ring { display: block; }
+    @keyframes trailgraph-placement-spin { to { transform: rotate(360deg); } }
+    #main-map.placing-position.leaflet-container,
+    #main-map.placing-position.leaflet-grab { cursor: crosshair; }
     #transpose-view { display: none; flex-direction: column; }
     #transpose-view.open { display: flex; flex-direction: column; }
     .leaflet-top.leaflet-left { display: none; }
@@ -161,9 +175,10 @@
             <input id="filter-step-free" type="checkbox" class="rounded bg-slate-surface border-slate-border text-accent-cyan focus:ring-0" />
             <span>Step-free</span>
           </label>
-          <button id="btn-live-gps" type="button" aria-pressed="false" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-muted font-label text-label-sm">
-            <span id="live-gps-dot" class="w-1.5 h-1.5 rounded-full bg-ink-muted inline-block" aria-hidden="true"></span>
-            <span id="live-gps-label">Live GPS</span>
+          <button id="btn-location-mode" type="button" aria-pressed="false" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-muted font-label text-label-sm shrink-0 shadow">
+            <span id="location-mode-dot" class="w-1.5 h-1.5 rounded-full bg-ink-muted inline-block" aria-hidden="true"></span>
+            <span id="location-mode-icon" class="hidden material-symbols-outlined text-[13px]" aria-hidden="true">lock_open</span>
+            <span id="location-mode-label">Live GPS</span>
           </button>
         </div>
       </div>
@@ -197,12 +212,23 @@
         <pre id="cypher-out" class="font-mono text-mono-sm text-ink-muted whitespace-pre-wrap break-all">CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)</pre>
         <div id="cypher-results" class="hidden rounded-lg bg-slate-surface/80 border border-slate-border p-2 font-mono text-mono-sm text-ink-secondary max-h-40 overflow-y-auto"></div>
       </div>
+      <div id="placement-helper" class="hidden justify-center pointer-events-none" aria-live="polite">
+        <span class="px-3 py-1 rounded-full bg-sheet-navy/90 backdrop-blur-md border border-amber-pin/50 font-label text-label-sm text-ink-primary shadow-lg text-center">Tap map to set your position • Tap Lock when done</span>
+      </div>
       <div id="status-line" class="hidden px-2.5 py-1 rounded-lg bg-slate-deep/80 backdrop-blur-sm border border-slate-border text-ink-muted font-mono text-mono-sm pointer-events-auto"></div>
       <div class="flex items-center justify-between gap-2 pointer-events-auto">
-        <button id="btn-recenter" type="button" class="min-h-10 px-3.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-primary font-label text-label-sm inline-flex items-center gap-1.5 shadow-lg hover:border-accent-cyan transition-colors">
-          <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">my_location</span>
-          <span>Recenter</span>
-        </button>
+        <div class="flex items-center gap-2">
+          <button id="btn-recenter" type="button" class="min-h-10 px-3.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-primary font-label text-label-sm inline-flex items-center gap-1.5 shadow-lg hover:border-accent-cyan transition-colors">
+            <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">my_location</span>
+            <span>Recenter</span>
+          </button>
+          <button id="btn-thumb-lock" type="button" aria-label="Lock pinned position" aria-pressed="false" class="hidden w-10 h-10 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-amber-pin/70 text-amber-pin items-center justify-center shadow-lg hover:opacity-90 transition-opacity">
+            <span id="thumb-lock-icon" class="material-symbols-outlined text-[18px]" aria-hidden="true">lock_open</span>
+          </button>
+          <button id="btn-resume-live-gps" type="button" aria-label="Resume Live GPS" title="Resume Live GPS" class="hidden w-10 h-10 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border text-gps-emerald items-center justify-center shadow-lg hover:border-gps-emerald transition-colors">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">gps_fixed</span>
+          </button>
+        </div>
         <button id="btn-cypher-toggle" type="button" aria-expanded="false" class="min-h-10 px-3.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border text-ink-secondary font-mono text-mono-sm inline-flex items-center gap-1 shadow-lg hover:text-ink-primary transition-colors">
           <span id="cypher-btn-text">Cypher ▸</span>
         </button>

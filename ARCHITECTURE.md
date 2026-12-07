@@ -56,11 +56,12 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
 - `web/js/state.js`: Shared `appState`, `API_BASE` (`localStorage.tg_api`), and `HISTORY_STORAGE_KEY` (`"trailgraph_map_history_v2"`).
 - `web/js/coord-math.js`: Coordinate/URL parser, crosshair projection math, `normalizeHistoryTimestamp`, `mergeMapHistory`.
 - `web/js/cypher-helpers.js`: Pure Cypher preset builders (`isRefreshPoisCypher`, `isRouteFromGpsCypher`, `injectUserGpsParams`, `buildCreatePoiCypher`, `updateCreatePoiCoordinatesInQuery`, `buildRouteFromGpsCypher`, `buildShortestPathCypher`) and path/route coordinate extraction (`extractCypherRouteFromResult`).
-- `web/js/map-view.js`: Leaflet satellite/street layers, live puck, `showPhotoOverlay`, `showBoundsPhotoOverlay`.
+- `web/js/location-mode.js`: Pure user-position state machine (`LOCATION_MODES`: `live_gps` | `manual_unlocked` | `manual_locked`) with `nextModeForLocationPill`, `nextModeForLockToggle`, `shouldMapTapMoveUser`, `shouldAcceptGpsFix`.
+- `web/js/map-view.js`: Leaflet satellite/street layers, live puck with dashed placement ring (`setPlacementIndicator`), `showPhotoOverlay`, `showBoundsPhotoOverlay`.
 - `web/js/calibration-ui.js`: Two-pin pan/zoom calibration viewer and smart GPS paste controls.
 - `web/js/map-scanner.js`: Encodes photo + anchors + map name/type and submits `POST /api/maps`.
 - `web/js/graph-api.js`: Route fetching/rendering (dashed lifts/bridges, POI popups, difficulty/step-free filters), `fetchMapDetail`, `executeMapCypher` (auto-injecting `user_lat`/`user_lon` from `appState.userPosition`), `refreshMapPois`, `renderCypherResults`, and two-layer glowing route polyline rendering (`renderGlowingCypherRoute`).
-- `web/js/main.js`: Bootloader wiring views, History sync from RelateDB (`refreshHistoryFromServer`), `selectHistoryItem`, Cypher presets (`Snapped POIs`, `GPS → POI`, `Shortest Path`, `Trail Edges`, `Node Counts`, `Refresh VLM POIs`, `Create POI`), map-click coordinate picking, and live GPS tracking.
+- `web/js/main.js`: Bootloader wiring views, History sync from RelateDB (`refreshHistoryFromServer`), `selectHistoryItem`, Cypher presets (`Snapped POIs`, `GPS → POI`, `Shortest Path`, `Trail Edges`, `Node Counts`, `Refresh VLM POIs`, `Create POI`), map-click coordinate picking, History delete/clear with offline retry queue, and the location-mode controls (`setLocationMode`: live GPS watch vs. manual tap-to-place pin with lock/unlock).
 - `scripts/`: `check-js.mjs`, `build-web.mjs` (`dist/` bundle), `build-apk.mjs` (Capacitor Android build).
 
 ## HTTP API & `curl` Smoke Examples
