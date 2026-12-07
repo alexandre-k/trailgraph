@@ -482,6 +482,7 @@ Return ONLY valid JSON without markdown fences:
                     from: format!("{prefix}{}", edge.from),
                     to: format!("{prefix}{}", edge.to),
                     kind: edge.kind,
+                    mean_rgb: [128, 128, 128],
                     points: edge
                         .points
                         .into_iter()
