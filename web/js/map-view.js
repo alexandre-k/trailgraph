@@ -3,6 +3,11 @@
  */
 
 import { $, appState } from "./state.js";
+import { createAffineImageOverlay } from "./affine-image-overlay.js";
+import {
+  computeImageCornerLatLngs,
+  createPixelToGpsTransform,
+} from "./coord-math.js";
 
 export const map = L.map("main-map", {
   zoomControl: false,
@@ -76,77 +81,43 @@ export function setUserPosition(latLng) {
   puck.setLatLng(appState.userPosition);
 }
 
-function complexMultiply(left, right) {
-  return [
-    left[0] * right[0] - left[1] * right[1],
-    left[0] * right[1] + left[1] * right[0],
-  ];
-}
-
-function complexDivide(numerator, denominator) {
-  const denom =
-    denominator[0] * denominator[0] + denominator[1] * denominator[1];
-  if (denom === 0) return [0, 0];
-  return [
-    (numerator[0] * denominator[0] + numerator[1] * denominator[1]) / denom,
-    (numerator[1] * denominator[0] - numerator[0] * denominator[1]) / denom,
-  ];
-}
-
-function createAffineTransform(pixel1, gps1, pixel2, gps2) {
-  const cosLatitude = Math.cos(((gps1[0] + gps2[0]) / 2) * (Math.PI / 180));
-  const complexPixel1 = [pixel1[0], -pixel1[1]];
-  const complexPixel2 = [pixel2[0], -pixel2[1]];
-  const complexGps1 = [gps1[1] * cosLatitude, gps1[0]];
-  const complexGps2 = [gps2[1] * cosLatitude, gps2[0]];
-  const scale = complexDivide(
-    [complexGps2[0] - complexGps1[0], complexGps2[1] - complexGps1[1]],
-    [complexPixel2[0] - complexPixel1[0], complexPixel2[1] - complexPixel1[1]],
-  );
-  const scaledOrigin = complexMultiply(scale, complexPixel1);
-  const translation = [
-    complexGps1[0] - scaledOrigin[0],
-    complexGps1[1] - scaledOrigin[1],
-  ];
-  return { scale, translation, cosLatitude };
-}
-
-function pixelToLatLng(pixel, transform) {
-  const complexPixel = [pixel[0], -pixel[1]];
-  const scaled = complexMultiply(transform.scale, complexPixel);
-  const mapped = [
-    scaled[0] + transform.translation[0],
-    scaled[1] + transform.translation[1],
-  ];
-  return [mapped[1], mapped[0] / transform.cosLatitude];
-}
-
-export function showPhotoOverlay(imageUrl, pixel1, gps1, pixel2, gps2, imgW, imgH) {
-  if (appState.photoOverlay) {
-    map.removeLayer(appState.photoOverlay);
-    appState.photoOverlay = null;
-  }
-  if (!imageUrl || !pixel1 || !gps1 || !pixel2 || !gps2) return;
-  const transform = createAffineTransform(pixel1, gps1, pixel2, gps2);
-  const corners = [
-    [0, 0],
-    [imgW, 0],
-    [imgW, imgH],
-    [0, imgH],
-  ].map((px) => pixelToLatLng(px, transform));
+/**
+ * Show `imageUrl` placed exactly by a Rust-shaped pixel→GPS `transform`
+ * (`scale_rotate`, `translation`, `longitude_scale`) for an image of
+ * `imageWidth` × `imageHeight` pixels. Returns `true` when the overlay was placed.
+ */
+export function showTransformedPhotoOverlay(imageUrl, transform, imageWidth, imageHeight) {
+  clearPhotoOverlay();
+  const cornerLatLngs = computeImageCornerLatLngs(transform, imageWidth, imageHeight);
+  if (!imageUrl || !cornerLatLngs) return false;
   try {
-    const bounds = L.latLngBounds(corners);
-    appState.photoOverlay = L.imageOverlay(imageUrl, bounds, {
-      opacity: appState.photoOpacity,
-      pane: "photo",
-      interactive: false,
-    }).addTo(map);
-    map.fitBounds(bounds.pad(0.15));
-  } catch (err) {
-    console.warn("photo overlay failed", err);
+    appState.photoOverlay = createAffineImageOverlay(
+      imageUrl,
+      cornerLatLngs,
+      { width: imageWidth, height: imageHeight },
+      { opacity: appState.photoOpacity, pane: "photo" },
+    ).addTo(map);
+    map.fitBounds(appState.photoOverlay.getBounds().pad(0.12));
+    return true;
+  } catch (error) {
+    console.warn("transformed photo overlay failed", error);
+    clearPhotoOverlay();
+    return false;
   }
 }
 
+/** Overlay a local photo from its two calibration anchors (pixel ↔ GPS). */
+export function showPhotoOverlay(imageUrl, pixel1, gps1, pixel2, gps2, imageWidth, imageHeight) {
+  clearPhotoOverlay();
+  if (!imageUrl || !pixel1 || !gps1 || !pixel2 || !gps2) return false;
+  const transform = createPixelToGpsTransform(pixel1, gps1, pixel2, gps2);
+  return showTransformedPhotoOverlay(imageUrl, transform, imageWidth, imageHeight);
+}
+
+/**
+ * Legacy fallback for records without a stored transform: stretches the image to the
+ * north-aligned bounding box, which is only exact when the calibration has no rotation.
+ */
 export function showBoundsPhotoOverlay(imageUrl, bounds) {
   clearPhotoOverlay();
   if (

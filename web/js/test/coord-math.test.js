@@ -6,6 +6,10 @@ import {
   formatCypherForPoi,
   mergeMapHistory,
   removeHistoryEntries,
+  createPixelToGpsTransform,
+  applyPixelToGpsTransform,
+  computeImageCornerLatLngs,
+  computeImageLayerMatrix,
   normalizeRotationDeg,
   computeRotatedDimensions,
 } from "../coord-math.js";
@@ -150,5 +154,82 @@ describe("normalizeRotationDeg & computeRotatedDimensions", () => {
     const rotated = computeRotatedDimensions(100, 100, 45);
     assert.equal(rotated.width, 141);
     assert.equal(rotated.height, 141);
+  });
+});
+
+describe("pixel → GPS similarity transform", () => {
+  // Stored transform + server bounds of a real transposed Gyoda town map (1024×461, ~2.86° rotation).
+  const GYODA_TRANSFORM = {
+    scale_rotate: [3.3329041247024106e-5, 1.6623929663464871e-6],
+    translation: [113.6384309929891, 35.72360788395655],
+    longitude_scale: 0.8119150378630919,
+  };
+  const GYODA_SERVER_BOUNDS = {
+    min_lat: 35.70824319594167,
+    max_lat: 35.725310174354085,
+    min_lon: 139.96345146171714,
+    max_lon: 140.0064304678534,
+  };
+
+  it("maps both calibration anchors exactly", () => {
+    const pixel1 = [190, 490];
+    const gps1 = [36.698, 137.833];
+    const pixel2 = [380, 120];
+    const gps2 = [36.7062, 137.8235];
+    const transform = createPixelToGpsTransform(pixel1, gps1, pixel2, gps2);
+    const mapped1 = applyPixelToGpsTransform(transform, pixel1);
+    const mapped2 = applyPixelToGpsTransform(transform, pixel2);
+    assert.ok(Math.abs(mapped1[0] - gps1[0]) < 1e-12 && Math.abs(mapped1[1] - gps1[1]) < 1e-12);
+    assert.ok(Math.abs(mapped2[0] - gps2[0]) < 1e-12 && Math.abs(mapped2[1] - gps2[1]) < 1e-12);
+  });
+
+  it("is isotropic in meters (no degree aspect-ratio skew)", () => {
+    const transform = createPixelToGpsTransform([0, 0], [35.7, 139.97], [100, 0], [35.7003, 139.9712]);
+    const origin = applyPixelToGpsTransform(transform, [0, 0]);
+    const east = applyPixelToGpsTransform(transform, [100, 0]);
+    const south = applyPixelToGpsTransform(transform, [0, 100]);
+    const metersPerDegLat = 111320;
+    const metersPerDegLon = 111320 * Math.cos((35.70015 * Math.PI) / 180);
+    const eastVector = [(east[1] - origin[1]) * metersPerDegLon, (east[0] - origin[0]) * metersPerDegLat];
+    const southVector = [(south[1] - origin[1]) * metersPerDegLon, (south[0] - origin[0]) * metersPerDegLat];
+    const eastLength = Math.hypot(...eastVector);
+    const southLength = Math.hypot(...southVector);
+    assert.ok(Math.abs(eastLength / southLength - 1) < 1e-3);
+    const dot = eastVector[0] * southVector[0] + eastVector[1] * southVector[1];
+    assert.ok(Math.abs(dot / (eastLength * southLength)) < 1e-3);
+  });
+
+  it("reproduces the Rust image_bounds corners for a stored transform", () => {
+    const corners = computeImageCornerLatLngs(GYODA_TRANSFORM, 1024, 461);
+    const latitudes = Object.values(corners).map((corner) => corner[0]);
+    const longitudes = Object.values(corners).map((corner) => corner[1]);
+    assert.ok(Math.abs(Math.min(...latitudes) - GYODA_SERVER_BOUNDS.min_lat) < 1e-12);
+    assert.ok(Math.abs(Math.max(...latitudes) - GYODA_SERVER_BOUNDS.max_lat) < 1e-12);
+    assert.ok(Math.abs(Math.min(...longitudes) - GYODA_SERVER_BOUNDS.min_lon) < 1e-12);
+    assert.ok(Math.abs(Math.max(...longitudes) - GYODA_SERVER_BOUNDS.max_lon) < 1e-12);
+  });
+
+  it("keeps the rotation instead of stretching to the bounding box", () => {
+    const corners = computeImageCornerLatLngs(GYODA_TRANSFORM, 1024, 461);
+    // The top edge is not horizontal: the top-right corner sits north of the top-left one.
+    assert.ok(corners.topRight[0] > corners.topLeft[0]);
+  });
+
+  it("rejects malformed transforms", () => {
+    assert.equal(applyPixelToGpsTransform(null, [0, 0]), null);
+    assert.equal(computeImageCornerLatLngs({ scale_rotate: [1, 0] }, 10, 10), null);
+    assert.equal(computeImageCornerLatLngs(GYODA_TRANSFORM, 0, 10), null);
+    assert.equal(createPixelToGpsTransform([1, 1], [35, 139], [1, 1], [35.1, 139.1]), null);
+  });
+
+  it("builds a CSS matrix that maps image corners onto projected points", () => {
+    const matrix = computeImageLayerMatrix({ x: 10, y: 20 }, { x: 110, y: 30 }, { x: 5, y: 70 }, 200, 100);
+    const project = ([pixelX, pixelY]) => [
+      matrix.a * pixelX + matrix.c * pixelY + matrix.e,
+      matrix.b * pixelX + matrix.d * pixelY + matrix.f,
+    ];
+    assert.deepEqual(project([0, 0]), [10, 20]);
+    assert.deepEqual(project([200, 0]), [110, 30]);
+    assert.deepEqual(project([0, 100]), [5, 70]);
   });
 });

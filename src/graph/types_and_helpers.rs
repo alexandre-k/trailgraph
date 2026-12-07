@@ -1294,6 +1294,35 @@ mod tests {
     use crate::classical::ExtractionMode;
 
     #[test]
+    fn similarity_transform_is_metric_isotropic_and_exact_at_anchors() {
+        let anchor1_pixel = (185.0, 300.0);
+        let anchor1_gps = (35.7195830, 139.9730083);
+        let anchor2_pixel = (1400.0, 265.0);
+        let anchor2_gps = (35.7199986, 139.9950461);
+        let transform = pixel_to_gps(anchor1_pixel, anchor1_gps, anchor2_pixel, anchor2_gps).unwrap();
+
+        let mapped1 = transform.apply(anchor1_pixel);
+        let mapped2 = transform.apply(anchor2_pixel);
+        assert!((mapped1.0 - anchor1_gps.0).abs() < 1e-12 && (mapped1.1 - anchor1_gps.1).abs() < 1e-12);
+        assert!((mapped2.0 - anchor2_gps.0).abs() < 1e-12 && (mapped2.1 - anchor2_gps.1).abs() < 1e-12);
+
+        // One image pixel step east and south must cover equal, perpendicular ground distances.
+        let origin = transform.apply((700.0, 280.0));
+        let east = transform.apply((800.0, 280.0));
+        let south = transform.apply((700.0, 380.0));
+        let east_meters = haversine(origin, east);
+        let south_meters = haversine(origin, south);
+        assert!((east_meters / south_meters - 1.0).abs() < 1e-3, "{east_meters} vs {south_meters}");
+        let diagonal_meters = haversine(east, south);
+        let pythagorean_meters = east_meters.hypot(south_meters);
+        assert!((diagonal_meters / pythagorean_meters - 1.0).abs() < 1e-3);
+        assert!((transform.meters_per_pixel() * 100.0 / east_meters - 1.0).abs() < 1e-2);
+
+        let round_trip = transform.inverse(transform.apply((512.0, 230.0)));
+        assert!((round_trip.0 - 512.0).abs() < 1e-6 && (round_trip.1 - 230.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn persists_merged_graph_with_snapped_pois_and_runs_shortest_path_cypher() {
         let database = Database::open(":memory:").expect("open in-memory RelateDB");
         let transform = pixel_to_gps(

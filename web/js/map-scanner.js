@@ -31,6 +31,7 @@ import {
   setUserPosition,
   showPhotoOverlay,
   showBoundsPhotoOverlay,
+  showTransformedPhotoOverlay,
 } from "./map-view.js";
 
 const MAX_WORKING_DIMENSION = 2048;
@@ -377,10 +378,17 @@ export async function runMapScan() {
   );
   if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
 
-  const overlayApplied =
-    resolvedImageUrl && scanJson.bounds
-      ? showBoundsPhotoOverlay(resolvedImageUrl, scanJson.bounds)
-      : false;
+  let overlayApplied = resolvedImageUrl
+    ? showTransformedPhotoOverlay(
+        resolvedImageUrl,
+        scanJson.transform,
+        scanJson.image_width,
+        scanJson.image_height,
+      )
+    : false;
+  if (!overlayApplied && resolvedImageUrl && scanJson.bounds) {
+    overlayApplied = showBoundsPhotoOverlay(resolvedImageUrl, scanJson.bounds);
+  }
   if (!overlayApplied && appState.photoPinPixels[0] && anchorGps1 && appState.photoPinPixels[1] && anchorGps2) {
     showPhotoOverlay(
       img.src,

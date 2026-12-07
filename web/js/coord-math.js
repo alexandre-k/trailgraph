@@ -179,3 +179,93 @@ export function computeRotatedDimensions(width, height, degrees) {
     height: Math.max(1, Math.round(width * absSin + height * absCos)),
   };
 }
+
+function complexMultiply(left, right) {
+  return [
+    left[0] * right[0] - left[1] * right[1],
+    left[0] * right[1] + left[1] * right[0],
+  ];
+}
+
+function complexDivide(numerator, denominator) {
+  const normSquared =
+    denominator[0] * denominator[0] + denominator[1] * denominator[1];
+  if (normSquared === 0) return [0, 0];
+  return [
+    (numerator[0] * denominator[0] + numerator[1] * denominator[1]) / normSquared,
+    (numerator[1] * denominator[0] - numerator[0] * denominator[1]) / normSquared,
+  ];
+}
+
+function readPairField(value) {
+  if (Array.isArray(value) && value.length >= 2) return [Number(value[0]), Number(value[1])];
+  if (value && typeof value === "object" && "0" in value && "1" in value) {
+    return [Number(value[0]), Number(value[1])];
+  }
+  return null;
+}
+
+/**
+ * Two-anchor similarity transform from image pixels to GPS, built in the same
+ * locally conformal plane as the Rust `pixel_to_gps` (east = lon·cos(meanLat), north = lat),
+ * and returned in the Rust `AffineTransform` JSON shape.
+ */
+export function createPixelToGpsTransform(pixelAnchor1, gpsAnchor1, pixelAnchor2, gpsAnchor2) {
+  const longitudeScale = Math.max(
+    Math.cos((((gpsAnchor1[0] + gpsAnchor2[0]) / 2) * Math.PI) / 180),
+    1e-4,
+  );
+  const pixel1 = [pixelAnchor1[0], -pixelAnchor1[1]];
+  const pixel2 = [pixelAnchor2[0], -pixelAnchor2[1]];
+  if (Math.hypot(pixel2[0] - pixel1[0], pixel2[1] - pixel1[1]) < 1e-3) return null;
+  const world1 = [gpsAnchor1[1] * longitudeScale, gpsAnchor1[0]];
+  const world2 = [gpsAnchor2[1] * longitudeScale, gpsAnchor2[0]];
+  const scaleRotate = complexDivide(
+    [world2[0] - world1[0], world2[1] - world1[1]],
+    [pixel2[0] - pixel1[0], pixel2[1] - pixel1[1]],
+  );
+  const scaledPixel1 = complexMultiply(scaleRotate, pixel1);
+  return {
+    scale_rotate: scaleRotate,
+    translation: [world1[0] - scaledPixel1[0], world1[1] - scaledPixel1[1]],
+    longitude_scale: longitudeScale,
+  };
+}
+
+/** Apply a Rust-shaped `AffineTransform` JSON to image pixel `[x, y]`, returning `[lat, lon]`. */
+export function applyPixelToGpsTransform(transform, pixel) {
+  if (!transform) return null;
+  const scaleRotate = readPairField(transform.scale_rotate);
+  const translation = readPairField(transform.translation);
+  const longitudeScale = Number(transform.longitude_scale);
+  if (!scaleRotate || !translation || !(longitudeScale > 0)) return null;
+  const world = complexMultiply(scaleRotate, [pixel[0], -pixel[1]]);
+  return [world[1] + translation[1], (world[0] + translation[0]) / longitudeScale];
+}
+
+/** GPS positions of an image's corners under `transform`, or `null` when invalid. */
+export function computeImageCornerLatLngs(transform, imageWidth, imageHeight) {
+  if (!(imageWidth > 0 && imageHeight > 0)) return null;
+  const topLeft = applyPixelToGpsTransform(transform, [0, 0]);
+  const topRight = applyPixelToGpsTransform(transform, [imageWidth, 0]);
+  const bottomLeft = applyPixelToGpsTransform(transform, [0, imageHeight]);
+  const bottomRight = applyPixelToGpsTransform(transform, [imageWidth, imageHeight]);
+  const corners = [topLeft, topRight, bottomLeft, bottomRight];
+  if (corners.some((corner) => !corner || !corner.every(Number.isFinite))) return null;
+  return { topLeft, topRight, bottomLeft, bottomRight };
+}
+
+/**
+ * Affine map from image pixels onto screen/layer pixels given the projected
+ * top-left, top-right, and bottom-left corners; returns CSS `matrix()` coefficients.
+ */
+export function computeImageLayerMatrix(topLeftPoint, topRightPoint, bottomLeftPoint, imageWidth, imageHeight) {
+  return {
+    a: (topRightPoint.x - topLeftPoint.x) / imageWidth,
+    b: (topRightPoint.y - topLeftPoint.y) / imageWidth,
+    c: (bottomLeftPoint.x - topLeftPoint.x) / imageHeight,
+    d: (bottomLeftPoint.y - topLeftPoint.y) / imageHeight,
+    e: topLeftPoint.x,
+    f: topLeftPoint.y,
+  };
+}

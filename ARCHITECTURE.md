@@ -54,10 +54,11 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
 ### Frontend & Build Scripts (`web/`, `scripts/`)
 - `web/index.html`: Tailwind dark-slate UI, Leaflet map viewport, transposition modal, History sheet, and interactive Cypher drawer.
 - `web/js/state.js`: Shared `appState`, `API_BASE` (`localStorage.tg_api`), and `HISTORY_STORAGE_KEY` (`"trailgraph_map_history_v2"`).
-- `web/js/coord-math.js`: Coordinate/URL parser, crosshair projection math, `normalizeHistoryTimestamp`, `mergeMapHistory`.
+- `web/js/coord-math.js`: Coordinate/URL parser, crosshair projection math, pixel→GPS similarity transform (`createPixelToGpsTransform`, `applyPixelToGpsTransform`, `computeImageCornerLatLngs`, `computeImageLayerMatrix`), `normalizeHistoryTimestamp`, `mergeMapHistory`.
 - `web/js/cypher-helpers.js`: Pure Cypher preset builders (`isRefreshPoisCypher`, `isRouteFromGpsCypher`, `injectUserGpsParams`, `buildCreatePoiCypher`, `updateCreatePoiCoordinatesInQuery`, `buildRouteFromGpsCypher`, `buildShortestPathCypher`) and path/route coordinate extraction (`extractCypherRouteFromResult`).
 - `web/js/location-mode.js`: Pure user-position state machine (`LOCATION_MODES`: `live_gps` | `manual_unlocked` | `manual_locked`) with `nextModeForLocationPill`, `nextModeForLockToggle`, `shouldMapTapMoveUser`, `shouldAcceptGpsFix`.
-- `web/js/map-view.js`: Leaflet satellite/street layers, live puck with dashed placement ring (`setPlacementIndicator`), `showPhotoOverlay`, `showBoundsPhotoOverlay`.
+- `web/js/affine-image-overlay.js`: `AffineImageOverlay` Leaflet layer (rotated, uniformly scaled photo placed by three projected corners).
+- `web/js/map-view.js`: Leaflet satellite/street layers, live puck with dashed placement ring (`setPlacementIndicator`), `showTransformedPhotoOverlay` (exact affine overlay), `showPhotoOverlay`, legacy `showBoundsPhotoOverlay`.
 - `web/js/calibration-ui.js`: Two-pin pan/zoom calibration viewer and smart GPS paste controls.
 - `web/js/map-scanner.js`: Encodes photo + anchors + map name/type and submits `POST /api/maps`.
 - `web/js/graph-api.js`: Route fetching/rendering (dashed lifts/bridges, POI popups, difficulty/step-free filters), `fetchMapDetail`, `executeMapCypher` (auto-injecting `user_lat`/`user_lon` from `appState.userPosition`), `refreshMapPois`, `renderCypherResults`, and two-layer glowing route polyline rendering (`renderGlowingCypherRoute`).
@@ -105,6 +106,12 @@ curl -fsS -X POST http://127.0.0.1:3033/api/maps/<map_id>/cypher \
   -H "Content-Type: application/json" \
   -d '{"query":"CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)","params":{"user_lat":35.7175,"user_lon":139.9760,"target_poi_name":"イオンモール船橋"}}'
 ```
+
+## Overlay & Transform Alignment Audit
+
+- **Similarity transform (`pixel_to_gps` in `src/graph/types_and_helpers.rs`, `createPixelToGpsTransform` in `web/js/coord-math.js`)**: the complex-plane fit runs in a locally conformal plane, `east = lon · cos(mean anchor lat)` and `north = lat`, so one pixel covers the same distance east and south, and rotation and scale are metric rather than raw degrees. It maps both anchors exactly. Over a ~4 km town map, `cos(lat)` varies by about 0.02% and Web Mercator departs from linear latitude by under 0.1 m, which is negligible. This is pinned by `similarity_transform_is_metric_isotropic_and_exact_at_anchors` and the `pixel → GPS similarity transform` JS tests.
+- **Overlay bug (fixed)**: saved and freshly transposed photos used to be drawn with `L.imageOverlay(url, bounds)` over the north-aligned bounding box of the four transformed corners. Any calibration rotation was dropped, and the image was stretched to fill the larger box. On `map-1796617019-2` (2.86° rotation, 3.7 m/px), that misplaced imagery by up to 189 m (78 m on average) against the extracted nodes. Overlays now use `AffineImageOverlay` (`web/js/affine-image-overlay.js`). It projects the top-left, top-right, and bottom-left corners through the stored `transform` (`GET /api/maps/{id}` → `transform`, `image_width`, `image_height`) and positions the `<img>` with a CSS `matrix()` in Leaflet layer pixels, recomputed on zoom, view reset, and zoom animation. `showBoundsPhotoOverlay` remains only as a fallback for records without a transform.
+- **Remaining discrepancy**: a two-point similarity can only fix translation, rotation, and one uniform scale. Once the overlay is exact, any remaining offset between drawn roads or arcs and satellite imagery comes from the brochure itself: hand-drawn, non-uniform, perspective-distorted artwork. It grows with distance from the two anchors, so put the anchors far apart, ideally on opposite sides of the area you care about.
 
 ## Mathematical Guides
 - [MATH_FOR_10YO.md](docs/MATH_FOR_10YO.md) — Intuitive visual analogies.

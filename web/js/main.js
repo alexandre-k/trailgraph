@@ -20,6 +20,7 @@ import {
   setPlacementIndicator,
   setUserPosition,
   showBoundsPhotoOverlay,
+  showTransformedPhotoOverlay,
   clearPhotoOverlay,
 } from "./map-view.js";
 import {
@@ -666,7 +667,15 @@ async function selectHistoryItem(item) {
     const center = [detail.bounds.center_lat, detail.bounds.center_lon];
     setUserPositionWithSync(center);
     if (detail.image_url) {
-      showBoundsPhotoOverlay(API_BASE + detail.image_url, detail.bounds);
+      const placedExactly = showTransformedPhotoOverlay(
+        API_BASE + detail.image_url,
+        detail.transform,
+        detail.image_width,
+        detail.image_height,
+      );
+      if (!placedExactly) {
+        showBoundsPhotoOverlay(API_BASE + detail.image_url, detail.bounds);
+      }
     } else {
       clearPhotoOverlay();
       map.setView(center, 16);
