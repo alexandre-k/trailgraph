@@ -25,7 +25,7 @@
   - Smoke-test `CALL trailgraph.refresh_pois()` against a live `llama-server` running `gemma-3-12b-it-Q4_K_M.gguf` on `http://127.0.0.1:9931/v1/chat/completions` using the Funabashi board image.
 
 - **Frontend (`web/`) & Packaging (`dist/`, Capacitor)**:
-  - `web/index.html` and ES modules under `web/js/` support map upload with name/type, two-pin GPS transposition, difficulty/step-free route filtering, bounds-based photo overlays, History reload from RelateDB, interactive Cypher query execution with auto-injected `$user_lat`/`$user_lon`, quick-action presets (`GPS → POI`, `Refresh VLM POIs`, `Create POI` with map-click coordinate picking, `Shortest Path` A-to-B), and two-layer glowing Leaflet route highlighting with pulse markers.
+  - `web/index.html` and ES modules under `web/js/` support map upload with name/type, off-screen `<canvas>` North-up image rotation (`↺ 90°`, `↻ 90°`, `-180°..+180°` slider, `Reset`, auto-clearing stale control pins), two-pin GPS transposition, difficulty/step-free route filtering, bounds-based photo overlays, History reload from RelateDB, mobile `100dvh` flex layout with safe-area-aware bottom Cypher bar (`#bottom-cypher-bar`), interactive Cypher query execution with auto-injected `$user_lat`/`$user_lon`, quick-action presets (`GPS → POI`, `Refresh VLM POIs`, `Create POI` with map-click coordinate picking, `Shortest Path` A-to-B), and two-layer glowing Leaflet route highlighting with pulse markers.
   - `scripts/build-web.mjs` builds `dist/` cleanly (`npm run build`).
   - `npx cap add android` and `npx cap sync android` succeed and populate `android/`; Gradle APK compilation requires JDK 17/21 rather than the container's OpenJDK 25 (`Unsupported class file major version 69`).
 

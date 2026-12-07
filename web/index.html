@@ -48,8 +48,30 @@
       display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
       box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
     }
-    html, body { margin: 0; height: 100%; background: #0F172A; color: #F8FAFC; font-family: Inter, system-ui, sans-serif; }
-    #main-map { position: absolute; inset: 0; z-index: 0; }
+    html, body { margin: 0; height: 100%; background: #0F172A; color: #F8FAFC; font-family: Inter, system-ui, sans-serif; overflow: hidden; }
+    #main-view {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+      max-height: 100dvh;
+      width: 100%;
+      overflow: hidden;
+      position: relative;
+    }
+    #main-map {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      z-index: 0;
+    }
+    #bottom-cypher-bar {
+      position: relative;
+      z-index: 1000;
+      flex-shrink: 0;
+      padding: 8px 12px max(8px, env(safe-area-inset-bottom)) 12px;
+    }
     .leaflet-control-attribution { font-size: 9px !important; background: rgba(15,23,42,0.75) !important; color: #94A3B8 !important; }
     .leaflet-control-attribution a { color: #CBD5E1 !important; }
     .puck {
@@ -98,8 +120,8 @@
 </head>
 <body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
 
-  <div id="main-view" class="relative min-h-screen flex flex-col bg-slate-deep w-full overflow-hidden">
-    <div id="main-map" class="absolute inset-0"></div>
+  <div id="main-view" class="bg-slate-deep">
+    <div id="main-map"></div>
 
     <header class="absolute top-3 left-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-none">
       <div class="px-2.5 py-2 rounded-xl bg-slate-deep/90 backdrop-blur-md border border-slate-border flex items-center justify-between gap-2 shadow-lg pointer-events-auto">
@@ -139,8 +161,8 @@
       </div>
     </header>
 
-    <div class="absolute bottom-4 left-3 right-3 z-[1000] flex flex-col gap-2 pointer-events-none">
-      <div id="cypher-drawer" class="hidden p-3 rounded-xl bg-slate-deep/95 backdrop-blur-md border border-slate-border shadow-2xl flex flex-col gap-2 pointer-events-auto max-h-[55vh] overflow-y-auto">
+    <div id="bottom-cypher-bar" class="bg-slate-deep/95 backdrop-blur-md border-t border-slate-border flex flex-col gap-2">
+      <div id="cypher-drawer" class="hidden p-3 rounded-xl bg-slate-deep/95 backdrop-blur-md border border-slate-border shadow-2xl flex flex-col gap-2 pointer-events-auto max-h-[45dvh] overflow-y-auto">
         <div class="flex items-center justify-between gap-2">
           <span class="font-label text-label-sm text-ink-secondary">RelateDB Cypher Query</span>
           <div class="flex items-center gap-1.5">
@@ -194,7 +216,7 @@
     </div>
   </div>
 
-  <div id="transpose-view" class="fixed inset-0 z-[2000] min-h-screen flex-col justify-between bg-slate-deep w-full overflow-y-auto">
+  <div id="transpose-view" class="fixed inset-0 z-[2000] h-[100dvh] max-h-[100dvh] flex-col justify-between bg-slate-deep w-full overflow-y-auto">
     <div class="flex flex-col flex-1">
       <header class="px-4 py-3 bg-slate-surface border-b border-slate-border flex items-center justify-between gap-2 sticky top-0 z-10">
         <div class="flex items-center gap-2">
@@ -283,6 +305,25 @@
               <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
             </div>
           </div>
+          <div id="photo-rotation-controls" class="p-2 rounded-xl bg-slate-surface border border-slate-border flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5">
+                <span class="material-symbols-outlined text-[15px] text-accent-cyan" aria-hidden="true">explore</span>
+                <span class="font-label text-label-sm text-ink-primary">North / Rotate</span>
+                <span id="photo-rotation-readout" class="font-mono text-mono-sm text-accent-cyan">0°</span>
+              </div>
+              <div class="flex items-center gap-1">
+                <button id="btn-rotate-ccw" type="button" title="Rotate 90° counter-clockwise" class="px-2 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-ink-primary font-label text-label-sm">↺ 90°</button>
+                <button id="btn-rotate-cw" type="button" title="Rotate 90° clockwise" class="px-2 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-ink-primary font-label text-label-sm">↻ 90°</button>
+                <button id="btn-rotate-reset" type="button" title="Reset rotation to 0°" class="px-2 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-ink-muted hover:text-ink-primary font-label text-label-sm">Reset</button>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-mono-sm text-ink-muted">-180°</span>
+              <input id="photo-rotation-slider" type="range" min="-180" max="180" step="1" value="0" aria-label="Fine map rotation angle" class="flex-1 h-1.5 bg-slate-deep rounded-lg appearance-none cursor-pointer accent-accent-cyan" />
+              <span class="font-mono text-mono-sm text-ink-muted">+180°</span>
+            </div>
+          </div>
           <button id="btn-set-photo-pin" type="button" class="w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-route-orange/60 hover:border-route-orange text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors">
             <span class="material-symbols-outlined text-[16px] text-route-orange">my_location</span>
             <span id="btn-set-photo-label">Set Pin 1 Here</span>
@@ -353,7 +394,7 @@
       </section>
     </div>
 
-    <footer class="px-3 py-3 bg-slate-surface border-t border-slate-border flex flex-col gap-2 sticky bottom-0">
+    <footer class="px-3 py-3 bg-slate-surface border-t border-slate-border flex flex-col gap-2 sticky bottom-0" style="padding-bottom: max(12px, env(safe-area-inset-bottom));">
       <button id="btn-transpose-submit" type="button" class="w-full min-h-11 px-4 py-2.5 rounded-xl bg-route-orange text-slate-deep font-label text-label-lg hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5">
         <span id="transpose-label">Transpose Map</span>
         <span aria-hidden="true">→</span>

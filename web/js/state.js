@@ -72,6 +72,10 @@ export const appState = {
   activeHistoryId: null,
   activePhotoPin: 1,
   activeSatPin: 2,
+  originalPhotoDataUrl: null,
+  originalPhotoName: "",
+  photoRotationDeg: 0,
+  rotatedPreviewObjectUrl: null,
 };
 
 export function setScanMessage(text) {

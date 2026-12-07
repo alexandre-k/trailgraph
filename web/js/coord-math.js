@@ -152,3 +152,22 @@ export function mergeMapHistory(localItems, remoteItems) {
     (left, right) => (right.timestamp || 0) - (left.timestamp || 0),
   );
 }
+
+export function normalizeRotationDeg(degrees) {
+  if (!Number.isFinite(degrees)) return 0;
+  let normalized = ((((degrees + 180) % 360) + 360) % 360) - 180;
+  if (Object.is(normalized, -0)) normalized = 0;
+  if (degrees > 0 && normalized === -180) return 180;
+  return normalized;
+}
+
+export function computeRotatedDimensions(width, height, degrees) {
+  if (!(width > 0 && height > 0)) return { width: 0, height: 0 };
+  const radians = (normalizeRotationDeg(degrees) * Math.PI) / 180;
+  const absCos = Math.abs(Math.cos(radians));
+  const absSin = Math.abs(Math.sin(radians));
+  return {
+    width: Math.max(1, Math.round(width * absCos + height * absSin)),
+    height: Math.max(1, Math.round(width * absSin + height * absCos)),
+  };
+}

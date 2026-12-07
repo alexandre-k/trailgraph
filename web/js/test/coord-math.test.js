@@ -5,6 +5,8 @@ import {
   centerCrosshairToImagePixels,
   formatCypherForPoi,
   mergeMapHistory,
+  normalizeRotationDeg,
+  computeRotatedDimensions,
 } from "../coord-math.js";
 
 describe("parseCoordinateText", () => {
@@ -102,5 +104,29 @@ describe("mergeMapHistory", () => {
     assert.equal(merged[0].mapType, "ski");
     assert.equal(merged[0].poiCount, 8);
     assert.equal(merged[0].bounds.min_lat, 36.69);
+  });
+});
+
+describe("normalizeRotationDeg & computeRotatedDimensions", () => {
+  it("normalizes angles into [-180, 180]", () => {
+    assert.equal(normalizeRotationDeg(0), 0);
+    assert.equal(normalizeRotationDeg(90), 90);
+    assert.equal(normalizeRotationDeg(270), -90);
+    assert.equal(normalizeRotationDeg(-270), 90);
+    assert.equal(normalizeRotationDeg(180), 180);
+    assert.equal(normalizeRotationDeg(-180), -180);
+  });
+
+  it("swaps width and height for +/-90 degree rotations", () => {
+    assert.deepEqual(computeRotatedDimensions(800, 600, 0), { width: 800, height: 600 });
+    assert.deepEqual(computeRotatedDimensions(800, 600, 90), { width: 600, height: 800 });
+    assert.deepEqual(computeRotatedDimensions(800, 600, -90), { width: 600, height: 800 });
+    assert.deepEqual(computeRotatedDimensions(800, 600, 180), { width: 800, height: 600 });
+  });
+
+  it("expands bounding box for diagonal rotations", () => {
+    const rotated = computeRotatedDimensions(100, 100, 45);
+    assert.equal(rotated.width, 141);
+    assert.equal(rotated.height, 141);
   });
 });

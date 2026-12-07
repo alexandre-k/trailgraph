@@ -20,13 +20,196 @@ import {
   updatePinSummaries,
   updateCalibrationStatus,
   closeTransposeView,
+  setPhotoActivePin,
 } from "./calibration-ui.js";
+import {
+  normalizeRotationDeg,
+  computeRotatedDimensions,
+} from "./coord-math.js";
 import {
   map,
   setUserPosition,
   showPhotoOverlay,
   showBoundsPhotoOverlay,
 } from "./map-view.js";
+
+const MAX_WORKING_DIMENSION = 2048;
+let cachedOriginalImage = null;
+let cachedOriginalSrc = null;
+let rotationRenderSeq = 0;
+
+function clearPhotoControlPins(notifyIfCleared) {
+  const hadPins = Boolean(
+    appState.photoPinPixels[0] || appState.photoPinPixels[1],
+  );
+  appState.photoPinPixels[0] = null;
+  appState.photoPinPixels[1] = null;
+  ["photo-pin1-marker", "photo-pin2-marker"].forEach((id) => {
+    const marker = $(id);
+    if (marker) marker.classList.add("hidden");
+  });
+  updatePinSummaries();
+  updateCalibrationStatus();
+  setPhotoActivePin(1);
+  if (notifyIfCleared && hadPins) {
+    setScanMessage("Image rotated — re-place photo pins");
+  }
+}
+
+export function syncRotationControlsUi(degrees) {
+  const slider = $("photo-rotation-slider");
+  if (slider) slider.value = String(degrees);
+  const readout = $("photo-rotation-readout");
+  if (readout) {
+    readout.textContent = (degrees > 0 ? "+" : "") + degrees + "°";
+  }
+}
+
+export function revokeRotatedPreviewUrl() {
+  if (appState.rotatedPreviewObjectUrl) {
+    URL.revokeObjectURL(appState.rotatedPreviewObjectUrl);
+    appState.rotatedPreviewObjectUrl = null;
+  }
+}
+
+function updatePhotoStatusReadout(img) {
+  const status = $("photo-status");
+  if (!status || !img || !img.naturalWidth) return;
+  const angle = appState.photoRotationDeg || 0;
+  const angleTag = angle !== 0 ? " · " + (angle > 0 ? "+" : "") + angle + "°" : "";
+  status.textContent =
+    img.naturalWidth +
+    "x" +
+    img.naturalHeight +
+    angleTag +
+    " · " +
+    (appState.originalPhotoName || "image");
+  status.classList.add("text-gps-emerald");
+}
+
+function loadOriginalImageElement(dataUrl) {
+  if (cachedOriginalImage && cachedOriginalSrc === dataUrl) {
+    return Promise.resolve(cachedOriginalImage);
+  }
+  return new Promise((resolve, reject) => {
+    const sourceImg = new Image();
+    sourceImg.onload = () => {
+      cachedOriginalImage = sourceImg;
+      cachedOriginalSrc = dataUrl;
+      resolve(sourceImg);
+    };
+    sourceImg.onerror = reject;
+    sourceImg.src = dataUrl;
+  });
+}
+
+export async function applyPhotoRotation(rawDegrees, options = {}) {
+  const degrees = normalizeRotationDeg(rawDegrees);
+  const angleChanged = degrees !== appState.photoRotationDeg;
+  appState.photoRotationDeg = degrees;
+  syncRotationControlsUi(degrees);
+
+  if (!appState.originalPhotoDataUrl) return;
+
+  if (angleChanged || options.forceClearPins) {
+    clearPhotoControlPins(!options.silent);
+    if (typeof options.onResetViewer === "function") {
+      options.onResetViewer();
+    }
+  }
+
+  const renderSeq = ++rotationRenderSeq;
+  const img = $("calib-photo-img");
+  if (!img) return;
+
+  if (degrees === 0) {
+    revokeRotatedPreviewUrl();
+    img.onload = () => {
+      img.classList.remove("hidden");
+      img.style.display = "block";
+      updatePhotoStatusReadout(img);
+      const loupeImg = $("photo-loupe-img");
+      if (loupeImg) {
+        loupeImg.style.backgroundImage = "url('" + img.src + "')";
+      }
+      if (typeof options.onImageReady === "function") {
+        options.onImageReady(img.src);
+      }
+    };
+    img.src = appState.originalPhotoDataUrl;
+    return;
+  }
+
+  let sourceImg;
+  try {
+    sourceImg = await loadOriginalImageElement(appState.originalPhotoDataUrl);
+  } catch {
+    setScanMessage("Failed to decode image for rotation");
+    return;
+  }
+  if (renderSeq !== rotationRenderSeq) return;
+
+  const origW = sourceImg.naturalWidth;
+  const origH = sourceImg.naturalHeight;
+  const downscale = Math.min(1, MAX_WORKING_DIMENSION / Math.max(origW, origH));
+  const drawW = Math.max(1, Math.round(origW * downscale));
+  const drawH = Math.max(1, Math.round(origH * downscale));
+  const { width: rotatedW, height: rotatedH } = computeRotatedDimensions(
+    drawW,
+    drawH,
+    degrees,
+  );
+
+  const canvas = document.createElement("canvas");
+  canvas.width = rotatedW;
+  canvas.height = rotatedH;
+  const canvasContext = canvas.getContext("2d");
+  canvasContext.fillStyle = "#0F172A";
+  canvasContext.fillRect(0, 0, rotatedW, rotatedH);
+  canvasContext.translate(rotatedW / 2, rotatedH / 2);
+  canvasContext.rotate((degrees * Math.PI) / 180);
+  canvasContext.drawImage(sourceImg, -drawW / 2, -drawH / 2, drawW, drawH);
+
+  const applyRotatedUrl = (nextUrl, isObjectUrl) => {
+    if (renderSeq !== rotationRenderSeq) {
+      if (isObjectUrl) URL.revokeObjectURL(nextUrl);
+      return;
+    }
+    revokeRotatedPreviewUrl();
+    if (isObjectUrl) {
+      appState.rotatedPreviewObjectUrl = nextUrl;
+    }
+    img.onload = () => {
+      img.classList.remove("hidden");
+      img.style.display = "block";
+      updatePhotoStatusReadout(img);
+      const loupeImg = $("photo-loupe-img");
+      if (loupeImg) {
+        loupeImg.style.backgroundImage = "url('" + nextUrl + "')";
+      }
+      if (typeof options.onImageReady === "function") {
+        options.onImageReady(nextUrl);
+      }
+    };
+    img.src = nextUrl;
+  };
+
+  if (typeof canvas.toBlob === "function") {
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          applyRotatedUrl(canvas.toDataURL("image/jpeg", 0.92), false);
+          return;
+        }
+        applyRotatedUrl(URL.createObjectURL(blob), true);
+      },
+      "image/jpeg",
+      0.92,
+    );
+  } else {
+    applyRotatedUrl(canvas.toDataURL("image/jpeg", 0.92), false);
+  }
+}
 
 export function loadPhotoFile(file) {
   if (!file || !file.type.startsWith("image/")) {
@@ -35,28 +218,14 @@ export function loadPhotoFile(file) {
   }
   const reader = new FileReader();
   reader.onload = () => {
-    const img = $("calib-photo-img");
-    if (!img) return;
-    img.onload = () => {
-      img.classList.remove("hidden");
-      img.style.display = "block";
-      const status = $("photo-status");
-      if (status) {
-        status.textContent =
-          img.naturalWidth + "x" + img.naturalHeight + " · " + (file.name || "image");
-        status.classList.add("text-gps-emerald");
-      }
-      appState.photoPinPixels[0] = null;
-      appState.photoPinPixels[1] = null;
-      ["photo-pin1-marker", "photo-pin2-marker"].forEach((id) => {
-        const m = $(id);
-        if (m) m.classList.add("hidden");
-      });
-      updateCalibrationStatus();
-      const loupeImg = $("photo-loupe-img");
-      if (loupeImg) loupeImg.style.backgroundImage = "url('" + img.src + "')";
-    };
-    img.src = reader.result;
+    revokeRotatedPreviewUrl();
+    cachedOriginalImage = null;
+    cachedOriginalSrc = null;
+    appState.originalPhotoDataUrl = reader.result;
+    appState.originalPhotoName = file.name || "image";
+    appState.photoRotationDeg = 0;
+    syncRotationControlsUi(0);
+    applyPhotoRotation(0, { forceClearPins: true, silent: true });
   };
   reader.readAsDataURL(file);
 }

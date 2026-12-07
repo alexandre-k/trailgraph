@@ -38,7 +38,13 @@ import {
   updateCalibrationStatus,
   viewportCenterToImagePixels,
 } from "./calibration-ui.js";
-import { runMapScan, loadPhotoFile } from "./map-scanner.js";
+import {
+  runMapScan,
+  loadPhotoFile,
+  applyPhotoRotation,
+  syncRotationControlsUi,
+  revokeRotatedPreviewUrl,
+} from "./map-scanner.js";
 import { mergeMapHistory } from "./coord-math.js";
 import {
   buildCreatePoiCypher,
@@ -135,6 +141,7 @@ function wireCypherDrawer() {
       const hidden = drawer.classList.toggle("hidden");
       if (toggleText) toggleText.textContent = hidden ? "Cypher ▸" : "Cypher ▾";
       toggleBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
+      requestAnimationFrame(() => map.invalidateSize());
     };
   }
   if (cypherInput) {
@@ -595,6 +602,11 @@ function wireCalibration() {
         img.removeAttribute("src");
         img.classList.add("hidden");
       }
+      revokeRotatedPreviewUrl();
+      appState.originalPhotoDataUrl = null;
+      appState.originalPhotoName = "";
+      appState.photoRotationDeg = 0;
+      syncRotationControlsUi(0);
       if ($("photo-status")) $("photo-status").textContent = "No image yet";
       if ($("pin1-smart")) $("pin1-smart").value = "";
       if ($("pin2-smart")) $("pin2-smart").value = "";
@@ -607,6 +619,37 @@ function wireCalibration() {
       updatePinSummaries();
       setPhotoActivePin(1);
     };
+
+  const rotatePhoto = (nextDegrees) => {
+    applyPhotoRotation(nextDegrees, {
+      onResetViewer: () => {
+        if (photoViewer) photoViewer.reset();
+      },
+      onImageReady: () => {
+        if (photoViewer) photoViewer.refreshLoupe();
+      },
+    });
+  };
+  const rotateCcwBtn = $("btn-rotate-ccw");
+  if (rotateCcwBtn) {
+    rotateCcwBtn.onclick = () =>
+      rotatePhoto((appState.photoRotationDeg || 0) - 90);
+  }
+  const rotateCwBtn = $("btn-rotate-cw");
+  if (rotateCwBtn) {
+    rotateCwBtn.onclick = () =>
+      rotatePhoto((appState.photoRotationDeg || 0) + 90);
+  }
+  const rotateResetBtn = $("btn-rotate-reset");
+  if (rotateResetBtn) {
+    rotateResetBtn.onclick = () => rotatePhoto(0);
+  }
+  const rotateSlider = $("photo-rotation-slider");
+  if (rotateSlider) {
+    rotateSlider.oninput = () => {
+      rotatePhoto(parseFloat(rotateSlider.value));
+    };
+  }
 
   const fileIn = $("file-in");
   if (fileIn)
