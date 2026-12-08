@@ -731,25 +731,30 @@ pub fn normalize_plan_value(
 pub fn build_poi_extraction_prompt() -> &'static str {
     r##"Analyze this physical map image and return ONLY a single valid JSON object (no markdown fences or commentary).
 
-Scan the map systematically from top-left to bottom-right and extract EVERY visible named place, landmark, building, station, stop, and numbered marker—not just numbered stamp-rally pins.
+Scan the drawn map artwork systematically from top-left to bottom-right and list every named place whose label you can actually read inside the map: landmarks, buildings, plazas, facilities, stations, stops, entrances, parking lots, toilets and numbered markers.
+
+Only use text printed inside the map artwork:
+- Skip the map's title or header banner (e.g., 県立行田公園 案内図, "Guide Map"), area/date notes, the compass rose and scale bar, the legend box, and any facility summary table or list printed beside the map (e.g., 施設概要: columns of facility names with areas or counts).
+- Ignore outer brochure/flyer margin text outside the map frame (e.g., 営業時間, opening hours, phone numbers, vertical side disclaimers).
+- Never invent POIs: output numbered pins only when numbered pin icons are printed on the map, and never fill a regular grid of guessed positions. Leave out labels you cannot read.
+- When the same label is printed at several places on the map, output one entry per printed place.
 
 Classify each POI using one of these exact categories:
-- "park": Parks and plazas (e.g., 公園, 広場 such as 行田公園, 長津川ふれあい広場, 北本町公園)
+- "park": Parks, plazas, lawns and gardens (e.g., 公園, 広場, 芝生広場, 日本庭園, 行田公園, 長津川ふれあい広場)
 - "mall": Shopping malls (e.g., イオンモール, イオンモール船橋)
-- "store": Supermarkets, drugstores, home centers, and shops often marked with a ● dot (e.g., DCM, ベルク, ヨークフーズ, スギ薬局, マツモトキヨシ, 生鮮市場TOP, マックスバリュ, ヤマダ電機)
+- "store": Supermarkets, drugstores, home centers, kiosks and shops often marked with a ● dot (e.g., DCM, ベルク, スギ薬局, マツモトキヨシ)
 - "station": Train stations in rectangular boxes (e.g., 新船橋駅, 塚田駅)
 - "hospital": Hospitals (e.g., 船橋総合病院)
-- "school": Elementary and junior high schools (e.g., 塚田南小学校, 船橋中学校, 八栄小学校)
+- "school": Elementary and junior high schools (e.g., 塚田南小学校, 船橋中学校)
 - "shrine": Shrines and temples (e.g., 諏訪稲荷神社, 夏見日枝神社)
 - "bath": Public baths / onsen (e.g., 湯楽の里)
-- "bus_stop": Bus stops marked with ⚲ (e.g., 夏見台団地, 七軒家, 夏見北, 二軒家, 八栄小学校入口)
-- "landmark": Museums and historic sites (e.g., 飛ノ台史跡公園博物館)
-- "pin": Numbered stamp-rally checkpoint pins (e.g., 1, 2, 3, 4, 5, 6) or general map pins
+- "bus_stop": Bus stops marked with ⚲ (e.g., 夏見台団地, 七軒家)
+- "landmark": Museums, historic sites and park facilities: parking (駐車場), toilets (便所, トイレ, WC), shelters (四阿), offices (管理事務所), observation decks (展望台), entrances (入口), bridges (歩道橋)
+- "pin": Numbered stamp-rally checkpoint pins (e.g., 1, 2, 3) printed on the map, or the you-are-here marker (現在位置)
 
 Coordinate rules:
-- Output normalized integer [x, y] coordinates on a 0..=1000 scale where [0, 0] is the top-left corner of the image and [1000, 1000] is the bottom-right corner.
-- Place [x, y] at the CENTER of the building footprint, park polygon, station box, ● dot, ⚲ icon, or numbered pin icon—NOT on offset text labels.
-- Ignore outer brochure/flyer margin text outside the map frame (e.g., 営業時間, opening hours, vertical side disclaimers).
+- Output normalized integer [x, y] coordinates on a 0..=1000 scale where [0, 0] is the top-left corner of the image and [1000, 1000] is the bottom-right corner; x grows to the right, y grows downward.
+- Place [x, y] at the CENTER of the building footprint, park polygon, station box, ● dot, ⚲ icon, or numbered pin icon; for a place that is only a printed label, at the center of the label.
 
 Return JSON matching this exact structure:
 {
@@ -767,6 +772,11 @@ Return JSON matching this exact structure:
 
 /// Build the OpenAI-compatible `/v1/chat/completions` JSON payload for VLM POI extraction.
 pub fn build_vlm_request_body(model: &str, image_data_url: &str) -> JsonValue {
+    build_vlm_chat_body(model, image_data_url, build_poi_extraction_prompt())
+}
+
+/// OpenAI-compatible chat payload: one user turn with an image and a text prompt.
+pub fn build_vlm_chat_body(model: &str, image_data_url: &str, prompt: &str) -> JsonValue {
     json!({
         "model": model,
         "temperature": DEFAULT_VLM_TEMPERATURE,
@@ -776,18 +786,18 @@ pub fn build_vlm_request_body(model: &str, image_data_url: &str) -> JsonValue {
             "role": "user",
             "content": [
                 { "type": "image_url", "image_url": { "url": image_data_url } },
-                { "type": "text", "text": build_poi_extraction_prompt() }
+                { "type": "text", "text": prompt }
             ]
         }]
     })
 }
 
-async fn query_openai_compatible_vlm(
+/// Send one image + prompt to the configured VLM and return the reply text.
+pub(crate) async fn post_vlm_chat(
     image_data_url: &str,
-    image_width: f64,
-    image_height: f64,
+    prompt: &str,
     options: &PlanOptions,
-) -> Result<VlmPlan, String> {
+) -> Result<String, String> {
     let endpoint = resolve_vlm_url(options.endpoint_override.as_deref());
     let model = options
         .model_override
@@ -814,7 +824,7 @@ async fn query_openai_compatible_vlm(
         .build()
         .map_err(|error| format!("build HTTP client: {error}"))?;
 
-    let body = build_vlm_request_body(&model, image_data_url);
+    let body = build_vlm_chat_body(&model, image_data_url, prompt);
 
     let mut http_request = client.post(&endpoint).json(&body);
     if !api_key.is_empty() {
@@ -834,11 +844,176 @@ async fn query_openai_compatible_vlm(
         .json()
         .await
         .map_err(|error| format!("decode VLM HTTP response: {error}"))?;
-    let content = response_json["choices"][0]["message"]["content"]
+    response_json["choices"][0]["message"]["content"]
         .as_str()
-        .ok_or_else(|| format!("missing choices[0].message.content in {response_json}"))?;
-    let parsed_json = parse_json_payload(content)?;
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing choices[0].message.content in {response_json}"))
+}
+
+async fn query_openai_compatible_vlm(
+    image_data_url: &str,
+    image_width: f64,
+    image_height: f64,
+    options: &PlanOptions,
+) -> Result<VlmPlan, String> {
+    let content = post_vlm_chat(image_data_url, build_poi_extraction_prompt(), options).await?;
+    let parsed_json = parse_json_payload(&content)?;
     normalize_plan_value(&parsed_json, image_width, image_height)
+}
+
+/// The fixture plan to use instead of a live VLM, if any: `PlanOptions::fixture_plan`,
+/// then the `VLM_FIXTURE_PATH` file. A fixture path that fails to load yields an
+/// offline CV-only outcome.
+pub fn resolve_fixture_plan(options: &PlanOptions) -> Option<PlanOutcome> {
+    if let Some(fixture) = &options.fixture_plan {
+        return Some(PlanOutcome {
+            plan: fixture.clone(),
+            status: PlanSource::Fixture,
+            detail: "used inline JSON fixture".to_string(),
+        });
+    }
+    let fixture_path = std::env::var("VLM_FIXTURE_PATH").ok()?;
+    let trimmed = fixture_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(match load_plan_fixture(trimmed) {
+        Ok(plan) => PlanOutcome {
+            plan,
+            status: PlanSource::Fixture,
+            detail: format!("loaded fixture from {trimmed}"),
+        },
+        Err(error) => PlanOutcome {
+            plan: offline_plan(options),
+            status: PlanSource::OfflineCvOnly,
+            detail: format!("fixture load failed ({error}); proceeding CV-only"),
+        },
+    })
+}
+
+/// Empty plan used when no VLM answer is available.
+pub fn offline_plan(options: &PlanOptions) -> VlmPlan {
+    VlmPlan {
+        map_type: options
+            .requested_map_type
+            .clone()
+            .unwrap_or_else(|| "auto".to_string()),
+        ..Default::default()
+    }
+}
+
+/// What `sanitize_plan_pois` removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PoiSanitizeReport {
+    /// POIs on a regular lattice of guessed positions (a hallucination pattern).
+    pub grid_pattern: usize,
+    /// POIs outside the detected map artwork (title banner, tables, margins).
+    pub outside_map: usize,
+    /// Repeated or fragmentary labels at (almost) the same place.
+    pub duplicates: usize,
+}
+
+/// Coordinates within this UV distance count as the same lattice line.
+const GRID_COORDINATE_TOLERANCE: f64 = 0.002;
+/// Same-name POIs closer than this (UV) are one place.
+const DUPLICATE_DISTANCE_UV: f64 = 0.03;
+
+/// Remove POIs a VLM placed on a regular grid of guessed positions, POIs outside the map
+/// artwork (`map_region`, when one was detected), and duplicate or fragmentary labels at
+/// the same place. `plan.pois` must already be in `[0, 1]` UV space.
+pub fn sanitize_plan_pois(
+    plan: &mut VlmPlan,
+    map_region: Option<&crate::map_region::MapRegion>,
+) -> PoiSanitizeReport {
+    let mut report = PoiSanitizeReport::default();
+
+    let lattice_members = find_lattice_members(&plan.pois);
+    report.grid_pattern = lattice_members.iter().filter(|&&member| member).count();
+    let mut member_flags = lattice_members.into_iter();
+    plan.pois.retain(|_| !member_flags.next().unwrap_or(false));
+
+    if let Some(region) = map_region {
+        let before = plan.pois.len();
+        plan.pois.retain(|poi| region.contains_uv([poi.x, poi.y]));
+        report.outside_map = before - plan.pois.len();
+        if let Some(you_are_here) = plan.you_are_here {
+            if !region.contains_uv(you_are_here) {
+                plan.you_are_here = None;
+            }
+        }
+    }
+
+    let mut kept: Vec<VlmPoi> = Vec::with_capacity(plan.pois.len());
+    for poi in plan.pois.drain(..) {
+        let name = poi.name.trim();
+        let duplicate_index = kept.iter().position(|existing| {
+            let existing_name = existing.name.trim();
+            let distance = (existing.x - poi.x).hypot(existing.y - poi.y);
+            distance < DUPLICATE_DISTANCE_UV
+                && (existing_name == name || existing_name.contains(name) || name.contains(existing_name))
+        });
+        match duplicate_index {
+            Some(index) => {
+                report.duplicates += 1;
+                if name.chars().count() > kept[index].name.trim().chars().count() {
+                    kept[index] = poi;
+                }
+            }
+            None => kept.push(poi),
+        }
+    }
+    plan.pois = kept;
+    report
+}
+
+/// Flags POIs that sit on a regular lattice: at least 3 distinct, evenly spaced columns
+/// and 2 rows, each column and row shared by several POIs, and the lattice mostly full.
+/// Real map labels essentially never line up like that; weak VLMs do when they guess.
+fn find_lattice_members(pois: &[VlmPoi]) -> Vec<bool> {
+    let mut flags = vec![false; pois.len()];
+    if pois.len() < 6 {
+        return flags;
+    }
+    let shared = |value: f64, axis: fn(&VlmPoi) -> f64| {
+        pois.iter()
+            .filter(|other| (axis(other) - value).abs() <= GRID_COORDINATE_TOLERANCE)
+            .count()
+    };
+    let candidates: Vec<usize> = (0..pois.len())
+        .filter(|&index| {
+            shared(pois[index].x, |poi| poi.x) >= 2 && shared(pois[index].y, |poi| poi.y) >= 3
+                || shared(pois[index].x, |poi| poi.x) >= 3 && shared(pois[index].y, |poi| poi.y) >= 2
+        })
+        .collect();
+    let distinct = |axis: fn(&VlmPoi) -> f64| {
+        let mut values: Vec<f64> = candidates.iter().map(|&index| axis(&pois[index])).collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup_by(|right, left| (*right - *left).abs() <= GRID_COORDINATE_TOLERANCE);
+        values
+    };
+    let (columns, rows) = (distinct(|poi| poi.x), distinct(|poi| poi.y));
+    let evenly_spaced = |values: &[f64]| {
+        if values.len() < 2 {
+            return false;
+        }
+        let gaps: Vec<f64> = values.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let mean_gap = gaps.iter().sum::<f64>() / gaps.len() as f64;
+        mean_gap > 0.0 && gaps.iter().all(|gap| (gap - mean_gap).abs() <= 0.15 * mean_gap + GRID_COORDINATE_TOLERANCE)
+    };
+    let (long_axis, short_axis) = if columns.len() >= rows.len() { (&columns, &rows) } else { (&rows, &columns) };
+    let lattice_size = columns.len() * rows.len();
+    if long_axis.len() >= 3
+        && short_axis.len() >= 2
+        && candidates.len() >= 6
+        && candidates.len() * 4 >= lattice_size * 3
+        && evenly_spaced(&columns)
+        && evenly_spaced(&rows)
+    {
+        for index in candidates {
+            flags[index] = true;
+        }
+    }
+    flags
 }
 
 /// Execute semantic VLM planning using:
@@ -852,42 +1027,9 @@ pub async fn plan_map_with_fallback(
     image_height: f64,
     options: &PlanOptions,
 ) -> PlanOutcome {
-    if let Some(fixture) = &options.fixture_plan {
-        return PlanOutcome {
-            plan: fixture.clone(),
-            status: PlanSource::Fixture,
-            detail: "used inline JSON fixture".to_string(),
-        };
+    if let Some(fixture_outcome) = resolve_fixture_plan(options) {
+        return fixture_outcome;
     }
-
-    if let Ok(fixture_path) = std::env::var("VLM_FIXTURE_PATH") {
-        let trimmed = fixture_path.trim();
-        if !trimmed.is_empty() {
-            match load_plan_fixture(trimmed) {
-                Ok(plan) => {
-                    return PlanOutcome {
-                        plan,
-                        status: PlanSource::Fixture,
-                        detail: format!("loaded fixture from {trimmed}"),
-                    };
-                }
-                Err(error) => {
-                    return PlanOutcome {
-                        plan: VlmPlan {
-                            map_type: options
-                                .requested_map_type
-                                .clone()
-                                .unwrap_or_else(|| "auto".to_string()),
-                            ..Default::default()
-                        },
-                        status: PlanSource::OfflineCvOnly,
-                        detail: format!("fixture load failed ({error}); proceeding CV-only"),
-                    };
-                }
-            }
-        }
-    }
-
     match query_openai_compatible_vlm(image_data_url, image_width, image_height, options).await {
         Ok(plan) => PlanOutcome {
             plan,
@@ -895,13 +1037,7 @@ pub async fn plan_map_with_fallback(
             detail: format!("VLM live response from {}", resolve_vlm_url(options.endpoint_override.as_deref())),
         },
         Err(reason) => PlanOutcome {
-            plan: VlmPlan {
-                map_type: options
-                    .requested_map_type
-                    .clone()
-                    .unwrap_or_else(|| "auto".to_string()),
-                ..Default::default()
-            },
+            plan: offline_plan(options),
             status: PlanSource::OfflineCvOnly,
             detail: reason,
         },

@@ -7,6 +7,8 @@
 use std::f32::consts::PI;
 
 use crate::band::{extract_ink_bands, BandParams};
+use crate::map_region::{detect_map_region, MapRegion, MapRegionParams};
+use crate::park_paths::{extract_park_paths, ParkPathParams};
 use crate::trace::chamfer_edt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,12 @@ pub struct EvidenceParams {
     /// non-ski maps, so wide grey/beige/white roads are traced, not only thin ridges.
     pub enable_band_extraction: bool,
     pub band: BandParams,
+    /// On non-ski maps, look for a coloured park map on a neutral signboard (`map_region`).
+    /// When found, everything outside the artwork is excluded and the pale walkways inside
+    /// it (`park_paths`) replace the ridge and band evidence.
+    pub enable_park_paths: bool,
+    pub map_region: MapRegionParams,
+    pub park_paths: ParkPathParams,
 }
 
 impl Default for EvidenceParams {
@@ -70,6 +78,9 @@ impl Default for EvidenceParams {
             enable_tree_mask: false,
             enable_band_extraction: true,
             band: BandParams::default(),
+            enable_park_paths: true,
+            map_region: MapRegionParams::default(),
+            park_paths: ParkPathParams::default(),
         }
     }
 }
@@ -90,6 +101,13 @@ pub struct Evidence {
     pub ribbon_mask: Vec<bool>,
     /// Road/trail band pixels from `band::extract_ink_bands` (empty-false on ski maps).
     pub band_mask: Vec<bool>,
+    /// Map artwork on a photographed park signboard, when one was detected.
+    pub map_region: Option<MapRegion>,
+    /// Pale walkway pixels from `park_paths::extract_park_paths` (all false without a region).
+    pub park_path_mask: Vec<bool>,
+    /// Walkable open ground on a park map (lawns, plazas, bare board between map parts);
+    /// cheap for the solver's bridges. All false without a region.
+    pub open_area_mask: Vec<bool>,
     /// Resolved extraction mode (`Ski`, `Town`, `Station`, or `General`).
     pub resolved_mode: ExtractionMode,
     /// Raw scale-normalised ridge strength (max over scales/channels).
@@ -751,6 +769,21 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
     };
     let is_ski = resolved_mode == ExtractionMode::Ski;
 
+    // ---- park signboard: restrict every stage to the drawn artwork
+    let map_region = if !is_ski && p.enable_park_paths {
+        detect_map_region(&lab, w, h, &p.map_region)
+    } else {
+        None
+    };
+    let region_outside: Vec<bool>;
+    let outside: &[bool] = match &map_region {
+        Some(region) => {
+            region_outside = region.label_area.iter().map(|&inside| !inside).collect();
+            &region_outside
+        }
+        None => outside,
+    };
+
     // ---- background (local mean) for ink-colour sampling
     let r = ((w.max(h) as f32 * p.bg_radius_frac) as usize).max(8);
     let mut bgc = chan.clone();
@@ -974,8 +1007,27 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
         }
     }
 
+    // ---- park walkways replace ridge and band evidence inside a detected park map
+    let park_paths = map_region
+        .as_ref()
+        .map(|region| extract_park_paths(&lab, region, &p.park_paths));
+    let park_path_mask = match &park_paths {
+        Some(paths) => {
+            for i in 0..n {
+                centerline[i] = if paths.mask[i] { 1.0 } else { 0.0 };
+                text[i] = paths.label_ink[i];
+            }
+            paths.mask.clone()
+        }
+        None => vec![false; n],
+    };
+    let open_area_mask = park_paths
+        .as_ref()
+        .map(|paths| paths.open_area.clone())
+        .unwrap_or_else(|| vec![false; n]);
+
     // ---- colour-agnostic road bands: full-strength centerline, never text
-    let band_mask = if !is_ski && p.enable_band_extraction {
+    let band_mask = if !is_ski && p.enable_band_extraction && park_paths.is_none() {
         extract_ink_bands(&lab, outside, w, h, &p.band).mask
     } else {
         vec![false; n]
@@ -989,7 +1041,7 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
 
     let road_like: Vec<f32> = (0..n)
         .map(|i| {
-            if band_mask[i] {
+            if band_mask[i] || park_path_mask[i] {
                 return 1.0;
             }
             if let Some(priors) = &ski_priors {
@@ -1024,6 +1076,9 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
         lift_mask,
         ribbon_mask,
         band_mask,
+        map_region,
+        park_path_mask,
+        open_area_mask,
         resolved_mode,
         ridge: rel,
         lab,

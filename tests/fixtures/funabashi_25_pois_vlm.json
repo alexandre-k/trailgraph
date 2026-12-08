@@ -1,0 +1,33 @@
+{
+  "map_type": "town",
+  "map_bbox": [68, 58, 990, 985],
+  "you_are_here": null,
+  "pois": [
+    {"id": "p1", "name": "行田公園", "name_en": "Gyoda Park", "category": "park", "x": 170, "y": 305},
+    {"id": "p2", "name": "長津川ふれあい広場", "name_en": "Nagatsugawa Fureai Plaza", "category": "park", "x": 707, "y": 193},
+    {"id": "p3", "name": "イオンモール船橋", "name_en": "Aeon Mall Funabashi", "category": "mall", "x": 305, "y": 845},
+    {"id": "p4", "name": "DCM", "name_en": "DCM Funabashi", "category": "store", "x": 304, "y": 588},
+    {"id": "p5", "name": "ベルク", "name_en": "Belc", "category": "store", "x": 396, "y": 286},
+    {"id": "p6", "name": "ヨークフーズ", "name_en": "York Foods", "category": "store", "x": 845, "y": 200},
+    {"id": "p7", "name": "スギ薬局", "name_en": "Sugi Pharmacy", "category": "store", "x": 739, "y": 460},
+    {"id": "p8", "name": "マツモトキヨシ", "name_en": "Matsumoto Kiyoshi", "category": "store", "x": 648, "y": 502},
+    {"id": "p9", "name": "生鮮市場TOP", "name_en": "Seisen Ichiba TOP", "category": "store", "x": 698, "y": 553},
+    {"id": "p10", "name": "マックスバリュ", "name_en": "MaxValu", "category": "store", "x": 492, "y": 938},
+    {"id": "p11", "name": "新船橋駅", "name_en": "Shin-Funabashi Station", "category": "station", "x": 395, "y": 822},
+    {"id": "p12", "name": "塚田駅", "name_en": "Tsukada Station", "category": "station", "x": 492, "y": 152},
+    {"id": "p13", "name": "船橋総合病院", "name_en": "Funabashi General Hospital", "category": "hospital", "x": 524, "y": 801},
+    {"id": "p14", "name": "塚田南小学校", "name_en": "Tsukada Minami Elementary School", "category": "school", "x": 411, "y": 345},
+    {"id": "p15", "name": "船橋中学校", "name_en": "Funabashi Junior High School", "category": "school", "x": 668, "y": 962},
+    {"id": "p16", "name": "八栄小学校", "name_en": "Yasakae Elementary School", "category": "school", "x": 926, "y": 898},
+    {"id": "p17", "name": "諏訪稲荷神社", "name_en": "Suwa Inari Shrine", "category": "shrine", "x": 246, "y": 307},
+    {"id": "p18", "name": "夏見日枝神社", "name_en": "Natsumi Hie Shrine", "category": "shrine", "x": 897, "y": 839},
+    {"id": "p19", "name": "湯楽の里", "name_en": "Yura no Sato", "category": "bath", "x": 399, "y": 444},
+    {"id": "p20", "name": "飛ノ台史跡公園博物館", "name_en": "Tobinodai Historic Site Park Museum", "category": "landmark", "x": 190, "y": 966},
+    {"id": "p21", "name": "夏見台団地", "name_en": "Natsumidai Danchi Bus Stop", "category": "bus_stop", "x": 810, "y": 297},
+    {"id": "p22", "name": "七軒家", "name_en": "Shichikenya Bus Stop", "category": "bus_stop", "x": 767, "y": 487},
+    {"id": "p23", "name": "二軒家", "name_en": "Nikenya Bus Stop", "category": "bus_stop", "x": 668, "y": 795},
+    {"id": "p24", "name": "1", "name_en": "Stamp Pin 1", "category": "pin", "x": 821, "y": 249},
+    {"id": "p25", "name": "4", "name_en": "Stamp Pin 4", "category": "pin", "x": 662, "y": 595}
+  ],
+  "legend": []
+}

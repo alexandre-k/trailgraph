@@ -1,0 +1,26 @@
+{
+  "hakuba_ski": {
+    "image": "hakuba_ski.png",
+    "vlm": "hakuba_ski_vlm.json",
+    "anchor1_px": [190.0, 490.0],
+    "anchor1_gps": [36.69800, 137.83300],
+    "anchor2_px": [380.0, 120.0],
+    "anchor2_gps": [36.70620, 137.82350]
+  },
+  "gyoda_town": {
+    "image": "gyoda_town.png",
+    "vlm": "gyoda_town_vlm.json",
+    "anchor1_px": [185.0, 300.0],
+    "anchor1_gps": [35.7195830, 139.9730083],
+    "anchor2_px": [1400.0, 265.0],
+    "anchor2_gps": [35.7199986, 139.9950461]
+  },
+  "monzen_station": {
+    "image": "monzen_station.png",
+    "vlm": "monzen_station_vlm.json",
+    "anchor1_px": [340.0, 600.0],
+    "anchor1_gps": [35.67210, 139.79390],
+    "anchor2_px": [670.0, 540.0],
+    "anchor2_gps": [35.67195, 139.79750]
+  }
+}

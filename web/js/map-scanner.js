@@ -39,6 +39,9 @@ import {
 } from "./map-view.js";
 
 const MAX_WORKING_DIMENSION = 2048;
+// Longest side of the uploaded photo: the server reads small map labels from it
+// (`LABEL_IMAGE_MAX_SIDE` in src/lib.rs) and runs path extraction on a smaller copy.
+const MAX_UPLOAD_DIMENSION = 2048;
 let cachedOriginalImage = null;
 let cachedOriginalSrc = null;
 let rotationRenderSeq = 0;
@@ -256,7 +259,10 @@ export async function runMapScan() {
     return;
   }
 
-  const imageScale = Math.min(1, 1024 / img.naturalWidth);
+  const imageScale = Math.min(
+    1,
+    MAX_UPLOAD_DIMENSION / Math.max(img.naturalWidth, img.naturalHeight),
+  );
   const scalePixel = (pixel) =>
     pixel ? [pixel[0] * imageScale, pixel[1] * imageScale] : undefined;
 

@@ -58,8 +58,7 @@ pub async fn call_vlm(
         format!("data:image/jpeg;base64,{}", scan_request.image_base64)
     };
     let raw_bytes = decode_base64_payload(&scan_request.image_base64)?;
-    let raster =
-        image::load_from_memory(&raw_bytes).map_err(|error| format!("decode image: {error}"))?;
+    let raster = crate::decode_oriented_image(&raw_bytes)?;
     let rgb_image = raster.to_rgb8();
     let (raster_width, raster_height) = (rgb_image.width() as usize, rgb_image.height() as usize);
     let inv_scale_x = image_width / raster_width as f64;
@@ -130,7 +129,7 @@ pub async fn call_vlm(
         (evidence.resolved_mode == ExtractionMode::Ski).then(Legend::ski_convention)
     });
     let styles = style::classify(&traced, &evidence, legend.as_ref());
-    let solved = solve(&traced, &styles, &evidence, &SolveParams::default());
+    let solved = solve(&traced, &styles, &evidence, &SolveParams::for_evidence(&evidence));
 
     struct ExtractedJunction {
         id: String,

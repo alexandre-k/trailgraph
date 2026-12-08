@@ -22,7 +22,6 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine as _;
 use relate::Database;
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
@@ -486,13 +485,9 @@ async fn run_vlm_poi_refresh(
         error_response(StatusCode::NOT_FOUND, "map image file missing on disk")
     })?;
 
-    if map_record.image_width == 0 || map_record.image_height == 0 {
-        let bytes_for_dimensions = image_bytes.clone();
-        let (decoded_width, decoded_height) = tokio::task::spawn_blocking(move || {
-            image::load_from_memory(&bytes_for_dimensions)
-                .map(|img| (img.width() as usize, img.height() as usize))
-                .map_err(|error| format!("decode stored map image: {error}"))
-        })
+    // The stored work image is already upright; decoding with orientation keeps that true
+    // for images stored by older versions or copied in by hand.
+    let stored_image = tokio::task::spawn_blocking(move || crate::decode_oriented_image(&image_bytes))
         .await
         .map_err(|join_error| {
             error_response(
@@ -501,19 +496,11 @@ async fn run_vlm_poi_refresh(
             )
         })?
         .map_err(|message| error_response(StatusCode::UNPROCESSABLE_ENTITY, message))?;
-        map_record.image_width = decoded_width;
-        map_record.image_height = decoded_height;
+    if map_record.image_width == 0 || map_record.image_height == 0 {
+        map_record.image_width = stored_image.width() as usize;
+        map_record.image_height = stored_image.height() as usize;
     }
-
-    let mime_type = if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else {
-        "image/jpeg"
-    };
-    let image_data_url = format!(
-        "data:{mime_type};base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&image_bytes)
-    );
+    let stored_rgb = stored_image.to_rgb8();
 
     let fixture_plan = match options.vlm_fixture.as_ref() {
         Some(value) if !value.is_null() => Some(
@@ -535,13 +522,9 @@ async fn run_vlm_poi_refresh(
         requested_map_type: Some(map_record.map_type.clone()),
         timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
     };
-    let plan_outcome = crate::plan::plan_map_with_fallback(
-        &image_data_url,
-        map_record.image_width as f64,
-        map_record.image_height as f64,
-        &plan_options,
-    )
-    .await;
+    let plan_outcome = crate::plan_map_pois(&stored_rgb, &stored_image, &plan_options)
+        .await
+        .outcome;
 
     if plan_outcome.status == PlanSource::OfflineCvOnly {
         return Err(error_response(
