@@ -28,6 +28,7 @@ import {
   computeRotatedDimensions,
 } from "./coord-math.js";
 import { clearRouteDestination } from "./route-sync.js";
+import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
 import {
   map,
   setUserPosition,
@@ -288,14 +289,21 @@ export async function runMapScan() {
     img_w: canvas.width,
     img_h: canvas.height,
     sample: appState.activeSampleId || undefined,
+    ...buildVlmStageFlags(appState.vlmStages),
   };
 
-  if ($("transpose-label")) $("transpose-label").textContent = "Scanning…";
-  setScanMessage("scanning… VLM may take up to " + Math.round(VLM_REQUEST_TIMEOUT_MS / 60000) + " min");
+  const callsVlm = usesAnyVlmStage(appState.vlmStages);
+  const stageNote = describeVlmStages(appState.vlmStages);
+  if ($("transpose-label")) $("transpose-label").textContent = callsVlm ? "Scanning…" : "Transposing…";
+  setScanMessage(
+    callsVlm
+      ? "scanning… " + stageNote + " · may take up to " + Math.round(VLM_REQUEST_TIMEOUT_MS / 60000) + " min"
+      : "transposing from calibration anchors · no VLM calls",
+  );
   const startedAt = Date.now();
   const progressTimer = setInterval(() => {
     setScanMessage(
-      "scanning… VLM working (" +
+      (callsVlm ? "scanning… VLM working (" : "transposing… CV extraction (") +
         Math.round((Date.now() - startedAt) / 1000) +
         "s)",
     );
@@ -373,7 +381,14 @@ export async function runMapScan() {
   appState.activeHistoryId = historyItem.id;
 
   setScanMessage(
-    "done · " + (historyItem.nodeCount || "?") + " nodes · " + poiCount + " POIs · " + scenarioId,
+    "done · " +
+      (historyItem.nodeCount || "?") +
+      " nodes · " +
+      poiCount +
+      " POIs · " +
+      (scanJson.vlm_status || "?") +
+      " · " +
+      scenarioId,
   );
   if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
 

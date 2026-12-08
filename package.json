@@ -9,12 +9,15 @@
     "build:apk:release": "node scripts/build-apk.mjs release",
     "test": "node --test web/js/test/**/*.test.js",
     "check:js": "node scripts/check-js.mjs",
-    "test:all": "npm run check:js && npm test"
+    "test:all": "npm run check:js && npm test",
+    "verify:rotated": "node scripts/verify-rotated-map.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
     "@capacitor/clipboard": "^7.0.4",
-    "@capacitor/core": "^7.0.0"
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/filesystem": "^7.1.9",
+    "@capacitor/share": "^7.0.4"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.0.0"

@@ -9,10 +9,31 @@ import {
   createPixelToGpsTransform,
 } from "./coord-math.js";
 
+/** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
+const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
+
 export const map = L.map("main-map", {
   zoomControl: false,
   attributionControl: true,
+  rotate: ROTATION_PLUGIN_LOADED,
+  bearing: 0,
+  touchRotate: ROTATION_PLUGIN_LOADED,
+  shiftKeyRotate: ROTATION_PLUGIN_LOADED,
+  rotateControl: false,
 }).setView(appState.userPosition, 17);
+
+export function supportsMapRotation(targetMap = map) {
+  return ROTATION_PLUGIN_LOADED && typeof targetMap.getBearing === "function";
+}
+
+/** Map bearing in degrees (0 = North-up); always 0 without the rotation plugin. */
+export function getMapBearing(targetMap = map) {
+  return supportsMapRotation(targetMap) ? targetMap.getBearing() || 0 : 0;
+}
+
+export function setMapBearing(targetMap, bearingDegrees) {
+  if (supportsMapRotation(targetMap)) targetMap.setBearing(bearingDegrees);
+}
 
 export const satLayer = L.tileLayer(
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -24,12 +45,34 @@ export const streetLayer = L.tileLayer(
   { maxZoom: 19, attribution: "OpenStreetMap CARTO" },
 );
 
-map.createPane("photo");
+/**
+ * Tile seams under rotation: Leaflet's `mix-blend-mode: plus-lighter` only hides tile edges
+ * whose anti-aliasing is exactly complementary, which holds North-up but not once
+ * leaflet-rotate turns the tile pane. While the bearing is not 0° the container gets
+ * `map-rotated`, and ios-glass.css overlaps each tile onto its right and bottom
+ * neighbours by 1 CSS px so no background shows between them.
+ */
+export const MAP_ROTATED_CLASS = "map-rotated";
+const NORTH_UP_TOLERANCE_DEGREES = 0.05;
+
+export function syncRotatedTileClass(targetMap = map) {
+  const bearing = getMapBearing(targetMap);
+  const offNorth = Math.min(Math.abs(bearing % 360), 360 - Math.abs(bearing % 360));
+  targetMap.getContainer().classList.toggle(MAP_ROTATED_CLASS, offNorth > NORTH_UP_TOLERANCE_DEGREES);
+}
+
+if (ROTATION_PLUGIN_LOADED) map.on("rotate", () => syncRotatedTileClass(map));
+
+// Custom panes rotate with the tiles: under leaflet-rotate they must live in its
+// `rotatePane`, or the photo overlay and Cypher hits would stay North-up over a turned map.
+const ROTATING_PANE_CONTAINER = map.getPane("rotatePane") || undefined;
+
+map.createPane("photo", ROTATING_PANE_CONTAINER);
 map.getPane("photo").style.zIndex = 250;
 
 /** Cypher result points sit above the graph's POI dots (overlayPane, 400) so taps reach them. */
 export const CYPHER_HITS_PANE = "cypherHits";
-map.createPane(CYPHER_HITS_PANE);
+map.createPane(CYPHER_HITS_PANE, ROTATING_PANE_CONTAINER);
 map.getPane(CYPHER_HITS_PANE).style.zIndex = 450;
 
 export const puck = L.marker(appState.userPosition, {
@@ -55,17 +98,10 @@ export function applyView() {
   const btnMap = $("btn-mode-map");
   const btnSat = $("btn-mode-sat");
   if (btnMap && btnSat) {
-    if (mode === "sat") {
-      btnSat.className =
-        "px-2.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border";
-      btnMap.className =
-        "px-2.5 py-1 rounded-md text-ink-muted font-label text-label-sm";
-    } else {
-      btnMap.className =
-        "px-2.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border";
-      btnSat.className =
-        "px-2.5 py-1 rounded-md text-ink-muted font-label text-label-sm";
-    }
+    const activeClass = "ios-glass-pill-active px-3 py-1 font-label text-label-sm";
+    const idleClass = "px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm";
+    btnSat.className = mode === "sat" ? activeClass : idleClass;
+    btnMap.className = mode === "sat" ? idleClass : activeClass;
   }
   if (appState.photoOverlay) {
     appState.photoOverlay.setOpacity(appState.photoOpacity);

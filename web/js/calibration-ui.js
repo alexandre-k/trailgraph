@@ -291,8 +291,8 @@ export function setPhotoActivePin(pin) {
   const btn = $("btn-set-photo-pin");
   if (btn) {
     btn.className = isPin1
-      ? "w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-route-orange/60 hover:border-route-orange text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors"
-      : "w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-accent-cyan/60 hover:border-accent-cyan text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors";
+      ? "ios-glass-btn w-full min-h-11 px-3 py-2 border-route-orange/70 font-label text-label-lg"
+      : "ios-glass-btn w-full min-h-11 px-3 py-2 border-accent-cyan/70 font-label text-label-lg";
   }
   const icon = btn && btn.querySelector(".material-symbols-outlined");
   if (icon)

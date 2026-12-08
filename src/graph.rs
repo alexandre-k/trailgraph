@@ -8,6 +8,7 @@ mod proximity;
 mod routing;
 mod scan_insert;
 mod seed_demo;
+mod share;
 mod types_and_helpers;
 
 // Public API surface (some symbols are for external consumers / future call sites).
@@ -33,5 +34,9 @@ pub use proximity::{
     NEAR_LINKS_PER_NODE, NEAR_RELATIONSHIP_TYPE, TRAVERSABLE_RELATIONSHIP_TYPES,
 };
 pub use seed_demo::seed_demo;
+pub use share::{
+    export_map_bundle_entry, import_map_bundle_entry, ImportedMapSummary, MapExport, SHARE_BUNDLE_FORMAT,
+    SHARE_BUNDLE_VERSION,
+};
 #[allow(unused_imports)]
 pub use scan_insert::{insert_scanned_graph, Extraction, Junction, Landmark, PathSegment};

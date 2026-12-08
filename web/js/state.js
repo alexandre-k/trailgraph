@@ -84,6 +84,11 @@ export const appState = {
   originalPhotoName: "",
   photoRotationDeg: 0,
   rotatedPreviewObjectUrl: null,
+  vlmStages: { pois: true, paths: true },
+  poiPlacementActive: false,
+  poiDraftLatLng: null,
+  poiDraftMarker: null,
+  poiRefreshInFlight: false,
 };
 
 export function setScanMessage(text) {
@@ -100,6 +105,19 @@ export function setStatusLine(text) {
   } else {
     el.classList.add("hidden");
   }
+}
+
+const TOAST_VISIBLE_MS = 3200;
+let toastTimer = null;
+
+/** Brief frosted-glass confirmation at the top of the map. */
+export function showToast(text, visibleMs = TOAST_VISIBLE_MS) {
+  const toast = $("toast");
+  if (!toast || !text) return;
+  toast.textContent = text;
+  toast.classList.remove("is-hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add("is-hidden"), visibleMs);
 }
 
 export function loadHistoryFromStorage() {

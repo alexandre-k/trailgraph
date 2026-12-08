@@ -5,6 +5,8 @@
 //! - `GET  /api/maps`              — list persisted maps in RelateDB
 //! - `GET  /api/maps/{id}`         — load saved map metadata, bounds, GeoJSON & graph
 //! - `GET  /api/maps/{id}/image`   — serve persisted JPEG image for map overlay
+//! - `GET  /api/maps/{id}/export`  — `.trailgraph.json` share bundle (`?image=false` for a light copy)
+//! - `POST /api/maps/import`       — merge share-bundle maps into RelateDB (never replaces local data)
 //! - `POST /api/maps/{id}/pois/refresh` — re-extract VLM POIs, project & snap onto RelateDB edges
 //! - `POST /api/maps/{id}/cypher`  — execute parameterized OpenCypher queries against map
 //! - `POST /api/scan-map`          — compatible map scan endpoint delegating to unified pipeline
@@ -16,6 +18,7 @@ use crate::{
     decode_base64_payload, graph, process_map_image, reextract_map_network, ProcessMapRequest,
 };
 use axum::body::{Body, Bytes};
+use base64::Engine;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode, Uri};
 use axum::middleware::{self, Next};
@@ -32,6 +35,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 static MAP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Share bundles may carry several embedded map images.
+const IMPORT_BODY_LIMIT_BYTES: usize = 160 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -97,6 +103,11 @@ pub fn build_router(app_state: AppState) -> Router {
             "/api/maps/{id}",
             get(get_map_handler).delete(delete_map_handler),
         )
+        .route(
+            "/api/maps/import",
+            post(import_maps_handler).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
+        )
+        .route("/api/maps/{id}/export", get(export_map_handler))
         .route("/api/maps/{id}/image", get(get_map_image_handler))
         .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
         .route("/api/maps/{id}/reextract", post(reextract_map_handler))
@@ -427,6 +438,146 @@ async fn get_map_image_handler(
 }
 
 #[derive(Deserialize, Default)]
+struct ExportQuery {
+    /// Embed the stored map image as base64 (default `true`).
+    image: Option<bool>,
+}
+
+/// `GET /api/maps/{id}/export`: a one-map share bundle with the `:MapRecord`, every scoped
+/// node and relationship, and (unless `?image=false`) the stored JPEG as base64.
+async fn export_map_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+    Query(export_query): Query<ExportQuery>,
+) -> Response {
+    let database = app_state.database.clone();
+    let id_for_query = map_id.clone();
+    let export_result =
+        tokio::task::spawn_blocking(move || graph::export_map_bundle_entry(&database, &id_for_query)).await;
+    let export = match export_result {
+        Ok(Ok(Some(export))) => export,
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map not found"),
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("export task: {join_error}"),
+            )
+        }
+    };
+
+    let mut entry = export.entry;
+    let include_image = export_query.image.unwrap_or(true);
+    let image_value = match export.image_path.filter(|path| include_image && !path.contains("..")) {
+        Some(relative_path) => match tokio::fs::read(app_state.data_dir.join(&relative_path)).await {
+            Ok(bytes) => json!({
+                "mime": "image/jpeg",
+                "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+            }),
+            Err(_) => JsonValue::Null,
+        },
+        None => JsonValue::Null,
+    };
+    entry["image"] = image_value;
+
+    Json(json!({
+        "format": graph::SHARE_BUNDLE_FORMAT,
+        "version": graph::SHARE_BUNDLE_VERSION,
+        "exported_at": current_epoch_seconds(),
+        "maps": [entry],
+    }))
+    .into_response()
+}
+
+/// Image bytes of a bundle entry (`image.base64`, optionally a `data:` URL).
+fn decode_bundle_image(entry: &JsonValue) -> Option<Vec<u8>> {
+    let encoded = entry.get("image")?.get("base64")?.as_str()?;
+    decode_base64_payload(encoded).ok().filter(|bytes| !bytes.is_empty())
+}
+
+/// `POST /api/maps/import`: merge the maps of a share bundle (or a single bundle entry)
+/// into RelateDB. Existing maps, nodes, relationships and images are never replaced.
+async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> Response {
+    let bundle: JsonValue = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, format!("invalid JSON: {error}")),
+    };
+    if let Some(format) = bundle.get("format").and_then(JsonValue::as_str) {
+        if format != graph::SHARE_BUNDLE_FORMAT {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("unsupported bundle format '{format}'"),
+            );
+        }
+    }
+    let entries: Vec<JsonValue> = match bundle.get("maps").and_then(JsonValue::as_array) {
+        Some(maps) => maps.clone(),
+        None if bundle.get("map").is_some() => vec![bundle.clone()],
+        None => return error_response(StatusCode::BAD_REQUEST, "bundle has no `maps` array"),
+    };
+    if entries.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "bundle contains no maps");
+    }
+
+    let mut imported = Vec::new();
+    let mut failures = Vec::new();
+    for entry in entries {
+        let image_bytes = decode_bundle_image(&entry);
+        let has_image = image_bytes.is_some();
+        let database = app_state.database.clone();
+        let import_result =
+            tokio::task::spawn_blocking(move || graph::import_map_bundle_entry(&database, &entry, has_image))
+                .await;
+        let summary = match import_result {
+            Ok(Ok(summary)) => summary,
+            Ok(Err(message)) => {
+                failures.push(message);
+                continue;
+            }
+            Err(join_error) => {
+                failures.push(format!("import task: {join_error}"));
+                continue;
+            }
+        };
+        if let (Some(relative_path), Some(bytes)) = (&summary.image_path_to_write, image_bytes) {
+            let disk_path = app_state.data_dir.join(relative_path);
+            // Never overwrite an image already on disk.
+            if tokio::fs::metadata(&disk_path).await.is_err() {
+                if let Some(parent) = disk_path.parent() {
+                    let _ = tokio::fs::create_dir_all(parent).await;
+                }
+                if let Err(error) = tokio::fs::write(&disk_path, &bytes).await {
+                    failures.push(format!("save image for {}: {error}", summary.map_id));
+                }
+            }
+        }
+        imported.push(summary);
+    }
+
+    if imported.is_empty() {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("nothing imported: {}", failures.join("; ")),
+        );
+    }
+    let totals = json!({
+        "maps": imported.len(),
+        "maps_added": imported.iter().filter(|summary| !summary.merged_into_existing).count(),
+        "maps_merged": imported.iter().filter(|summary| summary.merged_into_existing).count(),
+        "pois_added": imported.iter().map(|summary| summary.pois_added).sum::<usize>(),
+        "junctions_added": imported.iter().map(|summary| summary.junctions_added).sum::<usize>(),
+        "relationships_added": imported.iter().map(|summary| summary.relationships_added).sum::<usize>(),
+        "nodes_kept": imported.iter().map(|summary| summary.nodes_kept).sum::<usize>(),
+    });
+    Json(json!({
+        "imported": imported,
+        "totals": totals,
+        "errors": failures,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
 struct RefreshPoisRequest {
     vlm_url: Option<String>,
     model: Option<String>,
@@ -521,12 +672,14 @@ async fn run_vlm_poi_refresh(
         fixture_plan,
         requested_map_type: Some(map_record.map_type.clone()),
         timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
+        // A POI refresh never needs the frame/legend answer.
+        vlm_stages: crate::VlmStages::POIS_ONLY,
     };
     let plan_outcome = crate::plan_map_pois(&stored_rgb, &stored_image, &plan_options)
         .await
         .outcome;
 
-    if plan_outcome.status == PlanSource::OfflineCvOnly {
+    if matches!(plan_outcome.status, PlanSource::OfflineCvOnly | PlanSource::VlmDisabled) {
         return Err(error_response(
             StatusCode::BAD_GATEWAY,
             format!(
@@ -536,11 +689,7 @@ async fn run_vlm_poi_refresh(
         ));
     }
 
-    let vlm_status = match plan_outcome.status {
-        PlanSource::Live => "live",
-        PlanSource::Fixture => "fixture",
-        PlanSource::OfflineCvOnly => "offline_cv_only",
-    };
+    let vlm_status = plan_outcome.status.as_wire_str();
 
     let database = app_state.database.clone();
     let map_record_for_db = map_record.clone();
@@ -811,6 +960,8 @@ struct CreateMapJsonBody {
     snap_threshold_px: Option<f64>,
     img_w: Option<f64>,
     img_h: Option<f64>,
+    use_vlm_pois: Option<bool>,
+    use_vlm_paths: Option<bool>,
 }
 
 fn parse_pair_f64(text: &str) -> Result<[f64; 2], String> {
@@ -869,6 +1020,16 @@ struct ParsedUploadPayload {
     snap_threshold_px: Option<f64>,
     client_image_width: Option<f64>,
     client_image_height: Option<f64>,
+    vlm_stages: crate::VlmStages,
+}
+
+/// Parse a multipart boolean flag (`true`/`false`, `1`/`0`, `on`/`off`, `yes`/`no`).
+fn parse_flag(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" => Some(true),
+        "false" | "0" | "off" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 async fn parse_upload_request(
@@ -902,6 +1063,8 @@ async fn parse_upload_request(
         let mut snap_threshold_px: Option<f64> = None;
         let mut client_image_width: Option<f64> = None;
         let mut client_image_height: Option<f64> = None;
+        let mut use_vlm_pois: Option<bool> = None;
+        let mut use_vlm_paths: Option<bool> = None;
 
         while let Some(field) = multipart
             .next_field()
@@ -950,6 +1113,12 @@ async fn parse_upload_request(
                 }
                 "img_h" => {
                     client_image_height = field.text().await.unwrap_or_default().trim().parse().ok();
+                }
+                "use_vlm_pois" => {
+                    use_vlm_pois = parse_flag(&field.text().await.unwrap_or_default());
+                }
+                "use_vlm_paths" => {
+                    use_vlm_paths = parse_flag(&field.text().await.unwrap_or_default());
                 }
                 "name" => {
                     let text = field.text().await.unwrap_or_default();
@@ -1022,6 +1191,7 @@ async fn parse_upload_request(
             snap_threshold_px,
             client_image_width,
             client_image_height,
+            vlm_stages: crate::VlmStages::from_flags(use_vlm_pois, use_vlm_paths),
         });
     }
 
@@ -1065,7 +1235,16 @@ async fn parse_upload_request(
         snap_threshold_px: json_body.snap_threshold_px,
         client_image_width: json_body.img_w,
         client_image_height: json_body.img_h,
+        vlm_stages: crate::VlmStages::from_flags(json_body.use_vlm_pois, json_body.use_vlm_paths),
     })
+}
+
+/// Return the scan credit taken at the start of `handle_map_ingest`, unless it was
+/// already returned because no VLM stage was requested.
+fn refund_if_charged(app_state: &AppState, charged_credit: bool) {
+    if charged_credit {
+        app_state.refund_credit();
+    }
 }
 
 async fn handle_map_ingest(
@@ -1092,6 +1271,12 @@ async fn handle_map_ingest(
             return response;
         }
     };
+    let vlm_stages = payload.vlm_stages;
+    // Scan credits pay for VLM work: an anchors-only transposition (no VLM stage) is free.
+    if !vlm_stages.any() {
+        app_state.refund_credit();
+    }
+    let charged_credit = vlm_stages.any();
 
     if payload.anchor2_gps.is_none()
         && payload
@@ -1099,7 +1284,7 @@ async fn handle_map_ingest(
             .filter(|val| val.is_finite() && *val > 0.0)
             .is_none()
     {
-        app_state.refund_credit();
+        refund_if_charged(&app_state, charged_credit);
         if legacy_scan_response {
             return Json(json!({
                 "engine": "classical+vlm",
@@ -1142,12 +1327,13 @@ async fn handle_map_ingest(
         client_image_width: payload.client_image_width,
         client_image_height: payload.client_image_height,
         max_processing_side: 1280,
+        vlm_stages,
     })
     .await
     {
         Ok(result) => result,
         Err(error_message) => {
-            app_state.refund_credit();
+            refund_if_charged(&app_state, charged_credit);
             return error_response(StatusCode::UNPROCESSABLE_ENTITY, error_message);
         }
     };
@@ -1155,7 +1341,7 @@ async fn handle_map_ingest(
     let image_rel_path = format!("maps/{}.jpg", processed.map_id);
     let image_disk_path = app_state.data_dir.join(&image_rel_path);
     if let Err(error) = tokio::fs::write(&image_disk_path, &processed.work_jpeg_bytes).await {
-        app_state.refund_credit();
+        refund_if_charged(&app_state, charged_credit);
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("save map image: {error}"),
@@ -1163,11 +1349,7 @@ async fn handle_map_ingest(
     }
 
     let created_at = current_epoch_seconds();
-    let vlm_status_str = match processed.plan_outcome.status {
-        PlanSource::Live => "live",
-        PlanSource::Fixture => "fixture",
-        PlanSource::OfflineCvOnly => "offline_cv_only",
-    };
+    let vlm_status_str = processed.plan_outcome.status.as_wire_str();
 
     let map_record = graph::MapRecord {
         id: processed.map_id.clone(),
@@ -1193,11 +1375,11 @@ async fn handle_map_ingest(
     let cypher_diff = match persist_result {
         Ok(Ok(statements)) => statements,
         Ok(Err(error_message)) => {
-            app_state.refund_credit();
+            refund_if_charged(&app_state, charged_credit);
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, error_message);
         }
         Err(join_error) => {
-            app_state.refund_credit();
+            refund_if_charged(&app_state, charged_credit);
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("persist map task: {join_error}"),
@@ -1285,6 +1467,10 @@ async fn handle_map_ingest(
         "engine": format!("unified-cv+{}", vlm_status_str),
         "vlm_status": vlm_status_str,
         "vlm_detail": processed.plan_outcome.detail,
+        "vlm_stages": {
+            "pois": vlm_stages.pois,
+            "paths": vlm_stages.paths,
+        },
         "created_at": created_at,
         "image_width": processed.work_width,
         "image_height": processed.work_height,

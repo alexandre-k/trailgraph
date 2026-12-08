@@ -138,7 +138,33 @@ export function buildRouteFilterParams(maxDifficulty, stepFreeOnly) {
  * Create POI template. `uniqueSuffix` (e.g. a base-36 timestamp) keeps ids unique across
  * sessions, since `customPoiIndex` restarts at 1 on every page load.
  */
-export function buildCreatePoiCypher(mapId, latLng, customPoiIndex = 1, uniqueSuffix = "") {
+/** Categories offered when creating a POI on the map (the VLM's 11 categories). */
+export const POI_CATEGORIES = Object.freeze([
+  "pin",
+  "landmark",
+  "park",
+  "station",
+  "bus_stop",
+  "store",
+  "mall",
+  "hospital",
+  "school",
+  "shrine",
+  "bath",
+]);
+
+/**
+ * `CREATE (p:POI {...})` for a new POI at `latLng`. `poiDetails.name` (default
+ * `Custom Spot N`) and `poiDetails.category` (one of `POI_CATEGORIES`, default `pin`)
+ * describe it.
+ */
+export function buildCreatePoiCypher(
+  mapId,
+  latLng,
+  customPoiIndex = 1,
+  uniqueSuffix = "",
+  poiDetails = {},
+) {
   const safeMapId = escapeCypherDoubleQuoted(mapId || "park");
   const safeIndex = Math.max(1, Number.isFinite(customPoiIndex) ? Math.floor(customPoiIndex) : 1);
   const safeSuffix = String(uniqueSuffix || "").replace(/[^A-Za-z0-9_-]/g, "");
@@ -146,7 +172,11 @@ export function buildCreatePoiCypher(mapId, latLng, customPoiIndex = 1, uniqueSu
   const coords = isValidLatLonPair(latLng) ? latLng : DEFAULT_CUSTOM_POI_COORDS;
   const formattedLat = formatCoordinateNumber(coords[0]);
   const formattedLon = formatCoordinateNumber(coords[1]);
-  return `CREATE (p:POI {id: "${poiId}", scn: "${safeMapId}", name: "Custom Spot ${safeIndex}", category: "pin", lat: ${formattedLat}, lon: ${formattedLon}}) RETURN p`;
+  const requestedName = String((poiDetails && poiDetails.name) || "").trim();
+  const safeName = escapeCypherDoubleQuoted(requestedName || "Custom Spot " + safeIndex);
+  const requestedCategory = poiDetails && poiDetails.category;
+  const safeCategory = POI_CATEGORIES.includes(requestedCategory) ? requestedCategory : "pin";
+  return `CREATE (p:POI {id: "${poiId}", scn: "${safeMapId}", name: "${safeName}", category: "${safeCategory}", lat: ${formattedLat}, lon: ${formattedLon}}) RETURN p`;
 }
 
 /** Default reach (meters) for snapping a new POI onto the nearest road edge. */

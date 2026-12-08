@@ -1,0 +1,449 @@
+/**
+ * Export / Import sheet for sharing maps between devices (e.g. with LocalSend).
+ *
+ * Export builds a `.trailgraph.json` bundle from `GET /api/maps/{id}/export` for the active
+ * map or every saved map, as soon as the sheet opens, so the share button can call
+ * `navigator.share` straight from the tap (share sheets require a fresh user gesture).
+ * Files go to the system share sheet (pick LocalSend): in the Capacitor app through the
+ * Filesystem (cache) + Share plugins, in browsers through the Web Share API with the first
+ * file variant `canShare` accepts, and otherwise as a download. The clipboard gets the full
+ * JSON, or an image-free light copy when images are off or the text is large; in the app it
+ * refuses copies beyond Android's clipboard limit and points to Share / Save.
+ *
+ * Import reads a file or pasted JSON and posts it to `POST /api/maps/import`, which merges
+ * into RelateDB and never replaces local data.
+ */
+
+import { $, appState, setStatusLine, showToast } from "./state.js";
+import { getJson, postJson } from "./graph-api.js";
+import {
+  combineShareBundles,
+  describeImportResult,
+  formatByteSize,
+  importedMapIds,
+  parseShareBundleText,
+  prepareClipboardPayload,
+  buildShareFileCandidates,
+  buildShareFileName,
+  pickShareableFile,
+  summarizeShareBundle,
+  utf8ByteLength,
+  ANDROID_CLIPBOARD_MAX_BYTES,
+  SHARE_FILE_MIME_TYPE,
+} from "./share-bundle.js";
+import { canReadClipboard, isNativeApp, readClipboardText, writeClipboardText } from "./clipboard.js";
+
+export const MAPS_IMPORTED_EVENT = "trailgraph:maps-imported";
+
+const IMPORT_TIMEOUT_MS = 180000;
+const EXPORT_SCOPES = Object.freeze({ ACTIVE: "active", ALL: "all" });
+const SEGMENT_ACTIVE_CLASS = "ios-glass-pill-active px-3 py-1 font-label text-label-sm";
+const SEGMENT_IDLE_CLASS = "px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm";
+const TAB_ACTIVE_CLASS = "ios-glass-pill-active px-4 py-1.5 font-label text-label-sm";
+const TAB_IDLE_CLASS = "px-4 py-1.5 rounded-full text-ink-secondary font-label text-label-sm";
+
+const shareState = {
+  hidHistorySheet: false,
+  scope: EXPORT_SCOPES.ACTIVE,
+  includeImages: true,
+  bundle: null,
+  bundleText: "",
+  prepareSequence: 0,
+  isImporting: false,
+};
+
+function setExportMessage(text) {
+  const element = $("share-export-message");
+  if (element) element.textContent = text || "";
+}
+
+function setImportMessage(text) {
+  const element = $("share-import-message");
+  if (element) element.textContent = text || "";
+}
+
+function setExportButtonsEnabled(isEnabled) {
+  ["btn-share-file", "btn-share-clipboard"].forEach((buttonId) => {
+    const button = $(buttonId);
+    if (button) button.disabled = !isEnabled;
+  });
+}
+
+function savedMapIdsForScope() {
+  const historyIds = (appState.mapHistory || []).map((item) => item.id).filter(Boolean);
+  if (shareState.scope === EXPORT_SCOPES.ALL) return historyIds;
+  const activeId = appState.activeHistoryId;
+  return activeId && historyIds.includes(activeId) ? [activeId] : [];
+}
+
+function renderExportControls() {
+  const activeButton = $("share-scope-active");
+  const allButton = $("share-scope-all");
+  if (activeButton) {
+    activeButton.className =
+      shareState.scope === EXPORT_SCOPES.ACTIVE ? SEGMENT_ACTIVE_CLASS : SEGMENT_IDLE_CLASS;
+  }
+  if (allButton) {
+    allButton.className =
+      shareState.scope === EXPORT_SCOPES.ALL ? SEGMENT_ACTIVE_CLASS : SEGMENT_IDLE_CLASS;
+  }
+  const imagesToggle = $("share-include-images");
+  if (imagesToggle) imagesToggle.checked = shareState.includeImages;
+}
+
+/** Fetch and combine the export bundles for the current scope and image choice. */
+async function prepareExportBundle() {
+  const sequence = ++shareState.prepareSequence;
+  shareState.bundle = null;
+  shareState.bundleText = "";
+  setExportButtonsEnabled(false);
+  setExportMessage("");
+  const summaryLine = $("share-export-summary");
+  const mapIds = savedMapIdsForScope();
+  if (!mapIds.length) {
+    if (summaryLine) {
+      summaryLine.textContent =
+        shareState.scope === EXPORT_SCOPES.ACTIVE
+          ? "No transposed map is open — open one from History or choose All maps"
+          : "No transposed maps to export yet";
+    }
+    return;
+  }
+  if (summaryLine) {
+    summaryLine.textContent =
+      "Preparing " + mapIds.length + " map" + (mapIds.length === 1 ? "" : "s") + "…";
+  }
+
+  const imageQuery = shareState.includeImages ? "true" : "false";
+  const responses = await Promise.all(
+    mapIds.map((mapId) =>
+      getJson("/api/maps/" + encodeURIComponent(mapId) + "/export?image=" + imageQuery),
+    ),
+  );
+  if (sequence !== shareState.prepareSequence) return;
+  if (responses.every((response) => !response)) {
+    if (summaryLine) summaryLine.textContent = "Server unreachable — exports come from RelateDB";
+    return;
+  }
+  const bundles = responses.filter((response) => response && response.ok).map((response) => response.json);
+  const missingCount = mapIds.length - bundles.length;
+  const bundle = combineShareBundles(bundles, Math.floor(Date.now() / 1000));
+  if (!bundle.maps.length) {
+    if (summaryLine) summaryLine.textContent = "These maps are not on the server (local-only entries)";
+    return;
+  }
+  shareState.bundle = bundle;
+  shareState.bundleText = JSON.stringify(bundle);
+  const summary = summarizeShareBundle(bundle);
+  if (summaryLine) {
+    summaryLine.textContent =
+      summary.maps +
+      " map" +
+      (summary.maps === 1 ? "" : "s") +
+      " · " +
+      summary.pois +
+      " POIs · " +
+      summary.junctions +
+      " nodes · " +
+      summary.relationships +
+      " edges · " +
+      (summary.images ? summary.images + " image" + (summary.images === 1 ? "" : "s") + " · " : "") +
+      formatByteSize(utf8ByteLength(shareState.bundleText)) +
+      (missingCount ? " · " + missingCount + " not on server" : "");
+  }
+  setExportButtonsEnabled(true);
+}
+
+function downloadBundleFile(fileName, text) {
+  const blobUrl = URL.createObjectURL(new Blob([text], { type: SHARE_FILE_MIME_TYPE }));
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+}
+
+/** Capacitor Share + Filesystem plugins inside the Android app, else null. */
+function nativeSharePlugins() {
+  if (!isNativeApp()) return null;
+  const plugins = window.Capacitor.Plugins || {};
+  return plugins.Share && plugins.Filesystem
+    ? { share: plugins.Share, filesystem: plugins.Filesystem }
+    : null;
+}
+
+/** App: write the bundle to the cache and hand it to Android's share sheet (LocalSend). */
+async function shareBundleNatively(plugins, fileName) {
+  setExportMessage("Preparing " + fileName + "…");
+  try {
+    const written = await plugins.filesystem.writeFile({
+      path: "exports/" + fileName,
+      data: shareState.bundleText,
+      directory: "CACHE",
+      encoding: "utf8",
+      recursive: true,
+    });
+    await plugins.share.share({ files: [written.uri], dialogTitle: "Send " + fileName });
+    setExportMessage("Shared " + fileName);
+  } catch (error) {
+    const reason = String((error && (error.message || error.code)) || error || "unknown error");
+    if (/cancel/i.test(reason)) {
+      setExportMessage("Share cancelled");
+      return;
+    }
+    setExportMessage(
+      "Could not share the file (" + reason + ") — turn images off for a smaller file, or copy it",
+    );
+  }
+}
+
+async function shareBundleAsFile() {
+  if (!shareState.bundle) return;
+  const fileName = buildShareFileName(shareState.bundle);
+  const plugins = nativeSharePlugins();
+  if (plugins) {
+    await shareBundleNatively(plugins, fileName);
+    return;
+  }
+
+  // Runs synchronously from the tap, so the share call still has the user gesture.
+  const shareable =
+    typeof navigator.share === "function"
+      ? pickShareableFile(
+          buildShareFileCandidates(fileName),
+          (candidate) =>
+            new File([shareState.bundleText], candidate.fileName, { type: candidate.mimeType }),
+          typeof navigator.canShare === "function" ? (data) => navigator.canShare(data) : null,
+        )
+      : null;
+  if (shareable) {
+    try {
+      // Files only: extra title/text arrives in LocalSend as a second, text-only item.
+      await navigator.share({ files: [shareable.file] });
+      setExportMessage("Shared " + shareable.candidate.fileName);
+      return;
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        setExportMessage("Share cancelled");
+        return;
+      }
+      // NotAllowedError (gesture expired, permissions policy) or a rejected file: save instead.
+      console.warn("Web Share failed, saving the file instead", error);
+    }
+  }
+  downloadBundleFile(fileName, shareState.bundleText);
+  setExportMessage("Saved " + fileName + " — send it with LocalSend");
+}
+
+async function copyBundleToClipboard() {
+  if (!shareState.bundle) return;
+  const payload = prepareClipboardPayload(shareState.bundle, {
+    forceCompact: !shareState.includeImages,
+    maxBytes: isNativeApp() ? ANDROID_CLIPBOARD_MAX_BYTES : Infinity,
+  });
+  if (payload.tooLarge) {
+    setExportMessage(
+      "Too large for the phone clipboard (" +
+        formatByteSize(payload.byteLength) +
+        ") — use Share / Save .trailgraph.json",
+    );
+    return;
+  }
+  try {
+    await writeClipboardText(payload.text);
+  } catch {
+    setExportMessage("The clipboard refused the copy — use Share / Save instead");
+    return;
+  }
+  const message = payload.compacted
+    ? "Copied light JSON without images (" +
+      formatByteSize(payload.fullByteLength) +
+      " → " +
+      formatByteSize(payload.byteLength) +
+      ")"
+    : "Copied " + formatByteSize(payload.byteLength) + " of JSON";
+  setExportMessage(message);
+  showToast(message);
+}
+
+async function importBundleText(text, sourceLabel) {
+  if (shareState.isImporting) return;
+  let bundle;
+  try {
+    bundle = parseShareBundleText(text);
+  } catch (error) {
+    setImportMessage(error.message);
+    return;
+  }
+  const summary = summarizeShareBundle(bundle);
+  shareState.isImporting = true;
+  setImportMessage(
+    "Merging " + summary.maps + " map" + (summary.maps === 1 ? "" : "s") + " from " + sourceLabel + "…",
+  );
+  try {
+    const response = await postJson("/api/maps/import", bundle, IMPORT_TIMEOUT_MS);
+    if (!response) {
+      setImportMessage("Server unreachable — nothing was imported");
+      return;
+    }
+    if (!response.ok) {
+      setImportMessage((response.json && response.json.error) || "Import failed (" + response.status + ")");
+      return;
+    }
+    const resultText = describeImportResult(response.json);
+    const errors = (response.json && response.json.errors) || [];
+    setImportMessage(resultText + (errors.length ? " · " + errors.length + " skipped: " + errors[0] : ""));
+    showToast(resultText);
+    setStatusLine(resultText);
+    const textArea = $("share-import-text");
+    if (textArea) textArea.value = "";
+    window.dispatchEvent(
+      new CustomEvent(MAPS_IMPORTED_EVENT, {
+        detail: { mapIds: importedMapIds(response.json), importResult: response.json },
+      }),
+    );
+  } finally {
+    shareState.isImporting = false;
+  }
+}
+
+async function pasteAndImport() {
+  const textArea = $("share-import-text");
+  if (!canReadClipboard()) {
+    if (textArea) textArea.focus();
+    setImportMessage("Long-press the box and choose Paste, then Merge Pasted JSON");
+    return;
+  }
+  try {
+    const text = await readClipboardText();
+    if (!text || !text.trim()) {
+      setImportMessage("The clipboard is empty");
+      return;
+    }
+    if (textArea) textArea.value = text;
+    await importBundleText(text, "the clipboard");
+  } catch {
+    if (textArea) textArea.focus();
+    setImportMessage("Clipboard access was refused — long-press the box and choose Paste");
+  }
+}
+
+function showTab(tabName) {
+  const isExport = tabName !== "import";
+  const exportTab = $("share-tab-export");
+  const importTab = $("share-tab-import");
+  if (exportTab) {
+    exportTab.className = isExport ? TAB_ACTIVE_CLASS : TAB_IDLE_CLASS;
+    exportTab.setAttribute("aria-selected", isExport ? "true" : "false");
+  }
+  if (importTab) {
+    importTab.className = isExport ? TAB_IDLE_CLASS : TAB_ACTIVE_CLASS;
+    importTab.setAttribute("aria-selected", isExport ? "false" : "true");
+  }
+  const exportPanel = $("share-export-panel");
+  const importPanel = $("share-import-panel");
+  if (exportPanel) {
+    exportPanel.classList.toggle("hidden", !isExport);
+    exportPanel.classList.toggle("flex", isExport);
+  }
+  if (importPanel) {
+    importPanel.classList.toggle("hidden", isExport);
+    importPanel.classList.toggle("flex", !isExport);
+  }
+  if (isExport) prepareExportBundle();
+}
+
+export function openShareSheet(tabName = "export") {
+  const sheet = $("share-sheet");
+  if (!sheet) return;
+  shareState.scope = appState.activeHistoryId ? EXPORT_SCOPES.ACTIVE : EXPORT_SCOPES.ALL;
+  renderExportControls();
+  setExportMessage("");
+  setImportMessage("");
+  // One sheet at a time: History steps aside and comes back when this sheet closes.
+  const historySheet = $("history-sheet");
+  shareState.hidHistorySheet = Boolean(historySheet && !historySheet.classList.contains("hidden"));
+  if (shareState.hidHistorySheet) historySheet.classList.add("hidden");
+  sheet.classList.remove("hidden");
+  showTab(tabName);
+}
+
+/** Close the sheet; `{ restoreHistory: false }` keeps History closed (e.g. after an import). */
+export function closeShareSheet({ restoreHistory = true } = {}) {
+  const sheet = $("share-sheet");
+  if (sheet) sheet.classList.add("hidden");
+  shareState.prepareSequence += 1;
+  const historySheet = $("history-sheet");
+  if (restoreHistory && shareState.hidHistorySheet && historySheet) {
+    historySheet.classList.remove("hidden");
+  }
+  shareState.hidHistorySheet = false;
+}
+
+export function initShareSheet() {
+  const sheet = $("share-sheet");
+  if (sheet) {
+    sheet.addEventListener("click", (event) => {
+      if (event.target === sheet) closeShareSheet();
+    });
+  }
+  const closeButton = $("btn-close-share");
+  if (closeButton) closeButton.onclick = () => closeShareSheet();
+  const exportTab = $("share-tab-export");
+  if (exportTab) exportTab.onclick = () => showTab("export");
+  const importTab = $("share-tab-import");
+  if (importTab) importTab.onclick = () => showTab("import");
+
+  const scopeActive = $("share-scope-active");
+  if (scopeActive) {
+    scopeActive.onclick = () => {
+      shareState.scope = EXPORT_SCOPES.ACTIVE;
+      renderExportControls();
+      prepareExportBundle();
+    };
+  }
+  const scopeAll = $("share-scope-all");
+  if (scopeAll) {
+    scopeAll.onclick = () => {
+      shareState.scope = EXPORT_SCOPES.ALL;
+      renderExportControls();
+      prepareExportBundle();
+    };
+  }
+  const imagesToggle = $("share-include-images");
+  if (imagesToggle) {
+    imagesToggle.onchange = () => {
+      shareState.includeImages = imagesToggle.checked;
+      prepareExportBundle();
+    };
+  }
+  const fileButton = $("btn-share-file");
+  if (fileButton) fileButton.onclick = () => shareBundleAsFile();
+  const clipboardButton = $("btn-share-clipboard");
+  if (clipboardButton) clipboardButton.onclick = () => copyBundleToClipboard();
+
+  const fileInput = $("share-import-file");
+  if (fileInput) {
+    fileInput.onchange = async (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      if (!file) return;
+      try {
+        await importBundleText(await file.text(), file.name || "the file");
+      } catch {
+        setImportMessage("Could not read " + (file.name || "the file"));
+      }
+    };
+  }
+  const pasteButton = $("btn-share-paste");
+  if (pasteButton) pasteButton.onclick = () => pasteAndImport();
+  const importTextButton = $("btn-share-import-text");
+  if (importTextButton) {
+    importTextButton.onclick = () => {
+      const textArea = $("share-import-text");
+      importBundleText(textArea ? textArea.value : "", "the pasted text");
+    };
+  }
+}

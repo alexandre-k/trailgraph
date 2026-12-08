@@ -1,0 +1,382 @@
+/*
+ * TrailGraph iOS frosted-glass design system.
+ *
+ * Tokens: slate-deep #0F172A base; text #FFFFFF / #E2E8F0 / #CBD5E1; accents cyan #22D3EE
+ * and teal #2DD4BF; GPS emerald #10B981; pin amber #FBBF24; compass North coral #FB7185,
+ * coral-muted #FCA5A5, destructive #EF4444 / #DC2626.
+ *
+ * Surfaces:
+ *   .ios-glass            floating capsules and round controls (rounded-full)
+ *   .ios-glass-strong     elevated drawers, dialogs and helper pills
+ *   .ios-glass-sheet      bottom sheets (rounded-t-3xl, with .ios-sheet-grabber)
+ *   .ios-glass-card       cards inside sheets (rounded-2xl)
+ *   .ios-glass-btn        secondary buttons; .ios-glass-pill-active selected segment
+ *   .ios-switch           On/Off toggle (checkbox)
+ */
+
+:root {
+  --slate-deep: #0f172a;
+  --ink-primary: #ffffff;
+  --ink-secondary: #e2e8f0;
+  --ink-muted: #cbd5e1;
+  --accent-cyan: #22d3ee;
+  --accent-teal: #2dd4bf;
+  --gps-emerald: #10b981;
+  --amber-pin: #fbbf24;
+  --coral-north: #fb7185;
+  --coral-muted: #fca5a5;
+  --danger-red: #ef4444;
+  --danger-solid: #dc2626;
+  --compass-south: #94a3b8;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.font-mono,
+.tabular-nums,
+.ios-metric {
+  font-variant-numeric: tabular-nums;
+}
+
+.ios-metric {
+  font-family: var(--font-mono);
+}
+
+/* Floating capsules & controls */
+.ios-glass {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.26) 0%,
+    rgba(255, 255, 255, 0.12) 55%,
+    rgba(255, 255, 255, 0.18) 100%
+  );
+  -webkit-backdrop-filter: blur(22px) saturate(210%) brightness(1.08);
+  backdrop-filter: blur(22px) saturate(210%) brightness(1.08);
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.55),
+    0 8px 24px rgba(2, 6, 23, 0.28);
+  color: var(--ink-primary);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+}
+
+/* Elevated drawers, dialogs & helper pills */
+.ios-glass-strong {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(40, 48, 64, 0.42) 60%,
+    rgba(24, 30, 44, 0.5) 100%
+  );
+  -webkit-backdrop-filter: blur(26px) saturate(220%) brightness(1.1);
+  backdrop-filter: blur(26px) saturate(220%) brightness(1.1);
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.5),
+    0 18px 48px rgba(2, 6, 23, 0.45);
+  color: var(--ink-primary);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+}
+
+/* Bottom sheets */
+.ios-glass-sheet {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(30, 36, 48, 0.46) 38%,
+    rgba(18, 22, 32, 0.56) 100%
+  );
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  backdrop-filter: blur(28px) saturate(200%);
+  border-top: 1px solid rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.45),
+    0 -18px 48px rgba(2, 6, 23, 0.5);
+  color: var(--ink-primary);
+}
+
+.ios-sheet-grabber {
+  width: 2.25rem;
+  height: 0.25rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.3);
+  margin: 0 auto;
+  flex-shrink: 0;
+}
+
+.ios-glass-card {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.18);
+  border-radius: 1rem;
+}
+
+.ios-glass-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 9999px;
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35);
+  color: var(--ink-primary);
+  font-family: var(--font-ui);
+  font-weight: 600;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    opacity 0.15s ease,
+    transform 0.1s ease;
+}
+
+.ios-glass-btn:hover {
+  border-color: rgba(255, 255, 255, 0.5);
+}
+
+.ios-glass-btn:active,
+.ios-glass:active {
+  transform: scale(0.97);
+}
+
+.ios-glass-btn:disabled,
+.ios-glass-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.ios-glass-btn-primary {
+  background: linear-gradient(160deg, rgba(34, 211, 238, 0.95), rgba(45, 212, 191, 0.88));
+  border-color: rgba(255, 255, 255, 0.55);
+  color: var(--slate-deep);
+  text-shadow: none;
+}
+
+.ios-glass-btn-danger {
+  background: linear-gradient(160deg, rgba(239, 68, 68, 0.92), rgba(220, 38, 38, 0.92));
+  border-color: rgba(255, 255, 255, 0.4);
+  color: var(--ink-primary);
+}
+
+.ios-glass-pill-active {
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--slate-deep);
+  box-shadow:
+    0 1px 3px rgba(2, 6, 23, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  text-shadow: none;
+}
+
+/* Element-qualified so the Tailwind forms plugin's white input reset does not win. */
+input.ios-glass-input,
+textarea.ios-glass-input,
+select.ios-glass-input,
+.ios-glass-input {
+  background-color: rgba(15, 23, 42, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: var(--ink-primary);
+  border-radius: 0.875rem;
+}
+
+.ios-glass-input::placeholder {
+  color: rgba(203, 213, 225, 0.75);
+}
+
+input.ios-glass-input:focus,
+textarea.ios-glass-input:focus,
+select.ios-glass-input:focus {
+  outline: none;
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.22);
+}
+
+.ios-glass-input option {
+  background: var(--slate-deep);
+  color: var(--ink-primary);
+}
+
+/* On/Off switch: <span class="ios-switch"><input type="checkbox"><span class="ios-switch-track"></span></span>.
+   The checkbox stays the real, focusable control on top; the track draws the switch. */
+.ios-switch {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 3rem;
+  height: 1.75rem;
+}
+
+.ios-switch input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.ios-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  box-shadow: inset 0 1px 2px rgba(2, 6, 23, 0.35);
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease;
+}
+
+.ios-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.4);
+  transition: transform 0.2s ease;
+}
+
+.ios-switch input:checked + .ios-switch-track {
+  background: linear-gradient(160deg, var(--accent-cyan), var(--accent-teal));
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.ios-switch input:checked + .ios-switch-track::after {
+  transform: translateX(1.25rem);
+}
+
+.ios-switch input:focus-visible + .ios-switch-track {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* While a POI is being placed, the user-pin hint would contradict the POI card. */
+body.placing-poi #placement-helper {
+  display: none !important;
+}
+
+/* Map background and rotated-tile seams (see syncRotatedTileClass in map-view.js).
+   North-up, tiles stay at their exact 256 px with Leaflet's plus-lighter edge blending.
+   Rotated, each tile overlaps its right and bottom neighbours by 1 CSS px (it is placed by its
+   top-left corner), and normal blending keeps the overlap from drawing a brighter line. */
+#main-map.leaflet-container {
+  background-color: var(--slate-deep);
+}
+
+#main-map.map-rotated img.leaflet-tile {
+  width: calc(256px + 1px) !important;
+  height: calc(256px + 1px) !important;
+  mix-blend-mode: normal;
+  outline: 1px solid transparent;
+  backface-visibility: hidden;
+}
+
+#main-map.map-rotated .leaflet-tile-container {
+  will-change: transform;
+}
+
+/* Compass */
+.map-compass-needle {
+  transition: transform 0.08s linear;
+  transform-origin: 50% 50%;
+}
+
+.map-compass.is-north-up .map-compass-needle {
+  opacity: 0.92;
+}
+
+/* GPS telemetry */
+.gps-signal-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+
+.gps-signal-bars span {
+  width: 3px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background-color 0.2s ease;
+}
+
+.gps-signal-bars span:nth-child(1) {
+  height: 5px;
+}
+
+.gps-signal-bars span:nth-child(2) {
+  height: 8px;
+}
+
+.gps-signal-bars span:nth-child(3) {
+  height: 12px;
+}
+
+.gps-fix-pulse {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--gps-emerald);
+  box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.6);
+}
+
+.gps-fix-pulse.is-pulsing {
+  animation: trailgraph-fix-pulse 1.1s ease-out;
+}
+
+.gps-fix-pulse.is-stale {
+  background: var(--amber-pin);
+}
+
+@keyframes trailgraph-fix-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgba(16, 185, 129, 0);
+  }
+}
+
+/* Toast */
+#toast {
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+}
+
+#toast.is-hidden {
+  opacity: 0;
+  transform: translate(-50%, -12px);
+  pointer-events: none;
+}
+
+/* Leaflet controls sit above the floating bottom bar */
+.leaflet-bottom {
+  bottom: var(--bottom-overlay-height, 0px);
+}
+
+.spin {
+  animation: trailgraph-spin 0.9s linear infinite;
+}
+
+@keyframes trailgraph-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gps-fix-pulse.is-pulsing,
+  .spin,
+  .map-compass-needle {
+    animation: none;
+    transition: none;
+  }
+}

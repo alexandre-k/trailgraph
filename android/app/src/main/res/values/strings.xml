@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TrailGraph</string>
+    <string name="title_activity_main">TrailGraph</string>
+    <string name="package_name">app.trailgraph</string>
+    <string name="custom_url_scheme">app.trailgraph</string>
+</resources>

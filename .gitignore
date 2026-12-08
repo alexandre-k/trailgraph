@@ -1,7 +1,7 @@
 target/
 node_modules/
 dist/
-android/
+# android/ is tracked (native GnssStatus plugin); android/.gitignore excludes builds and synced web assets
 trailgraph.rl
 # Local self-signed TLS certificate and private key (HTTPS_PORT)
 tls/

@@ -1,9 +1,11 @@
 /**
  * User-position mode state machine: live GPS tracking vs. manual tap-to-place pinning.
  *
- *   live_gps ──(location pill)──▶ manual_unlocked ◀──(lock toggle)──▶ manual_locked
- *      ▲                                 │                                  │
- *      └───────────(resume Live GPS)─────┴──────────────────────────────────┘
+ *   live_gps ──(pin toggle)──▶ manual_unlocked ◀──(pin toggle)──▶ manual_locked
+ *      ▲                               │                                 │
+ *      └──────────(resume Live GPS)────┴─────────────────────────────────┘
+ *
+ * The pin toggle is the single bottom (thumb-reach) button next to Recenter.
  */
 
 export const LOCATION_MODES = Object.freeze({
@@ -25,18 +27,14 @@ export function isManualLocationMode(mode) {
   );
 }
 
-/** Next mode when the top-row location pill is tapped. */
-export function nextModeForLocationPill(mode) {
+/**
+ * Next mode when the bottom pin toggle is tapped: live GPS switches to manual placement,
+ * then the toggle locks and unlocks the pin.
+ */
+export function nextModeForPinToggle(mode) {
   if (mode === LOCATION_MODES.MANUAL_UNLOCKED) return LOCATION_MODES.MANUAL_LOCKED;
   if (mode === LOCATION_MODES.MANUAL_LOCKED) return LOCATION_MODES.MANUAL_UNLOCKED;
   return LOCATION_MODES.MANUAL_UNLOCKED;
-}
-
-/** Next mode when a lock toggle is tapped; a no-op while tracking live GPS. */
-export function nextModeForLockToggle(mode) {
-  if (mode === LOCATION_MODES.MANUAL_UNLOCKED) return LOCATION_MODES.MANUAL_LOCKED;
-  if (mode === LOCATION_MODES.MANUAL_LOCKED) return LOCATION_MODES.MANUAL_UNLOCKED;
-  return mode;
 }
 
 /** Whether a plain map tap should move the user position marker. */

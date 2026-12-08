@@ -90,6 +90,18 @@ describe("buildCreatePoiCypher & updateCreatePoiCoordinatesInQuery", () => {
     assert.match(query, /lon:\s*139\.983457/);
   });
 
+  it("uses the chosen name and category, escaping quotes and rejecting unknown categories", () => {
+    const query = buildCreatePoiCypher("map-1", [35.72, 139.98], 3, "abc", {
+      name: 'North "Gate"',
+      category: "station",
+    });
+    assert.match(query, /name:\s*"North \\"Gate\\""/);
+    assert.match(query, /category:\s*"station"/);
+    const fallback = buildCreatePoiCypher("map-1", [35.72, 139.98], 3, "", { category: "volcano" });
+    assert.match(fallback, /name:\s*"Custom Spot 3"/);
+    assert.match(fallback, /category:\s*"pin"/);
+  });
+
   it("falls back to default coordinates when latLng is missing", () => {
     const query = buildCreatePoiCypher("map-2", null, 1);
     assert.match(query, /lat:\s*35\.721900/);

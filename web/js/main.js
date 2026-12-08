@@ -32,6 +32,7 @@ import {
   fetchMapsList,
   fetchMapDetail,
   executeMapCypher,
+  syncGraphFromRelateDb,
   clearActiveCypherRouteLayer,
   clearCypherHighlightLayer,
   selectCypherHitForNode,
@@ -69,13 +70,11 @@ import {
 import {
   LOCATION_MODES,
   isKnownLocationMode,
-  nextModeForLocationPill,
-  nextModeForLockToggle,
+  nextModeForPinToggle,
   shouldAcceptGpsFix,
   shouldMapTapMoveUser,
 } from "./location-mode.js";
 import {
-  buildCreatePoiCypher,
   buildRouteFromGpsCypher,
   buildShortestPathCypher,
   describeUnsnappedPois,
@@ -83,6 +82,23 @@ import {
   resolveRouteTargetNode,
   updateCreatePoiCoordinatesInQuery,
 } from "./cypher-helpers.js";
+import { canReadClipboard, readClipboardText, writeClipboardText } from "./clipboard.js";
+import {
+  initGpsTelemetry,
+  recordGpsError,
+  recordGpsFix,
+  startGpsTelemetry,
+  stopGpsTelemetry,
+} from "./gps-telemetry.js";
+import { initMapCompass } from "./map-compass.js";
+import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
+import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
+import {
+  describeVlmStages,
+  loadVlmStages,
+  saveVlmStages,
+  usesAnyVlmStage,
+} from "./vlm-stages.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -100,10 +116,8 @@ function wireLayerToggle() {
   applyView();
 }
 
-const LOCATION_PILL_BASE_CLASS =
-  "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-deep/90 backdrop-blur-md border font-label text-label-sm shrink-0 shadow ";
 const THUMB_LOCK_BASE_CLASS =
-  "w-10 h-10 rounded-xl bg-slate-deep/90 backdrop-blur-md border items-center justify-center shadow-lg hover:opacity-90 transition-opacity ";
+  "ios-glass w-11 h-11 rounded-full flex items-center justify-center ";
 const LIVE_GPS_UNAVAILABLE_MESSAGES = {
   insecure: "Live GPS requires HTTPS — tap the map to place your position pin",
   unsupported: "Geolocation unavailable — tap the map to place your position pin",
@@ -130,6 +144,7 @@ function startGpsWatch() {
   appState.geoWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       if (!shouldAcceptGpsFix(appState.locationMode)) return;
+      recordGpsFix(pos);
       const latLng = [pos.coords.latitude, pos.coords.longitude];
       appState.manualPositionSet = false;
       setUserPositionWithSync(latLng, USER_POSITION_SOURCES.GPS);
@@ -141,6 +156,7 @@ function startGpsWatch() {
     },
     (err) => {
       if (!shouldAcceptGpsFix(appState.locationMode)) return;
+      recordGpsError(err);
       if (err && err.code === GEOLOCATION_PERMISSION_DENIED) {
         setUserPositionWithSync(appState.userPosition, appState.userPositionSource);
         setLocationMode(LOCATION_MODES.MANUAL_UNLOCKED);
@@ -159,55 +175,29 @@ function updateLocationModeUi(mode) {
   const isLive = mode === LOCATION_MODES.LIVE_GPS;
   const isLocked = mode === LOCATION_MODES.MANUAL_LOCKED;
   const isPlacing = shouldMapTapMoveUser(mode);
-  const accentClass = isPlacing
-    ? "border-amber-pin/70 text-amber-pin"
-    : "border-gps-emerald/70 text-gps-emerald";
 
-  const pill = $("btn-location-mode");
-  if (pill) {
-    pill.className = LOCATION_PILL_BASE_CLASS + accentClass;
-    pill.setAttribute("aria-pressed", isLocked ? "true" : "false");
-    pill.setAttribute(
-      "aria-label",
-      isLive
-        ? "Live GPS on — switch to manual position pin"
-        : isLocked
-          ? "Pin locked — unlock to reposition"
-          : "Placing pin — lock position",
-    );
-  }
-  const dot = $("location-mode-dot");
-  if (dot) {
-    dot.className = isLive
-      ? "w-1.5 h-1.5 rounded-full bg-gps-emerald inline-block"
-      : "hidden";
-  }
-  const icon = $("location-mode-icon");
-  if (icon) {
-    icon.classList.toggle("hidden", isLive);
-    icon.textContent = isLocked ? "lock" : "lock_open";
-  }
-  const label = $("location-mode-label");
-  if (label) {
-    label.textContent = isLive
-      ? "Live GPS"
-      : isLocked
-        ? "Pin Locked"
-        : "Tap Map to Pin";
-  }
-
+  // The bottom pin toggle is the only pin control: Live GPS → place a pin → lock ↔ unlock.
   const thumbLock = $("btn-thumb-lock");
   if (thumbLock) {
-    thumbLock.className =
-      THUMB_LOCK_BASE_CLASS + accentClass + (isLive ? " hidden" : " flex");
+    const accentClass = isLive
+      ? "text-ink-primary"
+      : isPlacing
+        ? "text-amber-pin border-amber-pin/70"
+        : "text-gps-emerald border-gps-emerald/70";
+    thumbLock.className = THUMB_LOCK_BASE_CLASS + accentClass;
     thumbLock.setAttribute("aria-pressed", isLocked ? "true" : "false");
-    thumbLock.setAttribute(
-      "aria-label",
-      isLocked ? "Unlock pinned position" : "Lock pinned position",
-    );
+    const actionLabel = isLive
+      ? "Switch to a manual position pin"
+      : isLocked
+        ? "Pin locked — unlock to reposition"
+        : "Placing pin — lock position";
+    thumbLock.setAttribute("aria-label", actionLabel);
+    thumbLock.title = actionLabel;
   }
   const thumbLockIcon = $("thumb-lock-icon");
-  if (thumbLockIcon) thumbLockIcon.textContent = isLocked ? "lock" : "lock_open";
+  if (thumbLockIcon) {
+    thumbLockIcon.textContent = isLive ? "push_pin" : isLocked ? "lock" : "lock_open";
+  }
 
   const resumeLiveGps = $("btn-resume-live-gps");
   if (resumeLiveGps) {
@@ -220,7 +210,6 @@ function updateLocationModeUi(mode) {
     helper.classList.toggle("flex", isPlacing);
   }
   setPlacementIndicator(isPlacing);
-  requestAnimationFrame(() => map.invalidateSize());
 }
 
 /**
@@ -241,9 +230,11 @@ function setLocationMode(requestedMode) {
   appState.locationMode = mode;
   appState.liveGpsEnabled = mode === LOCATION_MODES.LIVE_GPS;
   if (appState.liveGpsEnabled) {
+    startGpsTelemetry();
     startGpsWatch();
   } else {
     stopGpsWatch();
+    stopGpsTelemetry();
   }
   updateLocationModeUi(mode);
 }
@@ -334,7 +325,6 @@ function wireCypherDrawer() {
       const hidden = drawer.classList.toggle("hidden");
       if (toggleText) toggleText.textContent = hidden ? "Cypher ▸" : "Cypher ▾";
       toggleBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
-      requestAnimationFrame(() => map.invalidateSize());
     };
   }
   if (cypherInput) {
@@ -346,6 +336,7 @@ function wireCypherDrawer() {
     if (!mapEvent || !mapEvent.latlng) return;
     const clickedPair = [mapEvent.latlng.lat, mapEvent.latlng.lng];
     appState.lastClickedLatLng = clickedPair;
+    if (handlePoiPlacementTap(clickedPair)) return;
     if (drawer && !drawer.classList.contains("hidden") && cypherInput) {
       const updatedQuery = updateCreatePoiCoordinatesInQuery(cypherInput.value, clickedPair);
       if (updatedQuery) {
@@ -368,30 +359,6 @@ function wireCypherDrawer() {
     presetBtn.onclick = () => {
       const presetKey = presetBtn.getAttribute("data-cypher-preset");
       if (!cypherInput) return;
-
-      if (presetKey === "refreshPois") {
-        const refreshQuery = "CALL trailgraph.refresh_pois()";
-        cypherInput.value = refreshQuery;
-        appState.cypherInputDirty = true;
-        executeMapCypher(appState.activeScenario, refreshQuery, null, 240000);
-        return;
-      }
-
-      if (presetKey === "createPoi") {
-        const template = buildCreatePoiCypher(
-          appState.activeScenario,
-          appState.lastClickedLatLng || appState.userPosition,
-          appState.customPoiCounter,
-          Date.now().toString(36),
-        );
-        cypherInput.value = template;
-        appState.cypherInputDirty = true;
-        cypherInput.focus();
-        setStatusLine(
-          "Click map to update lat/lon or press Run Query to create & auto-snap POI",
-        );
-        return;
-      }
 
       if (presetKey === "gpsRoute") {
         const targetNode = resolveRouteTargetNode(
@@ -433,6 +400,22 @@ function wireCypherDrawer() {
       executeMapCypher(appState.activeScenario, template);
     };
   });
+  const syncButton = $("btn-sync-relatedb");
+  if (syncButton) {
+    syncButton.onclick = async () => {
+      const syncIcon = $("sync-relatedb-icon");
+      syncButton.disabled = true;
+      if (syncIcon) syncIcon.classList.add("spin");
+      setStatusLine("Syncing paths, nodes, edges and POIs from RelateDB…");
+      try {
+        const graphSummary = await syncGraphFromRelateDb();
+        if (!graphSummary) setStatusLine("RelateDB sync failed — server unreachable");
+      } finally {
+        syncButton.disabled = false;
+        if (syncIcon) syncIcon.classList.remove("spin");
+      }
+    };
+  }
   if (runBtn) {
     runBtn.onclick = () => {
       appState.cypherInputDirty = true;
@@ -451,7 +434,7 @@ function wireCypherDrawer() {
         "";
       const label = $("copy-label");
       try {
-        await navigator.clipboard.writeText(textToCopy);
+        await writeClipboardText(textToCopy);
         if (label) label.textContent = "Copied";
         setTimeout(() => {
           if (label) label.textContent = "Copy";
@@ -520,7 +503,7 @@ function escapeHtml(str) {
 }
 
 const HISTORY_CARD_BASE_CLASS =
-  "history-card relative p-3 rounded-xl bg-card-abyss border flex items-center gap-3 min-h-[72px]";
+  "history-card ios-glass-card relative p-3 flex items-center gap-3 min-h-[72px]";
 
 function buildHistoryThumbnail(item) {
   const thumbSource = item.thumbnail
@@ -533,12 +516,12 @@ function buildHistoryThumbnail(item) {
     thumbImage.src = thumbSource;
     thumbImage.alt = "";
     thumbImage.className =
-      "w-12 h-12 rounded-lg object-cover shrink-0 border border-card-border";
+      "w-12 h-12 rounded-xl object-cover shrink-0 border border-white/25";
     return thumbImage;
   }
   const placeholder = document.createElement("div");
   placeholder.className =
-    "w-12 h-12 rounded-lg bg-btn-slate border border-card-border shrink-0 flex items-center justify-center";
+    "ios-glass w-12 h-12 rounded-xl shrink-0 flex items-center justify-center";
   placeholder.innerHTML =
     '<span class="material-symbols-outlined text-ink-muted text-[20px]" aria-hidden="true">map</span>';
   return placeholder;
@@ -549,7 +532,7 @@ function buildHistoryCard(item) {
   const card = document.createElement("article");
   card.className =
     HISTORY_CARD_BASE_CLASS +
-    (isActive ? " border-accent-cyan" : " border-card-border");
+    (isActive ? " !border-accent-cyan" : "");
   card.dataset.mapId = item.id;
 
   const openButton = document.createElement("button");
@@ -565,6 +548,7 @@ function buildHistoryCard(item) {
   ];
   if (item.poiCount) metaParts.push(item.poiCount + " POIs");
   if (item.mapType && item.mapType !== "auto") metaParts.push(item.mapType);
+  if (item.vlmStatus === "vlm_disabled") metaParts.push("no VLM");
   const textColumn = document.createElement("div");
   textColumn.className = "flex-1 min-w-0";
   textColumn.innerHTML =
@@ -585,7 +569,7 @@ function buildHistoryCard(item) {
   const trashButton = document.createElement("button");
   trashButton.type = "button";
   trashButton.className =
-    "w-10 h-10 rounded-lg text-ink-muted hover:text-danger-red active:text-danger-red flex items-center justify-center shrink-0 transition-colors";
+    "w-10 h-10 rounded-full text-ink-muted hover:text-danger-red active:text-danger-red flex items-center justify-center shrink-0 transition-colors";
   trashButton.dataset.historyAction = "request-delete";
   trashButton.dataset.mapId = item.id;
   trashButton.setAttribute("aria-label", "Delete " + (item.title || item.id));
@@ -598,15 +582,15 @@ function buildHistoryCard(item) {
 function buildHistoryConfirmCard(item) {
   const card = document.createElement("article");
   card.className =
-    "history-card relative p-3 rounded-xl bg-card-abyss border border-danger-red/50 flex items-center justify-between gap-2 min-h-[72px]";
+    "history-card ios-glass-card relative p-3 !border-danger-red/60 flex items-center justify-between gap-2 min-h-[72px]";
   card.dataset.mapId = item.id;
   card.setAttribute("role", "group");
   card.setAttribute("aria-label", "Confirm deleting " + (item.title || item.id));
   card.innerHTML =
     '<span class="font-label text-label-lg text-ink-primary pl-1">Delete this map?</span>' +
     '<div class="flex items-center gap-2 shrink-0">' +
-    '<button type="button" data-history-action="cancel-delete" class="px-3.5 py-2 rounded-full bg-btn-slate border border-card-border text-ink-primary font-label text-label-sm hover:opacity-90 transition-opacity">Cancel</button>' +
-    '<button type="button" data-history-action="confirm-delete" class="px-3.5 py-2 rounded-full bg-danger-solid text-ink-primary font-label text-label-sm hover:opacity-90 transition-opacity">Delete</button>' +
+    '<button type="button" data-history-action="cancel-delete" class="ios-glass-btn px-3.5 py-2 font-label text-label-sm">Cancel</button>' +
+    '<button type="button" data-history-action="confirm-delete" class="ios-glass-btn ios-glass-btn-danger px-3.5 py-2 font-label text-label-sm">Delete</button>' +
     "</div>";
   card.querySelectorAll("[data-history-action]").forEach((actionButton) => {
     actionButton.dataset.mapId = item.id;
@@ -877,6 +861,34 @@ function wireHistorySheet() {
     refreshHistoryFromServer();
     handleGraphMutationResult(event.detail && event.detail.cypherResult);
   });
+  window.addEventListener("trailgraph:map-graph-synced", (event) => {
+    const graphSummary = (event.detail && event.detail.graphSummary) || {};
+    refreshHistoryFromServer();
+    if (hasRouteDestination()) refreshDestinationRoute({ immediate: true });
+    setStatusLine(
+      "Synced from RelateDB: " +
+        (graphSummary.edgeCount || 0) +
+        " path edges · " +
+        (graphSummary.nodeCount || 0) +
+        " nodes · " +
+        (graphSummary.poiCount || 0) +
+        " POIs",
+    );
+  });
+
+  const exportButton = $("btn-open-export");
+  if (exportButton) exportButton.onclick = () => openShareSheet("export");
+  const importButton = $("btn-open-import");
+  if (importButton) importButton.onclick = () => openShareSheet("import");
+  window.addEventListener(MAPS_IMPORTED_EVENT, async (event) => {
+    const importedIds = (event.detail && event.detail.mapIds) || [];
+    await refreshHistoryFromServer();
+    const firstImported = (appState.mapHistory || []).find((item) => importedIds.includes(item.id));
+    if (!firstImported) return;
+    closeShareSheet({ restoreHistory: false });
+    closeHistorySheet();
+    await selectHistoryItem(firstImported);
+  });
   window.addEventListener("trailgraph:destination-selected", (event) => {
     const detail = (event && event.detail) || {};
     handleDestinationSelected(detail.nodeId, {
@@ -905,15 +917,69 @@ function wireRecenter() {
     };
 }
 
+function wireZoomControls() {
+  const zoomInButton = $("btn-zoom-in");
+  if (zoomInButton) zoomInButton.onclick = () => map.zoomIn();
+  const zoomOutButton = $("btn-zoom-out");
+  if (zoomOutButton) zoomOutButton.onclick = () => map.zoomOut();
+}
+
+/** Keep Leaflet's bottom controls (attribution) above the floating bottom bar. */
+function trackBottomOverlayHeight() {
+  const bottomBar = $("bottom-cypher-bar");
+  if (!bottomBar || typeof ResizeObserver !== "function") return;
+  const updateHeight = () => {
+    document.documentElement.style.setProperty(
+      "--bottom-overlay-height",
+      Math.round(bottomBar.getBoundingClientRect().height) + "px",
+    );
+  };
+  new ResizeObserver(updateHeight).observe(bottomBar);
+  updateHeight();
+}
+
+function renderVlmStageControls() {
+  const stages = appState.vlmStages;
+  const poisToggle = $("vlm-pois-toggle");
+  if (poisToggle) {
+    poisToggle.checked = stages.pois;
+    poisToggle.setAttribute("aria-checked", stages.pois ? "true" : "false");
+  }
+  const pathsToggle = $("vlm-paths-toggle");
+  if (pathsToggle) {
+    pathsToggle.checked = stages.paths;
+    pathsToggle.setAttribute("aria-checked", stages.paths ? "true" : "false");
+  }
+  const summary = $("vlm-stage-summary");
+  if (summary) {
+    summary.textContent = describeVlmStages(stages);
+    summary.classList.toggle("text-accent-cyan", usesAnyVlmStage(stages));
+    summary.classList.toggle("text-gps-emerald", !usesAnyVlmStage(stages));
+  }
+}
+
+function wireVlmStageToggles() {
+  appState.vlmStages = loadVlmStages(window.localStorage);
+  const onToggle = () => {
+    appState.vlmStages = {
+      pois: Boolean($("vlm-pois-toggle") && $("vlm-pois-toggle").checked),
+      paths: Boolean($("vlm-paths-toggle") && $("vlm-paths-toggle").checked),
+    };
+    saveVlmStages(window.localStorage, appState.vlmStages);
+    renderVlmStageControls();
+  };
+  ["vlm-pois-toggle", "vlm-paths-toggle"].forEach((toggleId) => {
+    const toggle = $(toggleId);
+    if (toggle) toggle.onchange = onToggle;
+  });
+  renderVlmStageControls();
+}
+
 function wireLocationMode() {
-  const pill = $("btn-location-mode");
-  if (pill)
-    pill.onclick = () =>
-      setLocationMode(nextModeForLocationPill(appState.locationMode));
   const thumbLock = $("btn-thumb-lock");
   if (thumbLock)
     thumbLock.onclick = () =>
-      setLocationMode(nextModeForLockToggle(appState.locationMode));
+      setLocationMode(nextModeForPinToggle(appState.locationMode));
   const resumeLiveGps = $("btn-resume-live-gps");
   if (resumeLiveGps)
     resumeLiveGps.onclick = () => setLocationMode(LOCATION_MODES.LIVE_GPS);
@@ -1008,30 +1074,6 @@ function wireCalibration() {
       );
     };
 
-  /** Capacitor's native Clipboard plugin when running inside the Android app. */
-  function nativeClipboardPlugin() {
-    const capacitor = window.Capacitor;
-    if (!capacitor || typeof capacitor.isNativePlatform !== "function") return null;
-    if (!capacitor.isNativePlatform()) return null;
-    return (capacitor.Plugins && capacitor.Plugins.Clipboard) || null;
-  }
-
-  function canReadWebClipboard() {
-    return Boolean(navigator.clipboard && typeof navigator.clipboard.readText === "function");
-  }
-
-  /** Clipboard text via the native plugin in the app, else the web Clipboard API. */
-  async function readClipboardText() {
-    const clipboardPlugin = nativeClipboardPlugin();
-    if (clipboardPlugin) {
-      const clipboardContent = await clipboardPlugin.read();
-      return clipboardContent && typeof clipboardContent.value === "string"
-        ? clipboardContent.value
-        : "";
-    }
-    return navigator.clipboard.readText();
-  }
-
   function wireSmartInput(inputId, pasteId, pinIndex) {
     const input = $(inputId);
     const manualPasteHint = "Paste into the Pin " + (pinIndex + 1) + " field (long-press → Paste)";
@@ -1069,7 +1111,7 @@ function wireCalibration() {
     const pasteBtn = $(pasteId);
     if (pasteBtn)
       pasteBtn.onclick = async () => {
-        if (!nativeClipboardPlugin() && !canReadWebClipboard()) {
+        if (!canReadClipboard()) {
           focusFieldForManualPaste();
           return;
         }
@@ -1183,14 +1225,21 @@ function wireCalibration() {
 }
 
 function boot() {
+  initGpsTelemetry();
   wireLayerToggle();
   wireRouteFilters();
   wireCypherDrawer();
   wireHistorySheet();
   wireTransposeNav();
   wireRecenter();
+  wireZoomControls();
   wireLocationMode();
   wireCalibration();
+  wireVlmStageToggles();
+  initPoiActions();
+  initShareSheet();
+  initMapCompass(map);
+  trackBottomOverlayHeight();
 
   appState.mapHistory = removeHistoryEntries(
     loadHistoryFromStorage(),

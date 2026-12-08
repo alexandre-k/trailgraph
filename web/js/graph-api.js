@@ -430,7 +430,7 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
     const headRow = document.createElement("tr");
     columns.forEach((columnName) => {
       const headerCell = document.createElement("th");
-      headerCell.className = "pr-2 pb-1 text-accent-cyan border-b border-slate-border";
+      headerCell.className = "pr-2 pb-1 text-accent-cyan border-b border-white/20";
       headerCell.textContent = String(columnName);
       headRow.appendChild(headerCell);
     });
@@ -447,7 +447,7 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
     if (Array.isArray(row)) {
       row.forEach((cell) => {
         const tableCell = document.createElement("td");
-        tableCell.className = "pr-2 py-0.5 text-ink-secondary border-b border-slate-border/40";
+        tableCell.className = "pr-2 py-0.5 text-ink-secondary border-b border-white/10";
         tableCell.textContent = formatCellValue(cell);
         tableRow.appendChild(tableCell);
         extractCoordinatesFromValue(cell, highlightedPoints);
@@ -468,7 +468,7 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
       }
       keys.forEach((columnKey) => {
         const tableCell = document.createElement("td");
-        tableCell.className = "pr-2 py-0.5 text-ink-secondary border-b border-slate-border/40";
+        tableCell.className = "pr-2 py-0.5 text-ink-secondary border-b border-white/10";
         tableCell.textContent = formatCellValue(row[columnKey]);
         tableRow.appendChild(tableCell);
         extractCoordinatesFromValue(row[columnKey], highlightedPoints);
@@ -615,7 +615,7 @@ function wireCypherRowSelection(rowHits, pointMarkers) {
 
   rowHits.forEach((hit) => {
     const { tableRow } = hit;
-    tableRow.classList.add("cursor-pointer", "hover:bg-slate-border/40");
+    tableRow.classList.add("cursor-pointer", "hover:bg-white/10");
     tableRow.tabIndex = 0;
     tableRow.setAttribute("role", "button");
     tableRow.setAttribute("aria-selected", "false");
@@ -711,13 +711,14 @@ export async function executeMapCypher(
   }
   if (!response) {
     renderCypherResults(null, "Server unreachable");
+    setStatusLine("Server unreachable");
     return null;
   }
   if (!response.ok) {
-    renderCypherResults(
-      null,
-      (response.json && response.json.error) || "Cypher error (" + response.status + ")",
-    );
+    const errorText =
+      (response.json && response.json.error) || "Cypher error (" + response.status + ")";
+    renderCypherResults(null, errorText);
+    setStatusLine(errorText);
     return null;
   }
 
@@ -781,6 +782,41 @@ function goalLabelFromRoute(routeJson) {
   return goalNode ? goalNode.name || goalNode.id : "";
 }
 
+/**
+ * Counts of what `loadRoute` drew: `{ edgeCount, nodeCount, poiCount }`, or `null` when
+ * the route request failed.
+ */
+function summarizeRenderedGraph(routeJson) {
+  const allNodes = routeJson.all_nodes || routeJson.nodes || [];
+  const poiCount = allNodes.filter((node) => node && node.label === "POI").length;
+  return {
+    edgeCount: (routeJson.network || []).length,
+    nodeCount: allNodes.length - poiCount,
+    poiCount,
+  };
+}
+
+/**
+ * Reload the active map from RelateDB: every path polyline, junction, edge and POI
+ * (`GET /api/route` network), plus the saved map detail. Fires
+ * `trailgraph:map-graph-synced` with the counts so History and the active destination
+ * route refresh too. Resolves to the counts, or `null` when the server is unreachable.
+ */
+export async function syncGraphFromRelateDb() {
+  const mapId = appState.activeScenario || "park";
+  const [graphSummary, detail] = await Promise.all([loadRoute(), fetchMapDetail(mapId)]);
+  if (detail) appState.activeMapDetail = detail;
+  if (graphSummary && !appState.isOffline) {
+    window.dispatchEvent(
+      new CustomEvent("trailgraph:map-graph-synced", {
+        detail: { mapId, graphSummary },
+      }),
+    );
+    return graphSummary;
+  }
+  return null;
+}
+
 export async function loadRoute() {
   const params = new URLSearchParams();
   params.set("scenario", appState.activeScenario || "park");
@@ -821,7 +857,7 @@ export async function loadRoute() {
   const routeJson = routeResponse.json;
   if (!routeResponse.ok) {
     setStatusLine((routeJson && routeJson.error) || "route failed");
-    return;
+    return null;
   }
 
   if (appState.routeLayer) {
@@ -921,4 +957,5 @@ export async function loadRoute() {
       $("cypher-input").value = routeJson.cypher;
     }
   }
+  return summarizeRenderedGraph(routeJson);
 }

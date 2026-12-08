@@ -4,8 +4,7 @@ import {
   LOCATION_MODES,
   isKnownLocationMode,
   isManualLocationMode,
-  nextModeForLocationPill,
-  nextModeForLockToggle,
+  nextModeForPinToggle,
   shouldMapTapMoveUser,
   shouldAcceptGpsFix,
 } from "../location-mode.js";
@@ -13,17 +12,12 @@ import {
 const { LIVE_GPS, MANUAL_UNLOCKED, MANUAL_LOCKED } = LOCATION_MODES;
 
 describe("location mode transitions", () => {
-  it("location pill switches live GPS into manual placement", () => {
-    assert.equal(nextModeForLocationPill(LIVE_GPS), MANUAL_UNLOCKED);
+  it("pin toggle switches live GPS into manual placement", () => {
+    assert.equal(nextModeForPinToggle(LIVE_GPS), MANUAL_UNLOCKED);
   });
-  it("location pill toggles lock while in manual modes", () => {
-    assert.equal(nextModeForLocationPill(MANUAL_UNLOCKED), MANUAL_LOCKED);
-    assert.equal(nextModeForLocationPill(MANUAL_LOCKED), MANUAL_UNLOCKED);
-  });
-  it("lock toggle flips manual lock and ignores live GPS", () => {
-    assert.equal(nextModeForLockToggle(MANUAL_UNLOCKED), MANUAL_LOCKED);
-    assert.equal(nextModeForLockToggle(MANUAL_LOCKED), MANUAL_UNLOCKED);
-    assert.equal(nextModeForLockToggle(LIVE_GPS), LIVE_GPS);
+  it("pin toggle locks and unlocks the pin in manual modes", () => {
+    assert.equal(nextModeForPinToggle(MANUAL_UNLOCKED), MANUAL_LOCKED);
+    assert.equal(nextModeForPinToggle(MANUAL_LOCKED), MANUAL_UNLOCKED);
   });
 });
 

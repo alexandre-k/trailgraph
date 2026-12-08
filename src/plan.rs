@@ -83,6 +83,67 @@ pub enum PlanSource {
     Live,
     Fixture,
     OfflineCvOnly,
+    /// The caller switched every VLM stage off: no VLM request was made.
+    VlmDisabled,
+}
+
+impl PlanSource {
+    /// Stable `vlm_status` string stored on `:MapRecord` and returned by the API.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            PlanSource::Live => "live",
+            PlanSource::Fixture => "fixture",
+            PlanSource::OfflineCvOnly => "offline_cv_only",
+            PlanSource::VlmDisabled => "vlm_disabled",
+        }
+    }
+}
+
+/// Which VLM stages a map scan may call (`use_vlm_pois` / `use_vlm_paths` on the wire).
+///
+/// - `pois`: read POI labels (park label strips or the whole-image POI prompt).
+/// - `paths`: ask the VLM for the map type, the map frame and the line legend, which
+///   steer path extraction and classification.
+///
+/// A disabled stage is never sent to the VLM; with both disabled no request is made and
+/// the map is transposed from the calibration anchors with CV-only path extraction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VlmStages {
+    pub pois: bool,
+    pub paths: bool,
+}
+
+impl VlmStages {
+    pub const ALL: VlmStages = VlmStages { pois: true, paths: true };
+    pub const NONE: VlmStages = VlmStages { pois: false, paths: false };
+    pub const POIS_ONLY: VlmStages = VlmStages { pois: true, paths: false };
+    pub const PATHS_ONLY: VlmStages = VlmStages { pois: false, paths: true };
+
+    pub fn from_flags(use_vlm_pois: Option<bool>, use_vlm_paths: Option<bool>) -> Self {
+        VlmStages {
+            pois: use_vlm_pois.unwrap_or(true),
+            paths: use_vlm_paths.unwrap_or(true),
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.pois || self.paths
+    }
+
+    pub fn describe(self) -> &'static str {
+        match (self.pois, self.paths) {
+            (true, true) => "POIs + paths",
+            (true, false) => "POIs only",
+            (false, true) => "paths only",
+            (false, false) => "none",
+        }
+    }
+}
+
+impl Default for VlmStages {
+    fn default() -> Self {
+        VlmStages::ALL
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,6 +161,7 @@ pub struct PlanOptions {
     pub fixture_plan: Option<VlmPlan>,
     pub requested_map_type: Option<String>,
     pub timeout_seconds: Option<u64>,
+    pub vlm_stages: VlmStages,
 }
 
 impl VlmPlan {
@@ -727,9 +789,10 @@ pub fn normalize_plan_value(
     })
 }
 
-/// Build the exhaustive VLM extraction prompt for Gemma 3 12B / OpenAI-compatible VLMs.
-pub fn build_poi_extraction_prompt() -> &'static str {
-    r##"Analyze this physical map image and return ONLY a single valid JSON object (no markdown fences or commentary).
+/// Shared POI instructions (places, categories, coordinates) of the POI prompts.
+macro_rules! poi_prompt_body {
+    () => {
+        r##"Analyze this physical map image and return ONLY a single valid JSON object (no markdown fences or commentary).
 
 Scan the drawn map artwork systematically from top-left to bottom-right and list every named place whose label you can actually read inside the map: landmarks, buildings, plazas, facilities, stations, stops, entrances, parking lots, toilets and numbered markers.
 
@@ -754,7 +817,16 @@ Classify each POI using one of these exact categories:
 
 Coordinate rules:
 - Output normalized integer [x, y] coordinates on a 0..=1000 scale where [0, 0] is the top-left corner of the image and [1000, 1000] is the bottom-right corner; x grows to the right, y grows downward.
-- Place [x, y] at the CENTER of the building footprint, park polygon, station box, ● dot, ⚲ icon, or numbered pin icon; for a place that is only a printed label, at the center of the label.
+- Place [x, y] at the CENTER of the building footprint, park polygon, station box, ● dot, ⚲ icon, or numbered pin icon; for a place that is only a printed label, at the center of the label."##
+    };
+}
+
+/// Build the exhaustive VLM extraction prompt for Gemma 3 12B / OpenAI-compatible VLMs:
+/// POIs plus the map frame and line legend that steer path extraction.
+pub fn build_poi_extraction_prompt() -> &'static str {
+    concat!(
+        poi_prompt_body!(),
+        r##"
 
 Return JSON matching this exact structure:
 {
@@ -768,6 +840,81 @@ Return JSON matching this exact structure:
     {"label": "Beginner", "color_family": "green", "edge_kind": "course", "difficulty": "beginner", "is_dashed": false, "is_routable": true}
   ]
 }"##
+    )
+}
+
+/// POI-only prompt (`VlmStages::POIS_ONLY`): no map frame or legend is requested, so the
+/// path stage gets no VLM guidance.
+pub fn build_poi_only_prompt() -> &'static str {
+    concat!(
+        poi_prompt_body!(),
+        r##"
+
+Do not describe roads, trails, the legend or the map frame.
+
+Return JSON matching this exact structure:
+{
+  "map_type": "town|ski|station|park|general",
+  "you_are_here": {"x": 500, "y": 500} or null,
+  "pois": [
+    {"id": "p1", "name": "行田公園", "name_en": "Gyoda Park", "category": "park", "x": 170, "y": 305}
+  ]
+}"##
+    )
+}
+
+/// Path-only prompt (`VlmStages::PATHS_ONLY`): the map type, the drawn map frame and
+/// the legend of route line styles; no places are requested.
+pub fn build_path_only_prompt() -> &'static str {
+    r##"Analyze this physical map image and return ONLY a single valid JSON object (no markdown fences or commentary).
+
+Do not list places, labels or POIs. Describe only how routes are drawn:
+- "map_type": the kind of map.
+- "map_bbox": the frame of the drawn map artwork as normalized integers on a 0..=1000 scale ([0, 0] is the top-left corner of the image, [1000, 1000] the bottom-right), excluding the title banner, legend box, facility tables, photos and brochure margins.
+- "legend": one entry per route line style that is printed in the legend or clearly used for routes (roads, walkways, hiking trails, ski runs, lifts, gondolas). Use "color_family" from black|white|grey|red|orange|yellow|green|blue|purple, "edge_kind" from path|course|lift, "difficulty" from beginner|intermediate|expert|unknown, "is_dashed" for dashed or dotted lines, and "is_routable": false for lines people cannot walk or ride (rivers, boundaries, rail lines).
+
+Return JSON matching this exact structure:
+{
+  "map_type": "town|ski|station|park|general",
+  "map_bbox": [xmin, ymin, xmax, ymax],
+  "legend": [
+    {"label": "Beginner", "color_family": "green", "edge_kind": "course", "difficulty": "beginner", "is_dashed": false, "is_routable": true}
+  ]
+}"##
+}
+
+/// The whole-image VLM prompt for the enabled stages (`None` when no stage is enabled).
+pub fn build_plan_prompt(stages: VlmStages) -> Option<&'static str> {
+    match (stages.pois, stages.paths) {
+        (true, true) => Some(build_poi_extraction_prompt()),
+        (true, false) => Some(build_poi_only_prompt()),
+        (false, true) => Some(build_path_only_prompt()),
+        (false, false) => None,
+    }
+}
+
+/// Drop what a disabled stage would have contributed, whatever produced the plan
+/// (live reply, fixture): POIs and the you-are-here marker without `pois`; map type,
+/// map frame and legend without `paths`.
+pub fn apply_vlm_stages(plan: &mut VlmPlan, options: &PlanOptions) {
+    if !options.vlm_stages.pois {
+        plan.pois.clear();
+        plan.you_are_here = None;
+    }
+    if !options.vlm_stages.paths {
+        plan.legend.clear();
+        plan.map_bbox = None;
+        plan.map_type = offline_plan(options).map_type;
+    }
+}
+
+/// Outcome of a scan with every VLM stage switched off: an empty plan, no request.
+pub fn vlm_disabled_outcome(options: &PlanOptions) -> PlanOutcome {
+    PlanOutcome {
+        plan: offline_plan(options),
+        status: PlanSource::VlmDisabled,
+        detail: "VLM disabled for POIs and paths: transposed from the calibration anchors with CV-only path extraction".to_string(),
+    }
 }
 
 /// Build the OpenAI-compatible `/v1/chat/completions` JSON payload for VLM POI extraction.
@@ -825,6 +972,10 @@ pub(crate) async fn post_vlm_chat(
         .map_err(|error| format!("build HTTP client: {error}"))?;
 
     let body = build_vlm_chat_body(&model, image_data_url, prompt);
+    eprintln!(
+        "[vlm] POST {endpoint} model={model} prompt_chars={}",
+        prompt.chars().count()
+    );
 
     let mut http_request = client.post(&endpoint).json(&body);
     if !api_key.is_empty() {
@@ -856,7 +1007,9 @@ async fn query_openai_compatible_vlm(
     image_height: f64,
     options: &PlanOptions,
 ) -> Result<VlmPlan, String> {
-    let content = post_vlm_chat(image_data_url, build_poi_extraction_prompt(), options).await?;
+    let prompt = build_plan_prompt(options.vlm_stages)
+        .ok_or_else(|| "no VLM stage enabled".to_string())?;
+    let content = post_vlm_chat(image_data_url, prompt, options).await?;
     let parsed_json = parse_json_payload(&content)?;
     normalize_plan_value(&parsed_json, image_width, image_height)
 }
@@ -1027,15 +1180,26 @@ pub async fn plan_map_with_fallback(
     image_height: f64,
     options: &PlanOptions,
 ) -> PlanOutcome {
-    if let Some(fixture_outcome) = resolve_fixture_plan(options) {
+    if let Some(mut fixture_outcome) = resolve_fixture_plan(options) {
+        apply_vlm_stages(&mut fixture_outcome.plan, options);
         return fixture_outcome;
     }
+    if !options.vlm_stages.any() {
+        return vlm_disabled_outcome(options);
+    }
     match query_openai_compatible_vlm(image_data_url, image_width, image_height, options).await {
-        Ok(plan) => PlanOutcome {
-            plan,
-            status: PlanSource::Live,
-            detail: format!("VLM live response from {}", resolve_vlm_url(options.endpoint_override.as_deref())),
-        },
+        Ok(mut plan) => {
+            apply_vlm_stages(&mut plan, options);
+            PlanOutcome {
+                plan,
+                status: PlanSource::Live,
+                detail: format!(
+                    "VLM live response ({}) from {}",
+                    options.vlm_stages.describe(),
+                    resolve_vlm_url(options.endpoint_override.as_deref())
+                ),
+            }
+        }
         Err(reason) => PlanOutcome {
             plan: offline_plan(options),
             status: PlanSource::OfflineCvOnly,
@@ -1091,5 +1255,62 @@ mod tests {
         let legend = plan_with_legend.to_style_legend().expect("convert legend");
         assert_eq!(legend.entries.len(), 2);
         assert_eq!(legend.entries[1].1, EdgeKind::Lift);
+    }
+
+    #[test]
+    fn vlm_stages_choose_prompts_and_drop_disabled_output() {
+        assert_eq!(VlmStages::from_flags(None, None), VlmStages::ALL);
+        assert_eq!(VlmStages::from_flags(Some(false), Some(false)), VlmStages::NONE);
+        assert_eq!(build_plan_prompt(VlmStages::NONE), None);
+        assert!(build_plan_prompt(VlmStages::ALL).unwrap().contains("\"legend\""));
+        let poi_prompt = build_plan_prompt(VlmStages::POIS_ONLY).unwrap();
+        assert!(poi_prompt.contains("\"pois\"") && !poi_prompt.contains("\"legend\""));
+        for prompt in [build_poi_extraction_prompt(), build_poi_only_prompt()] {
+            for required_token in [
+                "top-left to bottom-right", "\"park\"", "\"mall\"", "\"store\"", "\"station\"",
+                "\"hospital\"", "\"school\"", "\"shrine\"", "\"bath\"", "\"bus_stop\"",
+                "\"landmark\"", "\"pin\"", "0..=1000", "営業時間", "行田公園", "イオンモール",
+            ] {
+                assert!(prompt.contains(required_token), "POI prompt lost {required_token}");
+            }
+        }
+        let path_prompt = build_plan_prompt(VlmStages::PATHS_ONLY).unwrap();
+        assert!(path_prompt.contains("\"legend\"") && !path_prompt.contains("\"pois\""));
+
+        let full_plan: VlmPlan = serde_json::from_value(json!({
+            "map_type": "ski",
+            "map_bbox": [0.1, 0.1, 0.9, 0.9],
+            "you_are_here": [0.5, 0.5],
+            "pois": [{"id": "p1", "name": "Gate", "category": "landmark", "x": 0.2, "y": 0.3}],
+            "legend": [{"label": "Lift", "color_family": "orange", "edge_kind": "lift", "is_dashed": true}]
+        }))
+        .unwrap();
+        let options_for = |vlm_stages| PlanOptions { vlm_stages, ..Default::default() };
+
+        let mut pois_only = full_plan.clone();
+        apply_vlm_stages(&mut pois_only, &options_for(VlmStages::POIS_ONLY));
+        assert_eq!(pois_only.pois.len(), 1);
+        assert!(pois_only.legend.is_empty() && pois_only.map_bbox.is_none());
+        assert_eq!(pois_only.map_type, "auto");
+
+        let mut paths_only = full_plan.clone();
+        apply_vlm_stages(&mut paths_only, &options_for(VlmStages::PATHS_ONLY));
+        assert!(paths_only.pois.is_empty() && paths_only.you_are_here.is_none());
+        assert_eq!(paths_only.legend.len(), 1);
+        assert_eq!(paths_only.map_type, "ski");
+    }
+
+    #[tokio::test]
+    async fn disabled_vlm_makes_no_request() {
+        let options = PlanOptions {
+            // Unroutable endpoint: any request would fail and report offline_cv_only.
+            endpoint_override: Some("http://127.0.0.1:9/v1/chat/completions".to_string()),
+            vlm_stages: VlmStages::NONE,
+            ..Default::default()
+        };
+        let outcome = plan_map_with_fallback("data:image/jpeg;base64,", 10.0, 10.0, &options).await;
+        assert_eq!(outcome.status, PlanSource::VlmDisabled);
+        assert_eq!(outcome.status.as_wire_str(), "vlm_disabled");
+        assert!(outcome.plan.pois.is_empty());
     }
 }

@@ -28,9 +28,10 @@ use image::{imageops::FilterType, DynamicImage};
 use merge::{merge_graph, MergeParams, MergedGraph};
 use map_region::{detect_map_region_rgb, MapRegion, MapRegionParams};
 use plan::{
-    plan_map_with_fallback, resolve_fixture_plan, sanitize_plan_pois, PlanOptions, PlanOutcome, PlanSource,
-    PoiSanitizeReport, VlmPlan,
+    apply_vlm_stages, plan_map_with_fallback, resolve_fixture_plan, sanitize_plan_pois, vlm_disabled_outcome,
+    PlanOptions, PlanOutcome, PlanSource, PoiSanitizeReport, VlmPlan,
 };
+pub use plan::VlmStages;
 use serde::{Deserialize, Serialize};
 use solve::{solve, SolveParams, SolvedGraph};
 use style::Legend;
@@ -55,6 +56,8 @@ pub struct ProcessMapRequest {
     pub client_image_width: Option<f64>,
     pub client_image_height: Option<f64>,
     pub max_processing_side: u32,
+    /// VLM stages the caller allows (`use_vlm_pois` / `use_vlm_paths`).
+    pub vlm_stages: VlmStages,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,6 +160,10 @@ pub struct PoiPlanning {
 ///
 /// Live answers are sanitized: POIs outside the artwork, on a guessed grid, or repeated
 /// at the same place are dropped (`plan::sanitize_plan_pois`).
+///
+/// `PlanOptions::vlm_stages` decides which VLM requests may be made: label strips and
+/// POI prompts only with `pois`, the frame/legend prompt only with `paths`, and none at
+/// all when both are off (`PlanSource::VlmDisabled`).
 pub async fn plan_map_pois(
     work_image: &image::RgbImage,
     label_source: &DynamicImage,
@@ -180,7 +187,8 @@ pub async fn plan_map_pois(
         None
     };
 
-    if let Some(fixture_outcome) = resolve_fixture_plan(options) {
+    if let Some(mut fixture_outcome) = resolve_fixture_plan(options) {
+        apply_vlm_stages(&mut fixture_outcome.plan, options);
         return PoiPlanning {
             outcome: fixture_outcome,
             map_region,
@@ -188,8 +196,23 @@ pub async fn plan_map_pois(
         };
     }
 
+    let stages = options.vlm_stages;
+    eprintln!(
+        "[vlm] map plan stages: {} (POI requests {}, path requests {})",
+        stages.describe(),
+        if stages.pois { "on" } else { "skipped" },
+        if stages.paths { "on" } else { "skipped" },
+    );
+    if !stages.any() {
+        return PoiPlanning {
+            outcome: vlm_disabled_outcome(options),
+            map_region,
+            sanitize_report: None,
+        };
+    }
+
     let mut label_failure = None;
-    if let Some(region) = &map_region {
+    if let Some(region) = map_region.as_ref().filter(|_| stages.pois) {
         let region_for_labels = region.clone();
         let source_for_labels = label_source.clone();
         let prepared = tokio::task::spawn_blocking(move || {
@@ -286,7 +309,7 @@ pub async fn plan_map_pois(
     )
     .await;
     let mut sanitize_report = None;
-    if outcome.status == PlanSource::Live {
+    if outcome.status == PlanSource::Live && stages.pois {
         let report = sanitize_plan_pois(&mut outcome.plan, map_region.as_ref());
         outcome.detail.push_str(&describe_sanitize_report(&report));
         sanitize_report = Some(report);
@@ -363,6 +386,7 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         fixture_plan: request.fixture_plan.clone(),
         requested_map_type: request.requested_map_type.clone(),
         timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
+        vlm_stages: request.vlm_stages,
     };
     let poi_planning = plan_map_pois(&rgb_image, &decoded_image, &plan_options).await;
     drop(decoded_image);
@@ -555,6 +579,9 @@ pub async fn reextract_map_network(
         client_image_width: Some(width),
         client_image_height: Some(height),
         max_processing_side: (map_record.image_width.max(map_record.image_height) as u32).max(128),
+        // The empty fixture plan stands in for the VLM, so no request is made; ALL keeps
+        // its stored map type steering the extractor.
+        vlm_stages: VlmStages::ALL,
     })
     .await
 }
