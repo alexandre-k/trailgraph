@@ -2,6 +2,8 @@
 //!
 //! Environment:
 //! - `PORT` (default 3000)
+//! - `BIND_ADDRESS` (default `0.0.0.0`; the Android app's embedded server uses `127.0.0.1`, so
+//!   its RelateDB is reachable only from the app itself)
 //! - `DATA_DIR` (default `.`)
 //! - `VLM_URL` / `VLM_ENDPOINT`, `VLM_MODEL`, `VLM_API_KEY`, `VLM_FIXTURE_PATH`
 //! - `CORS_ORIGINS` optional comma-separated allowed origins
@@ -20,6 +22,23 @@ async fn main() {
     let static_dir = std::env::var("STATIC_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("web"));
+
+    // Bind before opening RelateDB: a second copy (e.g. the Android app's embedded server
+    // started again while the first still runs) exits here instead of opening the same
+    // database file twice.
+    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".into());
+    let bind_address = std::env::var("BIND_ADDRESS")
+        .ok()
+        .filter(|address| !address.trim().is_empty())
+        .unwrap_or_else(|| "0.0.0.0".into());
+    let listen_address = format!("{}:{port}", bind_address.trim());
+    let listener = match tokio::net::TcpListener::bind(&listen_address).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("bind {listen_address}: {error}");
+            std::process::exit(2);
+        }
+    };
 
     let app_state = AppState::open_with_dirs(data_dir.clone(), static_dir)
         .expect("initialize TrailGraph RelateDB state");
@@ -52,11 +71,6 @@ async fn main() {
         });
     }
 
-    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".into());
-    let listen_address = format!("0.0.0.0:{port}");
-    let listener = tokio::net::TcpListener::bind(&listen_address)
-        .await
-        .expect("bind TCP listener");
     println!(
         "TrailGraph on http://{listen_address} (data_dir={})",
         data_dir.display()

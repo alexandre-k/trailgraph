@@ -12,7 +12,8 @@ import {
 } from "./state.js";
 import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
-import { getBackendBaseUrl } from "./endpoints.js";
+import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
+import { waitForEmbeddedBackend } from "./embedded-backend.js";
 import { isNativeApp, sendHttpRequest } from "./http-client.js";
 import { buildStandaloneRouteJson } from "./standalone-graph.js";
 import {
@@ -70,6 +71,14 @@ async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 
   });
   if (target.error) {
     reportBackendReachability({ kind: target.kind, message: target.error, url: path });
+    return null;
+  }
+  if (usesEmbeddedBackend() && !(await waitForEmbeddedBackend())) {
+    reportBackendReachability({
+      kind: TRANSPORT_FAILURE_KINDS.UNREACHABLE,
+      message: "the TrailGraph server inside the app did not start (adb logcat -s TrailGraphServer)",
+      url: target.url,
+    });
     return null;
   }
   try {

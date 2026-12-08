@@ -16,6 +16,20 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // The embedded TrailGraph server (EmbeddedServer.java): scripts/build-apk.mjs writes the
+    // cross-compiled binary and its config here. Legacy packaging extracts native libraries to
+    // nativeLibraryDir, the one place an app may execute a file from.
+    sourceSets {
+        main {
+            jniLibs.srcDirs += layout.buildDirectory.dir("generated/trailgraph/embeddedServer/jniLibs").get().asFile
+            assets.srcDirs += layout.buildDirectory.dir("generated/trailgraph/embeddedServer/assets").get().asFile
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false

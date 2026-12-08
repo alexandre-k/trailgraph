@@ -18,6 +18,17 @@
   - The web client uploads photos at up to 2048 px on the longest side (was 1024 px wide) so small labels stay legible.
   - Live end-to-end scan of the Gyoda Park photo: 20 of 24 labels read and placed on their labels, 0 POIs on the title or table; walkway network 83% connected including the bridge. Details and known errors: `ARCHITECTURE.md` → Park Signboard Audit.
 
+- **The TrailGraph server runs inside the Android app (2026-12-08)**:
+  - Problem: on Android, History was not saved properly, maps got no automatic names, and the Cypher drawer said `Server unreachable`. The default APK had no server: scans ran in the WebView (`standalone-*.js`) and were never stored, and History, names, RelateDB queries, Refresh VLM, Create POI and Export / Import all needed a backend.
+  - Fix: the backend binary itself is cross-compiled for Android and shipped in the APK (`libtrailgraph_server.so`, ~31 MB). `MainActivity` / `EmbeddedServer.java` starts it on `127.0.0.1:39731`, with RelateDB and images in the app's private storage and the build's `TRAILGRAPH_VLM_URL`. The web app uses it whenever the build names no external backend (`EMBEDDED_BACKEND_URL`) and waits for `/health` before the first request (`embedded-backend.js`). `src/main.rs` gained `BIND_ADDRESS` and binds before opening RelateDB. The on-device scan remains only as a fallback when the server does not answer. Details: `ARCHITECTURE.md` → Android → Embedded TrailGraph server.
+  - Verified on a Pixel 6a (Android 17, `adb install -r`, existing data kept):
+    - The server starts and opens a fresh RelateDB (demo seeded); the app reports `[embedded] TrailGraph server ready … after 892 ms`.
+    - In the app (DevTools over adb), a Transpose of `pictures/IMG_20261205_141941_181.jpg` through `runMapScan` was saved in 8.4 s as `map-1796737557-2` (113 nodes, 133 edges) and listed in History. The Cypher drawer's `executeMapCypher("MATCH (j:Junction) RETURN count(j) …")` returned a row from the phone's RelateDB.
+    - After `am force-stop`, the server process was gone; on relaunch it reopened the same database (no reseed), and History and Cypher showed both maps.
+    - `npm run test:all`: 53 modules, 142 tests pass. `npm run build:apk` builds and stages the server; permissions and cleartext hosts are unchanged.
+  - Not verified: POI reading on the phone. The llama-server at 192.168.8.176:9931 was not running during the test (refused from the phone and from the build host), and the server reported it as `VLM failed on the backend, map is CV-only — …`, as the web does.
+  - History entries saved by earlier APKs only in the WebView (`? nodes`, e.g. "Gyoda koen") have no server data; delete them in History.
+
 - **Standalone walkways match the backend (2026-12-08)**:
   - Problem: Android found about half the paths web finds on the same photo.
   - Root cause, measured by running the backend pipeline (`classical::compute` → `trace` → `solve`) and the JS port on identical pixels: the port's walkway mask is byte-identical to the backend's, but the app built its 1280 px analysis image with WebView canvas scaling, while the backend uses the `image` crate's Triangle filter. On the canvas-scaled image the walkway half-width measures 2 px instead of 3 px, and the mask drops from ~57k to ~28k px (the backend loses the same half on those pixels). The vectorizer also bridged only 5 % of the side, so the two park halves stayed apart where the backend's geodesic solve joins them.

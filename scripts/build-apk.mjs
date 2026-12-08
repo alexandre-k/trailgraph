@@ -11,13 +11,24 @@
 // TRAILGRAPH_LAN_HOSTS so cleartext to them is allowed, e.g.
 // `TRAILGRAPH_VLM_URL=http://192.168.1.20:8080 npm run build:apk` (the app then needs no backend).
 //
+// Embedded server: unless the build names an external TRAILGRAPH_BACKEND_URL, the TrailGraph
+// server itself (src/main.rs, features `server` without `https`) is cross-compiled with the
+// Android NDK for TRAILGRAPH_ANDROID_ABIS (default arm64-v8a; e.g. `arm64-v8a,x86_64` for the
+// emulator), stripped, and packaged as lib/<abi>/libtrailgraph_server.so with
+// assets/trailgraph_embedded_server.json (port, VLM URL and model). MainActivity starts it on
+// 127.0.0.1 (EmbeddedServer.java), so History, automatic names, RelateDB Cypher queries and
+// every other server feature run inside the app. The NDK comes from ANDROID_NDK_HOME, else the
+// newest one under $ANDROID_HOME/ndk; Rust needs `rustup target add aarch64-linux-android`.
+//
 // Toolchain (android/): Gradle 9.8.2, Android Gradle Plugin 9.5.3, Kotlin 2.3.21. Gradle 9
 // runs on JDK 21–25, so the toolbox's JDK 25 builds directly; Capacitor modules emit Java 21
 // bytecode, and android/build.gradle compiles the Kotlin plugins' `jvmToolchain(21)` request
 // with the running JDK instead of requiring a second JDK.
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { EMBEDDED_BACKEND_PORT } from '../web/js/endpoint-config.js';
 import {
   BUILD_ENDPOINTS_MODULE_PATH,
   describeBuildEndpoints,
@@ -141,6 +152,74 @@ function verifyMergedManifestPermissions(variantName) {
   }
 }
 
+const EMBEDDED_SERVER_DIR = 'android/app/build/generated/trailgraph/embeddedServer';
+const EMBEDDED_SERVER_CONFIG_NAME = 'trailgraph_embedded_server.json';
+const EMBEDDED_SERVER_LIBRARY_NAME = 'libtrailgraph_server.so';
+// Android ABI → Rust target. API level = the app's minSdkVersion (android/variables.gradle).
+const RUST_TARGETS_BY_ABI = { 'arm64-v8a': 'aarch64-linux-android', 'x86_64': 'x86_64-linux-android' };
+const NDK_API_LEVEL = 23;
+
+/** NDK LLVM `bin/` directory: ANDROID_NDK_HOME, else the newest NDK under the Android SDK. */
+function findNdkToolchainBin() {
+  let ndkHome = process.env.ANDROID_NDK_HOME;
+  if (!ndkHome) {
+    const sdkHome = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || join(homedir(), 'Android/Sdk');
+    const ndkRoot = join(sdkHome, 'ndk');
+    const versions = existsSync(ndkRoot)
+      ? readdirSync(ndkRoot).sort((left, right) => left.localeCompare(right, undefined, { numeric: true }))
+      : [];
+    if (!versions.length) throw new Error(`no Android NDK under ${ndkRoot}; install one (sdkmanager "ndk;28.2.13676358") or set ANDROID_NDK_HOME`);
+    ndkHome = join(ndkRoot, versions[versions.length - 1]);
+  }
+  const toolchainBin = join(ndkHome, 'toolchains/llvm/prebuilt/linux-x86_64/bin');
+  if (!existsSync(toolchainBin)) throw new Error(`NDK toolchain not found at ${toolchainBin}`);
+  return toolchainBin;
+}
+
+/**
+ * Cross-compile the TrailGraph server for each ABI and stage it with its config for Gradle
+ * (android/app/build.gradle adds EMBEDDED_SERVER_DIR to the jniLibs and assets source sets).
+ */
+function stageEmbeddedServer({ backendUrl, vlmUrl, vlmModel }) {
+  rmSync(EMBEDDED_SERVER_DIR, { recursive: true, force: true });
+  const assetsDir = join(EMBEDDED_SERVER_DIR, 'assets');
+  mkdirSync(assetsDir, { recursive: true });
+  const isEnabled = !backendUrl;
+  writeFileSync(
+    join(assetsDir, EMBEDDED_SERVER_CONFIG_NAME),
+    JSON.stringify({ enabled: isEnabled, port: EMBEDDED_BACKEND_PORT, vlmUrl, vlmModel }, null, 2) + '\n',
+  );
+  if (!isEnabled) {
+    console.log(`Embedded server: off (the app uses ${backendUrl})`);
+    return;
+  }
+  const abis = (process.env.TRAILGRAPH_ANDROID_ABIS || 'arm64-v8a').split(/[\s,]+/).filter(Boolean);
+  const toolchainBin = findNdkToolchainBin();
+  for (const abi of abis) {
+    const rustTarget = RUST_TARGETS_BY_ABI[abi];
+    if (!rustTarget) throw new Error(`TRAILGRAPH_ANDROID_ABIS: unsupported ABI ${abi} (use ${Object.keys(RUST_TARGETS_BY_ABI).join(', ')})`);
+    const clang = join(toolchainBin, `${rustTarget}${NDK_API_LEVEL}-clang`);
+    const targetVariable = rustTarget.toUpperCase().replace(/-/g, '_');
+    const ccSuffix = rustTarget.replace(/-/g, '_');
+    console.log(`Embedded server: cargo build for ${rustTarget} (${abi})`);
+    runCommand(`cargo build --release --target ${rustTarget} --no-default-features --features server --bin trailgraph`, {
+      env: {
+        ...process.env,
+        CARGO_TARGET_DIR: 'target/android',
+        [`CARGO_TARGET_${targetVariable}_LINKER`]: clang,
+        [`CC_${ccSuffix}`]: clang,
+        [`AR_${ccSuffix}`]: join(toolchainBin, 'llvm-ar'),
+      },
+    });
+    const abiDir = join(EMBEDDED_SERVER_DIR, 'jniLibs', abi);
+    mkdirSync(abiDir, { recursive: true });
+    const libraryPath = join(abiDir, EMBEDDED_SERVER_LIBRARY_NAME);
+    copyFileSync(join('target/android', rustTarget, 'release/trailgraph'), libraryPath);
+    runCommand(`"${join(toolchainBin, 'llvm-strip')}" --strip-all "${libraryPath}"`);
+  }
+  console.log(`Embedded server: ${abis.join(', ')} on 127.0.0.1:${EMBEDDED_BACKEND_PORT}, VLM ${vlmUrl || 'server default'}`);
+}
+
 const javaMajorVersion = detectJavaMajorVersion();
 if (javaMajorVersion == null || javaMajorVersion < MINIMUM_JAVA_MAJOR) {
   console.error(
@@ -173,6 +252,12 @@ if (!existsSync(NETWORK_SECURITY_CONFIG_PATH)) {
 }
 ensureManifestPermissions('android/app/src/main/AndroidManifest.xml');
 runCommand('npx cap sync android');
+try {
+  stageEmbeddedServer(buildEndpoints);
+} catch (embeddedServerError) {
+  console.error(`Embedded server: ${embeddedServerError.message}`);
+  process.exit(1);
+}
 writeFileSync(join(SYNCED_WEB_ASSETS_DIR, BUILD_ENDPOINTS_MODULE_PATH), renderBuildEndpointsModule(buildEndpoints));
 runCommand(`./gradlew assemble${buildVariant}`, {
   cwd: 'android',

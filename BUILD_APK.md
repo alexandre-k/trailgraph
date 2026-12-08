@@ -38,13 +38,16 @@ There is no settings screen: external URLs are baked in when the web bundle or A
 
 | Variable | Default | Used by |
 |---|---|---|
-| `TRAILGRAPH_VLM_URL` | `http://192.168.8.176:9931/v1/chat/completions` (backend's `DEFAULT_VLM_URL`) | Android app: map scans go straight to this llama-server (server root, `/v1` or full chat URL accepted; empty = no VLM) |
+| `TRAILGRAPH_VLM_URL` | `http://192.168.8.176:9931/v1/chat/completions` (backend's `DEFAULT_VLM_URL`) | Android app: the llama-server its embedded TrailGraph server calls (server root, `/v1` or full chat URL accepted) |
 | `TRAILGRAPH_VLM_MODEL` | `gemma-3-12b-it-Q4_K_M` | Model name sent with those requests |
-| `TRAILGRAPH_BACKEND_URL` | empty: same origin in a browser, no backend in the app | Optional backend for full scans (CV extraction, RelateDB, History) from the app |
+| `TRAILGRAPH_BACKEND_URL` | empty: same origin in a browser, the server embedded in the app | An external TrailGraph server for the app instead of the embedded one |
+| `TRAILGRAPH_ANDROID_ABIS` | `arm64-v8a` | ABIs the embedded server is compiled for (`arm64-v8a`, `x86_64`) |
 
 ```bash
 TRAILGRAPH_VLM_URL=http://192.168.1.20:8080 toolbox run -c toolbox-network npm run build:apk
 ```
-The build prints `Endpoints: backend … · VLM …` and allows cleartext `http://` to the hosts of these URLs automatically. In the browser served by the backend nothing needs to be set: the page talks to its own origin, and the backend uses its own `VLM_URL`. Without a backend the app's scans are not saved to History.
+The build prints `Endpoints: backend … · VLM …` and allows cleartext `http://` to the hosts of these URLs automatically. In the browser served by the backend nothing needs to be set: the page talks to its own origin, and the backend uses its own `VLM_URL`.
+
+The app contains the TrailGraph server itself: the build cross-compiles it with the Android NDK (newest under `$ANDROID_HOME/ndk`, or `ANDROID_NDK_HOME`; Rust target `rustup target add aarch64-linux-android`), and the app starts it on `127.0.0.1:39731` with its RelateDB in the app's private storage. History, map names, the Cypher drawer, Refresh VLM, Create POI and Export / Import therefore work with no computer involved; only POI reading needs the llama-server. The first build compiles the server (~10 min), later ones reuse `target/android/`. Server log: `adb logcat -s TrailGraphServer`.
 
 All requests from the app to these endpoints go through native `CapacitorHttp`, so WebView Mixed Content, CORS and Private Network Access rules do not apply. Without any backend, the bundled `web/sample-graph.json` and client-side affine math remain operational for demo scenarios.

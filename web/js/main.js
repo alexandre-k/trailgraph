@@ -102,7 +102,7 @@ import {
   saveVlmStages,
   usesAnyVlmStage,
 } from "./vlm-stages.js";
-import { getBackendAssetUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
+import { getBackendAssetUrl } from "./endpoints.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -1257,14 +1257,6 @@ function boot() {
   );
   renderHistoryList();
   refreshHistoryFromServer();
-  if (!hasBackendTarget()) {
-    const vlmEndpoint = getVlmEndpoint();
-    setStatusLine(
-      vlmEndpoint.url
-        ? "Standalone app · map scans run on this device, POIs from the VLM at " + new URL(vlmEndpoint.url).host
-        : "Standalone app · map scans run on this device (paths only: no VLM URL in this build, TRAILGRAPH_VLM_URL)",
-    );
-  }
 
   if (liveGpsUnavailableReason()) {
     setUserPositionWithSync(

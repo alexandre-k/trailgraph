@@ -4,10 +4,20 @@
  * reads user input.
  *
  * - TrailGraph backend URL: empty means "same origin" in a browser served by the backend; inside
- *   the Capacitor app (page origin `https://localhost`) empty means "no backend", because relative
- *   `/api/...` URLs would hit Capacitor's local asset handler.
- * - Direct `llama-server` VLM endpoint: used by the app for map scans when it has no backend.
+ *   the Capacitor app (page origin `https://localhost`) empty means the server embedded in the
+ *   app (`EMBEDDED_BACKEND_URL`), because relative `/api/...` URLs would hit Capacitor's local
+ *   asset handler.
+ * - Direct `llama-server` VLM endpoint: the embedded server's VLM, and the on-device fallback
+ *   scan's when that server cannot start.
  */
+
+/**
+ * Loopback port of the TrailGraph server embedded in the Android app (`MainActivity` →
+ * `EmbeddedServer` starts the APK's `libtrailgraph_server.so` with `BIND_ADDRESS=127.0.0.1`).
+ * `scripts/build-apk.mjs` passes the same port to the app's server config.
+ */
+export const EMBEDDED_BACKEND_PORT = 39731;
+export const EMBEDDED_BACKEND_URL = "http://127.0.0.1:" + EMBEDDED_BACKEND_PORT;
 
 /** Existing developer override key (unchanged) for the TrailGraph backend base URL. */
 export const BACKEND_URL_STORAGE_KEY = "tg_api";
