@@ -8,9 +8,18 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
         +---> [src/plan.rs]  OpenAI-compatible VLM (`VLM_URL` / `http://127.0.0.1:9931/v1/chat/completions`,
         |                        fixture, or CV-only fallback; `temperature=0.1`, `max_tokens=2048`, `240s` timeout)
         |                        -> POIs (`[0, 1000]` -> `[0.0, 1.0]` UV, `name`, `name_en`, 11 categories), `map_bbox`, legend
+        |
+        +---> [src/lib.rs] `decode_oriented_image`: EXIF orientation applied once, before anything
+        |                  reads pixels; the 1280 px work image, the 2048 px label image, anchors and
+        |                  stored image all share that upright pixel space
+        +---> [src/map_region.rs] park signboards: map artwork mask (title, 施設概要 table, compass excluded)
+        |       +---> [src/map_labels.rs] dark-text word boxes -> 6-row numbered crop strips -> VLM reads
+        |             each label -> POI at the box centre (replaces whole-image VLM placement)
+        |       +---> [src/plan.rs] `sanitize_plan_pois`: drop lattice grids, POIs outside the map, duplicates
         v
   [src/classical.rs]  CIE Lab + 6-scale Hessian ridges + CFAR NMS + Ski priors + pine suppression
         |             + [src/band.rs] colour-agnostic road bands (non-ski maps)
+        |             + [src/park_paths.rs] pale walkways inside the park fill (park signboards)
         |
         v
   [src/trace.rs]      Hysteresis + chamfer EDT + topology-preserving thinning + RDP polylines
@@ -37,7 +46,11 @@ Unified Rust + Web + Capacitor application for turning illustrated trail/ski/sta
 ### Rust Core & Server (`src/`)
 - **`src/band.rs`**: Colour-agnostic road/trail band extraction (`extract_ink_bands`, `BandParams`). Estimates the local paper colour with a masked mean, thresholds Lab ΔE adaptively (Otsu, clamped 10–22) for ink darker than the paper and for lighter near-neutral ink (white roads), excludes water-blue and park-green fills, measures the dominant stroke half-width from the exact Euclidean distance transform on the ink's medial axis, then keeps strokes of road width: an opening removes text and hairlines, pixels near cores thicker than ~2.2× the road are removed as area fills, and small components are dropped. `classical::compute` writes the mask into `centerline` at full strength (and clears `text` there) on non-ski maps (`EvidenceParams::enable_band_extraction`), so `trace` skeletonizes wide grey/beige/white roads; crossing roads share one blob and therefore one junction. Thin lines (dashed trails, rails) stay with the Hessian ridge detector; ski maps keep their ribbon/lift priors.
 - **`src/lib.rs`**: Orchestrates `process_map_image` (`ProcessMapRequest` -> `ProcessedMap`) and `reextract_map_network` (re-runs the CV pipeline on a saved map's stored work image and calibration with an empty inline plan, so no VLM call) and re-exports `pixel_to_gps`, `AffineTransform`, `GeoBounds`, and `haversine`.
-- **`src/main.rs`**: CLI/daemon entry point opening `$DATA_DIR` (`trailgraph.rl`, seeding demo scenarios if empty) and serving the Axum router on `0.0.0.0:$PORT` (`3000` default).
+- **`src/main.rs`**: CLI/daemon entry point opening `$DATA_DIR` (`trailgraph.rl`, seeding demo scenarios if empty) and serving the Axum router on `0.0.0.0:$PORT` (`3000` default), plus HTTPS on `0.0.0.0:$HTTPS_PORT` when set.
+- **`src/https.rs`** (feature `https`, on by default): TLS listener (`axum-server` + rustls/ring) for testing on phones, whose browsers only allow geolocation and clipboard on secure origins. Uses `TLS_CERT_PATH` + `TLS_KEY_PATH`, or creates a self-signed certificate (`rcgen`) in `$DATA_DIR/tls/` for `localhost`, `127.0.0.1`, the host name, the primary LAN address (`primary_lan_address`) and `TLS_SAN`; it is reused until that name set changes.
+- **`src/map_region.rs`**: Park signboard detection (`detect_map_region_rgb`, `MapRegionParams`, `MapRegion`). Pixels with Lab chroma above an Otsu threshold (L ≥ 35) are closed (radius 3% of the side), hole-filled and filtered to large components. The result is accepted only when it covers 15–85% of the image, is mostly fill, has a green/teal fill hue (100–235°) and sits on a near-neutral board (surround chroma < 6). `artwork` is the map, `label_area` the artwork dilated by 3% of the side (labels printed just outside the fill). Town, station and ski maps, including JPEG-recompressed copies, are rejected (`tests/park_signboard.rs`). Also hosts shared mask morphology (`dilate_mask`, `erode_mask`, `close_mask`, `fill_holes`, `connected_components`).
+- **`src/park_paths.rs`**: Low-contrast walkway extraction for park signboards (`extract_park_paths`, `ParkPathParams`). Each pixel is projected onto the fill's (a, b) direction and compared with the local fill level, with hysteresis (strong < 0.32, weak < 0.5 of the fill level). Dark ink is split into long faint outlines (barriers) and glyphs (walkways under labels). Opening, thick-area removal and component filters keep thin connected walkways. Outputs the walkway mask (used as the centerline evidence), per-pixel half width, label ink and `open_area` (pale plazas the solver may bridge across at cost 2.0). CLAHE was evaluated and rejected (it amplified paper texture into false walkways).
+- **`src/map_labels.rs`**: Label-first POI placement. `detect_label_boxes` finds dark low-chroma glyph clusters (≥ 2 glyphs) inside `label_area` on the 2048 px label image. `build_label_strips` stacks 6 enlarged crops per image with large red row numbers. `build_label_strip_prompt` asks the VLM to describe, then read, each row. `parse_label_strip_reply` strips vertical-text separators and aligns readings to rows by expected character count, because Gemma skips empty rows and renumbers the rest. Each read label becomes a POI at its box centre; 現在位置 becomes `you_are_here`.
 - **`src/classical.rs`**: Multi-scale CIE Lab Hessian ridge detector (`ExtractionMode`: `Auto`, `General`, `Ski`, `Town`, `Station`), wide-ribbon EDT spine extraction + outer border suppression, dashed-orange lift closing, legend banner masking, and snowy pine forest texture suppression.
 - **`src/trace.rs`**: Hysteresis thresholding, chamfer 3-4 Euclidean Distance Transform (`chamfer_edt`), simple-pixel thinning, degree-based junction splitting, spur pruning, smoothing, RDP simplification, and `TraceGraph::edge_label_raster`.
 - **`src/style.rs`**: Samples ink Lab colors around each edge, identifies `ColorFamily` & `is_dashed`, maps legend entries to `(EdgeKind, Difficulty)`, and emits RelateDB/GeoJSON wire attributes (`to_wire_attributes`).
@@ -144,6 +157,20 @@ The old extractor traced the Gyoda flyer photo into 15 road components whose nea
 | Median distance to the joined road | 903 m | 67 m | 55 m |
 
 The origin now joins the nearest goal-reachable road; roads at most `ORIGIN_ENTRY_SLACK_METERS` (12 m) farther are also offered so corners pick the right side, but a farther road reached by a diagonal across a block is not. The remaining 6% start next to the 行田公園 arc, which is still a separate fragment. Saved maps keep their old graph until `POST /api/maps/{id}/reextract` is called.
+
+## Park Signboard Audit (県立行田公園 案内図, `pictures/IMG_20261205_141941_181.jpg`)
+
+Before: the whole-image VLM pass returned POIs on an invented 5×5 grid, on the title and on the 施設概要 table, and roughly placed real names. The photo's EXIF rotation was applied in some decoders and not others. The pale teal-on-teal walkways were not extracted (title glyphs were traced instead).
+
+| Check | Result |
+|---|---|
+| EXIF orientation | `decode_oriented_image` everywhere (`process_map_image`, refresh, `transpose_map_from_file`, `vlm.rs`); one upright pixel space for anchors, UV and storage |
+| POIs over title / 施設概要 / compass | 0 (region filter + label-first placement; whole-image replies sanitized: 24 grid, 3 outside, 1 duplicate dropped on the fixture reply) |
+| Live scan (gemma-3-12b, 2026-12-08) | 20 of 24 label boxes read, each POI on its label centre; ~2.5 min |
+| Walkways (fixture `gyoda_park_board.jpg`) | 83% of walkway length in one network, including the 歩道橋 bridge between the two areas |
+| Walkways (`maps/map-1796687095-1.jpg`) | 100% in one network |
+
+Known errors in the live scan: one box holds two labels (西メイン広場 + 歩道橋 read as one name), a 現在位置 fragment was read as 置場, レストコーナー was read as レストランコーナー, and some small labels (ワンパク広場, 四阿) are missed in some runs. The west lawn loop on the board fixture is still a separate walkway component.
 
 ## Overlay & Transform Alignment Audit
 

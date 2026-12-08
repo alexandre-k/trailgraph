@@ -26,6 +26,30 @@ pub struct SolveParams {
     pub endpoint_snap_px: f32,
     /// ... or within this multiple of their own stroke width, whichever is larger.
     pub endpoint_snap_width_factor: f32,
+    /// Upper bound on pixels expanded by one endpoint's bridge search.
+    pub max_search_expansions: usize,
+}
+
+impl SolveParams {
+    /// Parameters suited to `evidence`: on park maps (`Evidence::map_region`) walkways end
+    /// at plazas, lawns and bare-board gaps (a bridge between two map parts), which are
+    /// walkable open ground; bridges may run up to ~14% of the longer side across it.
+    pub fn for_evidence(evidence: &Evidence) -> Self {
+        let mut params = Self::default();
+        if evidence.map_region.is_some() {
+            let longer_side = evidence.w.max(evidence.h) as f32;
+            params.max_bridge_width_factor = 40.0;
+            params.max_bridge_length_px = (longer_side * 0.14).max(params.max_bridge_length_px);
+            params.text_bridge_length_px = params.max_bridge_length_px.max(params.text_bridge_length_px);
+            params.max_search_expansions = 131_072;
+            params.endpoint_snap_px = (longer_side * 0.025).max(params.endpoint_snap_px);
+            // Every walkway is the same unpainted class; the sampled "ink" is just the fill
+            // around it, and plazas skeletonize wider than paths.
+            params.max_style_delta_e = 60.0;
+            params.max_width_ratio = 6.0;
+        }
+        params
+    }
 }
 
 impl Default for SolveParams {
@@ -44,6 +68,7 @@ impl Default for SolveParams {
             split_crossings: true,
             endpoint_snap_px: 12.0,
             endpoint_snap_width_factor: 2.5,
+            max_search_expansions: 32_768,
         }
     }
 }
@@ -190,6 +215,8 @@ fn build_cost_field(evidence: &Evidence) -> Vec<f32> {
             costs[pixel_index] = (1.0 / (0.15 + prob)).min(3.5);
         } else if evidence.ribbon_mask[pixel_index] {
             costs[pixel_index] = 1.6;
+        } else if evidence.open_area_mask[pixel_index] {
+            costs[pixel_index] = 2.0;
         } else if evidence.text[pixel_index] {
             costs[pixel_index] = 2.2;
         }
@@ -353,7 +380,7 @@ fn search_bridge_from_endpoint(
     let mut landed_components: HashSet<u32> = HashSet::new();
     let mut candidates = Vec::new();
     let mut expansions = 0usize;
-    let max_expansions = ((max_budget_len * max_budget_len * 3.5) as usize).clamp(1024, 32768);
+    let max_expansions = ((max_budget_len * max_budget_len * 3.5) as usize).clamp(1024, params.max_search_expansions.max(1024));
 
     while let Some(HeapEntry { cost, pixel_index }) = heap.pop() {
         if let Some(&recorded) = dist_map.get(&pixel_index) {
@@ -1270,6 +1297,9 @@ mod tests {
             lift_mask: vec![false; pixel_count],
             ribbon_mask: vec![false; pixel_count],
             band_mask: vec![false; pixel_count],
+            map_region: None,
+            park_path_mask: vec![false; pixel_count],
+            open_area_mask: vec![false; pixel_count],
             resolved_mode: ExtractionMode::Ski,
             ridge: vec![0.0; pixel_count],
             lab: vec![lab_bg; pixel_count],

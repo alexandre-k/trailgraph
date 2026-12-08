@@ -1,0 +1,22 @@
+{
+  "map_type": "ski",
+  "map_bbox": [0.0, 0.0, 1.0, 0.92],
+  "you_are_here": {"x": 0.34, "y": 0.86},
+  "pois": [
+    {"id": "p_base", "name": "Gondola Base Station", "category": "platform", "x": 0.340, "y": 0.855},
+    {"id": "p_course18", "name": "Course 18 (Beginner)", "category": "course", "x": 0.465, "y": 0.428},
+    {"id": "p_course21", "name": "Course 21 (Intermediate)", "category": "course", "x": 0.310, "y": 0.500},
+    {"id": "p_course22", "name": "Course 22 (Red Run)", "category": "course", "x": 0.165, "y": 0.700},
+    {"id": "p_course19", "name": "Course 19 (Expert)", "category": "course", "x": 0.680, "y": 0.410},
+    {"id": "p_course13", "name": "Upper Bowl (13)", "category": "course", "x": 0.605, "y": 0.145},
+    {"id": "p_lift_g", "name": "Lift G Mid", "category": "lift", "x": 0.350, "y": 0.320},
+    {"id": "p_lift_h", "name": "Lift H Base", "category": "lift", "x": 0.455, "y": 0.840}
+  ],
+  "legend": [
+    {"label": "Beginner Course", "color_family": "green", "edge_kind": "course", "difficulty": "beginner", "is_dashed": false, "is_routable": true},
+    {"label": "Intermediate Course (Red)", "color_family": "red", "edge_kind": "course", "difficulty": "intermediate", "is_dashed": false, "is_routable": true},
+    {"label": "Intermediate Course (Blue)", "color_family": "blue", "edge_kind": "course", "difficulty": "intermediate", "is_dashed": false, "is_routable": true},
+    {"label": "Expert Course", "color_family": "black", "edge_kind": "course", "difficulty": "expert", "is_dashed": false, "is_routable": true},
+    {"label": "Ski Lift", "color_family": "orange", "edge_kind": "lift", "difficulty": "unknown", "is_dashed": true, "is_routable": true}
+  ]
+}

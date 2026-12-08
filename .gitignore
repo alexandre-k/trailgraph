@@ -3,3 +3,5 @@ node_modules/
 dist/
 android/
 trailgraph.rl
+# Local self-signed TLS certificate and private key (HTTPS_PORT)
+tls/

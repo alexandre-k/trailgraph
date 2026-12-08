@@ -1,0 +1,16 @@
+{
+  "map_type": "town",
+  "map_bbox": [0.07, 0.06, 0.98, 0.98],
+  "you_are_here": {"x": 0.145, "y": 0.285},
+  "pois": [
+    {"id": "g_park", "name": "行田公園 (Gyoda Park)", "category": "park", "x": 0.215, "y": 0.305},
+    {"id": "g_tsukada", "name": "塚田駅 (Tsukada Sta.)", "category": "station", "x": 0.475, "y": 0.155},
+    {"id": "g_dcm", "name": "DCM Funabashi", "category": "amenity", "x": 0.300, "y": 0.565},
+    {"id": "g_shinfunabashi", "name": "新船橋駅 (Shin-Funabashi)", "category": "station", "x": 0.405, "y": 0.815},
+    {"id": "g_hospital", "name": "船橋総合病院", "category": "amenity", "x": 0.545, "y": 0.805},
+    {"id": "g_kitahoncho", "name": "北本町公園", "category": "park", "x": 0.565, "y": 0.625},
+    {"id": "g_top", "name": "生鮮市場TOP!", "category": "shop", "x": 0.720, "y": 0.550},
+    {"id": "g_shrine", "name": "夏見日枝神社", "category": "waypoint", "x": 0.865, "y": 0.835}
+  ],
+  "legend": []
+}

@@ -182,7 +182,7 @@ fn estimate_paper_background(
 }
 
 /// Otsu threshold over a 256-bin histogram of `values`.
-fn otsu_threshold(values: &[f32]) -> Option<f32> {
+pub(crate) fn otsu_threshold(values: &[f32]) -> Option<f32> {
     let (min_value, max_value) = values
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &value| (low.min(value), high.max(value)));
@@ -289,7 +289,7 @@ fn squared_distance_1d(input: &[f32], output: &mut [f32]) {
 
 /// Most common medial-axis half-width (0.5 px bins) between `min_half_width` and
 /// `max_half_width`; `None` when there are too few medial pixels to tell.
-fn dominant_half_width(
+pub(crate) fn dominant_half_width(
     ink: &[bool],
     width: usize,
     height: usize,
@@ -350,7 +350,7 @@ fn disk_offsets(radius: i32) -> Vec<(i32, i32)> {
     offsets
 }
 
-fn erode_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
+pub(crate) fn erode_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
     let offsets = disk_offsets(radius);
     let mut result = vec![false; width * height];
     for y in 0..height as i32 {
@@ -368,7 +368,7 @@ fn erode_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bo
     result
 }
 
-fn dilate_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
+pub(crate) fn dilate_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
     let offsets = disk_offsets(radius);
     let mut result = vec![false; width * height];
     for y in 0..height as i32 {
@@ -413,7 +413,7 @@ fn filter_band_width(
     band
 }
 
-fn remove_small_components(mask: &mut [bool], width: usize, height: usize, min_extent: usize) {
+pub(crate) fn remove_small_components(mask: &mut [bool], width: usize, height: usize, min_extent: usize) {
     let mut visited = vec![false; mask.len()];
     let mut stack = Vec::new();
     let mut component = Vec::new();

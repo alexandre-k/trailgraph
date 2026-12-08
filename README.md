@@ -15,6 +15,28 @@ curl 'localhost:3000/api/route?scenario=subway&lat=35.68925&lon=139.7001'
 curl localhost:3000/api/billing/credits
 curl -X POST localhost:3000/api/billing/topup -H 'content-type: application/json' -d '{"credits":5}'
 ```
+### Testing on a phone (HTTPS)
+
+Phone browsers only allow geolocation and clipboard paste on `https://` pages (or `localhost`),
+so serve HTTPS next to HTTP:
+
+```bash
+HTTPS_PORT=3443 cargo run
+# TLS: self-signed certificate ./tls/selfsigned-cert.pem for 127.0.0.1, 192.168.x.y, localhost
+# TrailGraph on https://192.168.x.y:3443 (HTTPS)
+```
+
+- On first start a self-signed certificate is written to `$DATA_DIR/tls/` for `localhost`,
+  `127.0.0.1`, the host name and the current LAN address. It is reused across restarts and
+  regenerated when the LAN address changes. Add names with `TLS_SAN=myhost.lan,10.0.0.5`,
+  or use your own certificate (for example from `mkcert`) with `TLS_CERT_PATH` + `TLS_KEY_PATH`.
+- Open the printed `https://192.168.x.y:3443` on the phone (same Wi-Fi) and accept the warning
+  (Chrome: *Advanced → Proceed*; Safari: *Show Details → visit this website*). To avoid the warning,
+  install `tls/selfsigned-cert.pem` on the phone as a trusted CA certificate.
+- Fedora/firewalld: open the port once with
+  `sudo firewall-cmd --add-port=3443/tcp` (add `--permanent` to keep it after reboot).
+- Build without HTTPS support: `cargo build --no-default-features --features server`.
+
 Scan: in the UI click **Transpose a Map** → upload/photo → set Pin 1 & Pin 2 on the map photo (GPS via paste or Live GPS) → **Transpose Map**. (5 free scans.)
 
 ## Inspect with Relate (stop the server first: `.rl` has a single writer)
