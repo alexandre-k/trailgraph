@@ -1,0 +1,474 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph — Transpose a Map</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'slate-deep': '#0F172A',
+            'slate-surface': '#1E293B',
+            'slate-border': '#334155',
+            'ink-primary': '#F8FAFC',
+            'ink-secondary': '#CBD5E1',
+            'ink-muted': '#94A3B8',
+            'accent-cyan': '#06B6D4',
+            'accent-blue': '#38BDF8',
+            'route-orange': '#F97316',
+            'gps-emerald': '#10B981',
+          },
+          fontFamily: {
+            'headline': ['"Inter"', 'sans-serif'],
+            'body': ['"Inter"', 'sans-serif'],
+            'label': ['"Inter"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '22px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '20px', fontWeight: '600' }],
+            'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+            'label-lg': ['13px', { lineHeight: '18px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
+
+  <div class="min-h-[884px] flex flex-col justify-between bg-slate-deep max-w-[390px] mx-auto border-x border-slate-border" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <div class="flex flex-col">
+      <!-- Header -->
+      <header class="px-4 py-3 bg-slate-surface border-b border-slate-border flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-[18px] text-accent-cyan" aria-hidden="true">transform</span>
+          <h1 data-design-text-token="headline-md" class="font-headline text-headline-md text-ink-primary">Transpose a Map</h1>
+        </div>
+        <button type="button" aria-label="Close" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-secondary hover:text-ink-primary flex items-center justify-center">
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      </header>
+
+      <!-- Step 1: Source Selection Cards (No raw <input type="file"> boxes) -->
+      <section class="p-3 border-b border-slate-border flex flex-col gap-2" aria-label="Step 1 Source Selection">
+        <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-ink-muted">Step 1 • Select Map Source</span>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="p-3 rounded-xl bg-slate-surface border border-slate-border hover:border-accent-cyan flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors">
+            <span class="material-symbols-outlined text-[22px] text-accent-cyan" aria-hidden="true">add_photo_alternate</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">Upload / Insert Image File</span>
+            <input type="file" accept="image/*" class="sr-only">
+          </label>
+          <label class="p-3 rounded-xl bg-slate-surface border border-slate-border hover:border-accent-cyan flex flex-col items-center justify-center gap-1.5 text-center cursor-pointer transition-colors">
+            <span class="material-symbols-outlined text-[22px] text-accent-blue" aria-hidden="true">photo_camera</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">Take a Picture</span>
+            <input type="file" accept="image/*" capture="environment" class="sr-only">
+          </label>
+        </div>
+      </section>
+
+      <!-- Step 2: Center-Crosshair Pan-and-Zoom Pin Calibration -->
+      <section class="p-3 flex flex-col gap-3" aria-label="Step 2 Pin Calibration">
+        <div class="flex items-center justify-between">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase text-ink-muted">Step 2 • Center-Crosshair Calibration</span>
+          <span id="calibration-status" data-design-text-token="mono-sm" class="font-mono text-mono-sm text-gps-emerald">2 / 2 Pins Ready</span>
+        </div>
+
+        <!-- 1. Map Photo Viewer (Pan & Zoom + Fixed Center Crosshair) -->
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">1. Map Photo</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">Drag or pinch • Zoom <span id="photo-zoom-readout">1.4x</span></span>
+          </div>
+
+          <div id="photo-viewport" class="relative h-48 rounded-xl overflow-hidden border border-slate-border bg-slate-surface touch-none select-none cursor-grab active:cursor-grabbing">
+            <!-- Pannable / Zoomable Photo Layer -->
+            <div id="photo-stage" class="absolute inset-0 origin-center transition-transform duration-75 will-change-transform" style="transform: translate(0px, 0px) scale(1.4);">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrCPXNrNn2N40V7VAkvt7n0WRxmmtHJrHZxoXjTLODxGUtdkccSNWGdYRNG6_3rzfm0YiO0dc2CSxyeAv55FC9iLAm_Kfclb0YFTRlw0tBQwvDunn1NhSKwD5e9vfF3Bef9x8SKXR_fJEytaDPGIWKokCHmA2fSXM3_8AX61UEO__gTrDr6fdOt6DeRQU09wW3eBwlvwvzI4RXVyOf2xYgf5E_7gAiI7o0ef-Lz-bRihTdkLFHHX7SWBxxxZuV4m" alt="Uploaded map photo" class="w-full h-full object-cover pointer-events-none">
+              <!-- Locked Pin Markers on Photo -->
+              <div id="photo-pin1-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-route-orange border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none" style="left: 50%; top: 68%;">
+                <span class="font-label text-[10px] font-bold text-slate-deep leading-none">1</span>
+              </div>
+              <div id="photo-pin2-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-accent-cyan border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none" style="left: 56%; top: 36%;">
+                <span class="font-label text-[10px] font-bold text-slate-deep leading-none">2</span>
+              </div>
+            </div>
+
+            <!-- Floating Step Pill -->
+            <div id="photo-step-pill" class="absolute top-2 left-2 right-12 z-10 pointer-events-none">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-deep/90 border border-slate-border backdrop-blur-sm font-label text-label-sm text-ink-primary shadow">
+                <span id="photo-step-dot" class="w-2 h-2 rounded-full bg-route-orange shrink-0"></span>
+                <span id="photo-step-text">Step 1 of 2: Pan photo to Pin 1 (You)</span>
+              </span>
+            </div>
+
+            <!-- Quick Zoom +/- Controls -->
+            <div class="absolute top-2 right-2 z-10 flex flex-col gap-1">
+              <button id="photo-zoom-in" type="button" aria-label="Zoom in map photo" class="w-8 h-8 rounded-lg bg-slate-deep/90 border border-slate-border text-ink-primary hover:border-accent-cyan flex items-center justify-center shadow">
+                <span class="material-symbols-outlined text-[18px]">add</span>
+              </button>
+              <button id="photo-zoom-out" type="button" aria-label="Zoom out map photo" class="w-8 h-8 rounded-lg bg-slate-deep/90 border border-slate-border text-ink-primary hover:border-accent-cyan flex items-center justify-center shadow">
+                <span class="material-symbols-outlined text-[18px]">remove</span>
+              </button>
+            </div>
+
+            <!-- 1.8x Circular Loupe (Shown while dragging) -->
+            <div id="photo-loupe" class="hidden absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[88px] w-20 h-20 rounded-full border-2 border-route-orange bg-slate-deep overflow-hidden shadow-xl pointer-events-none z-20">
+              <div id="photo-loupe-img" class="w-full h-full bg-no-repeat" style="background-image: url(&#39;https://lh3.googleusercontent.com/aida/ALJJyrCPXNrNn2N40V7VAkvt7n0WRxmmtHJrHZxoXjTLODxGUtdkccSNWGdYRNG6_3rzfm0YiO0dc2CSxyeAv55FC9iLAm_Kfclb0YFTRlw0tBQwvDunn1NhSKwD5e9vfF3Bef9x8SKXR_fJEytaDPGIWKokCHmA2fSXM3_8AX61UEO__gTrDr6fdOt6DeRQU09wW3eBwlvwvzI4RXVyOf2xYgf5E_7gAiI7o0ef-Lz-bRihTdkLFHHX7SWBxxxZuV4m&#39;); background-size: 320px auto; background-position: center;"></div>
+              <div class="absolute inset-0 flex items-center justify-center">
+                <span class="w-3 h-3 rounded-full border border-route-orange/90"></span>
+              </div>
+              <span class="absolute bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-slate-deep/90 font-mono text-[9px] text-route-orange">1.8x</span>
+            </div>
+
+            <!-- Fixed Center Crosshair Reticle -->
+            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
+              <span id="photo-reticle-ring" class="w-8 h-8 rounded-full border-2 border-route-orange shadow-[0_0_0_2px_rgba(15,23,42,0.75)]"></span>
+              <span class="absolute w-10 h-[1.5px] bg-route-orange/90"></span>
+              <span class="absolute h-10 w-[1.5px] bg-route-orange/90"></span>
+              <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
+            </div>
+          </div>
+
+          <!-- Thumb-Friendly Photo Pin Confirmation Button -->
+          <button id="btn-set-photo-pin" type="button" class="w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-route-orange/60 hover:border-route-orange text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors">
+            <span class="material-symbols-outlined text-[16px] text-route-orange">my_location</span>
+            <span id="btn-set-photo-label">Set Pin 1 Here</span>
+          </button>
+        </div>
+
+        <!-- 2. Satellite Map Viewer (Pan & Zoom + Fixed Center Crosshair) -->
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between px-0.5">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">2. Satellite Map</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted">Drag or pinch • Zoom <span id="sat-zoom-readout">1.5x</span></span>
+          </div>
+
+          <div id="sat-viewport" class="relative h-48 rounded-xl overflow-hidden border border-slate-border bg-slate-surface touch-none select-none cursor-grab active:cursor-grabbing">
+            <!-- Pannable / Zoomable Satellite Layer -->
+            <div id="sat-stage" class="absolute inset-0 origin-center transition-transform duration-75 will-change-transform" style="transform: translate(0px, 0px) scale(1.5);">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrBVGdTZ9vmq2ttSHq8fOIYvDM2NP84vtXu7u5-VX1umEsuf4p342Nw6npaGpRm65F4o4VWPp5v_FHsTIRXtst6CaFK85iX5DawUliwnE7onkmDzPSX1aLw5KQkoC2lrGrNi6wmc3clyXIKL07fw7Hs2Phpj7e70vmi3e68V386tS8475mAaDavkmqiTc4_VBvb0v_5Q4OCKzCdwUcx2_kZTbI1qAjjlysfI0i99EvDdOvA2iOT0g0SZevwLTXLtVA" alt="Satellite map" class="w-full h-full object-cover pointer-events-none">
+              <!-- Locked Pin Markers on Satellite -->
+              <div id="sat-pin1-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-route-orange border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none" style="left: 48%; top: 70%;">
+                <span class="font-label text-[10px] font-bold text-slate-deep leading-none">1</span>
+              </div>
+              <div id="sat-pin2-marker" class="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full bg-accent-cyan border-2 border-ink-primary flex items-center justify-center shadow-md pointer-events-none" style="left: 58%; top: 34%;">
+                <span class="font-label text-[10px] font-bold text-slate-deep leading-none">2</span>
+              </div>
+            </div>
+
+            <!-- Floating Step Pill -->
+            <div id="sat-step-pill" class="absolute top-2 left-2 right-12 z-10 pointer-events-none">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-deep/90 border border-slate-border backdrop-blur-sm font-label text-label-sm text-ink-primary shadow">
+                <span id="sat-step-dot" class="w-2 h-2 rounded-full bg-accent-cyan shrink-0"></span>
+                <span id="sat-step-text">Step 2 of 2: Pan map to Pin 2 (Target)</span>
+              </span>
+            </div>
+
+            <!-- Quick Zoom +/- Controls -->
+            <div class="absolute top-2 right-2 z-10 flex flex-col gap-1">
+              <button id="sat-zoom-in" type="button" aria-label="Zoom in satellite map" class="w-8 h-8 rounded-lg bg-slate-deep/90 border border-slate-border text-ink-primary hover:border-accent-cyan flex items-center justify-center shadow">
+                <span class="material-symbols-outlined text-[18px]">add</span>
+              </button>
+              <button id="sat-zoom-out" type="button" aria-label="Zoom out satellite map" class="w-8 h-8 rounded-lg bg-slate-deep/90 border border-slate-border text-ink-primary hover:border-accent-cyan flex items-center justify-center shadow">
+                <span class="material-symbols-outlined text-[18px]">remove</span>
+              </button>
+            </div>
+
+            <!-- 1.8x Circular Loupe (Shown while dragging) -->
+            <div id="sat-loupe" class="hidden absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-[88px] w-20 h-20 rounded-full border-2 border-accent-cyan bg-slate-deep overflow-hidden shadow-xl pointer-events-none z-20">
+              <div id="sat-loupe-img" class="w-full h-full bg-no-repeat" style="background-image: url(&#39;https://lh3.googleusercontent.com/aida/ALJJyrBVGdTZ9vmq2ttSHq8fOIYvDM2NP84vtXu7u5-VX1umEsuf4p342Nw6npaGpRm65F4o4VWPp5v_FHsTIRXtst6CaFK85iX5DawUliwnE7onkmDzPSX1aLw5KQkoC2lrGrNi6wmc3clyXIKL07fw7Hs2Phpj7e70vmi3e68V386tS8475mAaDavkmqiTc4_VBvb0v_5Q4OCKzCdwUcx2_kZTbI1qAjjlysfI0i99EvDdOvA2iOT0g0SZevwLTXLtVA&#39;); background-size: 360px auto; background-position: center;"></div>
+              <div class="absolute inset-0 flex items-center justify-center">
+                <span class="w-3 h-3 rounded-full border border-accent-cyan/90"></span>
+              </div>
+              <span class="absolute bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-slate-deep/90 font-mono text-[9px] text-accent-cyan">1.8x</span>
+            </div>
+
+            <!-- Fixed Center Crosshair Reticle -->
+            <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center">
+              <span id="sat-reticle-ring" class="w-8 h-8 rounded-full border-2 border-accent-cyan shadow-[0_0_0_2px_rgba(15,23,42,0.75)]"></span>
+              <span class="absolute w-10 h-[1.5px] bg-accent-cyan/90"></span>
+              <span class="absolute h-10 w-[1.5px] bg-accent-cyan/90"></span>
+              <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
+            </div>
+          </div>
+
+          <!-- Thumb-Friendly Satellite Pin Confirmation Button -->
+          <button id="btn-set-sat-pin" type="button" class="w-full min-h-10 px-3 py-2 rounded-xl bg-slate-surface border border-accent-cyan/60 hover:border-accent-cyan text-ink-primary font-label text-label-sm flex items-center justify-center gap-1.5 transition-colors">
+            <span class="material-symbols-outlined text-[16px] text-accent-cyan">my_location</span>
+            <span id="btn-set-sat-label">Set Pin 2 Here</span>
+          </button>
+        </div>
+
+        <!-- Pin 1 GPS (You) Auto-Fill Card -->
+        <div class="p-2.5 rounded-xl bg-slate-surface border border-slate-border flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-route-orange inline-block" aria-hidden="true"></span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary">Pin 1 GPS (You)</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span id="live-gps-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-deep border border-gps-emerald/50 text-gps-emerald font-mono text-mono-sm">
+                <span class="w-1.5 h-1.5 rounded-full bg-gps-emerald"></span>
+                Using Live GPS
+              </span>
+              <button id="btn-resync-gps" type="button" class="px-2 py-0.5 rounded-full bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm inline-flex items-center gap-1">
+                <span class="material-symbols-outlined text-[13px]">gps_fixed</span>
+                Re-sync GPS
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <input id="pin1-smart" type="text" value="35.669050, 139.698500" placeholder="Paste lat, lon or Maps URL..." class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm focus:border-accent-cyan focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-cyan">
+            <button id="btn-paste-pin1" type="button" aria-label="Paste Pin 1 coordinates" class="px-2.5 h-8 rounded-lg bg-slate-deep border border-slate-border text-accent-cyan font-label text-label-sm flex items-center gap-1 shrink-0">
+              <span class="material-symbols-outlined text-[14px]">content_paste</span>
+              Paste
+            </button>
+            <button id="clear-pin1" type="button" aria-label="Clear Pin 1" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-muted hover:text-ink-primary flex items-center justify-center shrink-0">
+              <span class="material-symbols-outlined text-[15px]">close</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Compact Editable Pin 1 & Pin 2 Summary Pills -->
+        <div class="flex flex-col gap-1.5">
+          <div class="px-2.5 py-2 rounded-xl bg-slate-surface border border-slate-border flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-route-orange shrink-0"></span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary shrink-0">Pin 1</span>
+              <span id="summary-pin1" class="font-mono text-mono-sm text-ink-secondary truncate tabular-nums">35.669050, 139.698500</span>
+            </div>
+            <button id="edit-pin1-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-route-orange text-route-orange font-label text-label-sm shrink-0">
+              Edit
+            </button>
+          </div>
+
+          <div class="px-2.5 py-2 rounded-xl bg-slate-surface border border-slate-border flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2.5 h-2.5 rounded-full bg-accent-cyan shrink-0"></span>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-primary shrink-0">Pin 2</span>
+              <span id="summary-pin2" class="font-mono text-mono-sm text-ink-secondary truncate tabular-nums">35.670250, 139.700000</span>
+            </div>
+            <button id="edit-pin2-btn" type="button" class="px-2.5 py-1 rounded-lg bg-slate-deep border border-slate-border hover:border-accent-cyan text-accent-cyan font-label text-label-sm shrink-0">
+              Edit
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced Row (Scale m/px + Optional VLM API Key) -->
+        <div class="rounded-xl bg-slate-surface border border-slate-border overflow-hidden">
+          <button id="btn-advanced" type="button" aria-expanded="false" class="w-full px-3 py-2 flex items-center justify-between text-ink-secondary hover:text-ink-primary font-label text-label-sm">
+            <span>Advanced (Scale m/px &amp; VLM Key)</span>
+            <span id="adv-chev" class="material-symbols-outlined text-[16px]">expand_more</span>
+          </button>
+          <div id="adv-panel" class="hidden p-3 pt-0 grid grid-cols-2 gap-2">
+            <input type="text" placeholder="Scale m/px (e.g. 0.2)" class="px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm">
+            <input type="password" placeholder="VLM API Key (opt)" class="px-2.5 py-1.5 rounded-lg bg-slate-deep border border-slate-border text-ink-primary placeholder-ink-muted font-mono text-mono-sm">
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Primary Action: Orange Transpose Map CTA + Secondary Reset -->
+    <footer class="px-3 py-3 bg-slate-surface border-t border-slate-border flex flex-col gap-2">
+      <button id="btn-transpose-submit" type="button" class="w-full min-h-11 px-4 py-2.5 rounded-xl bg-route-orange text-slate-deep font-label text-label-lg hover:opacity-95 transition-opacity flex items-center justify-center gap-1.5">
+        <span>Transpose Map</span>
+        <span aria-hidden="true">→</span>
+      </button>
+      <button id="btn-reset-all" type="button" class="w-full py-1 text-center font-label text-label-sm text-ink-muted hover:text-ink-primary">
+        Reset
+      </button>
+    </footer>
+  </div>
+
+  <script>
+    // Interactive Pan & Zoom + Center-Crosshair + Loupe Controller
+    function initCrosshairViewer(opts) {
+      const viewport = document.getElementById(opts.viewportId);
+      const stage = document.getElementById(opts.stageId);
+      const zoomReadout = document.getElementById(opts.zoomReadoutId);
+      const loupe = document.getElementById(opts.loupeId);
+      const loupeImg = document.getElementById(opts.loupeImgId);
+      let state = { x: 0, y: 0, scale: opts.initialScale || 1.4 };
+      let pointers = new Map();
+      let lastDist = null;
+      let lastMid = null;
+
+      function apply() {
+        state.scale = Math.min(4, Math.max(1, state.scale));
+        stage.style.transform = `translate(${state.x}px, ${state.y}px) scale(${state.scale.toFixed(2)})`;
+        zoomReadout.textContent = `${state.scale.toFixed(1)}x`;
+        const rect = viewport.getBoundingClientRect();
+        const cx = 50 - (state.x / Math.max(1, rect.width * state.scale)) * 100;
+        const cy = 50 - (state.y / Math.max(1, rect.height * state.scale)) * 100;
+        loupeImg.style.backgroundPosition = `${cx.toFixed(1)}% ${cy.toFixed(1)}%`;
+      }
+
+      viewport.addEventListener('pointerdown', (e) => {
+        viewport.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        loupe.classList.remove('hidden');
+      });
+
+      viewport.addEventListener('pointermove', (e) => {
+        if (!pointers.has(e.pointerId)) return;
+        const prev = pointers.get(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 1) {
+          state.x += e.clientX - prev.x;
+          state.y += e.clientY - prev.y;
+          apply();
+        } else if (pointers.size === 2) {
+          const pts = Array.from(pointers.values());
+          const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+          const mid = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+          if (lastDist !== null) {
+            state.scale *= dist / lastDist;
+            state.x += mid.x - lastMid.x;
+            state.y += mid.y - lastMid.y;
+            apply();
+          }
+          lastDist = dist;
+          lastMid = mid;
+        }
+      });
+
+      function endPointer(e) {
+        pointers.delete(e.pointerId);
+        if (pointers.size < 2) { lastDist = null; lastMid = null; }
+        if (pointers.size === 0) loupe.classList.add('hidden');
+      }
+      viewport.addEventListener('pointerup', endPointer);
+      viewport.addEventListener('pointercancel', endPointer);
+
+      document.getElementById(opts.zoomInId).addEventListener('click', () => {
+        state.scale += 0.3; apply();
+      });
+      document.getElementById(opts.zoomOutId).addEventListener('click', () => {
+        state.scale -= 0.3; apply();
+      });
+
+      return {
+        getCenterPercent() {
+          const rect = viewport.getBoundingClientRect();
+          return {
+            left: Math.min(95, Math.max(5, 50 - (state.x / Math.max(1, rect.width * state.scale)) * 100)),
+            top: Math.min(95, Math.max(5, 50 - (state.y / Math.max(1, rect.height * state.scale)) * 100))
+          };
+        },
+        centerOnPercent(leftPct, topPct) {
+          const rect = viewport.getBoundingClientRect();
+          state.x = ((50 - leftPct) / 100) * rect.width * state.scale;
+          state.y = ((50 - topPct) / 100) * rect.height * state.scale;
+          apply();
+        }
+      };
+    }
+
+    const photoViewer = initCrosshairViewer({
+      viewportId: 'photo-viewport', stageId: 'photo-stage', zoomReadoutId: 'photo-zoom-readout',
+      loupeId: 'photo-loupe', loupeImgId: 'photo-loupe-img', zoomInId: 'photo-zoom-in', zoomOutId: 'photo-zoom-out', initialScale: 1.4
+    });
+    const satViewer = initCrosshairViewer({
+      viewportId: 'sat-viewport', stageId: 'sat-stage', zoomReadoutId: 'sat-zoom-readout',
+      loupeId: 'sat-loupe', loupeImgId: 'sat-loupe-img', zoomInId: 'sat-zoom-in', zoomOutId: 'sat-zoom-out', initialScale: 1.5
+    });
+
+    let activePhotoPin = 1;
+    let activeSatPin = 2;
+
+    function setPhotoActivePin(pin) {
+      activePhotoPin = pin;
+      const isPin1 = pin === 1;
+      document.getElementById('photo-step-dot').className = `w-2 h-2 rounded-full shrink-0 ${isPin1 ? 'bg-route-orange' : 'bg-accent-cyan'}`;
+      document.getElementById('photo-step-text').textContent = isPin1 ? 'Step 1 of 2: Pan photo to Pin 1 (You)' : 'Step 2 of 2: Pan photo to Pin 2 (Target)';
+      document.getElementById('btn-set-photo-label').textContent = isPin1 ? 'Set Pin 1 Here' : 'Set Pin 2 Here';
+    }
+
+    function setSatActivePin(pin) {
+      activeSatPin = pin;
+      const isPin1 = pin === 1;
+      document.getElementById('sat-step-dot').className = `w-2 h-2 rounded-full shrink-0 ${isPin1 ? 'bg-route-orange' : 'bg-accent-cyan'}`;
+      document.getElementById('sat-step-text').textContent = isPin1 ? 'Step 1 of 2: Pan map to Pin 1 (You)' : 'Step 2 of 2: Pan map to Pin 2 (Target)';
+      document.getElementById('btn-set-sat-label').textContent = isPin1 ? 'Set Pin 1 Here' : 'Set Pin 2 Here';
+    }
+
+    document.getElementById('btn-set-photo-pin').addEventListener('click', () => {
+      const pos = photoViewer.getCenterPercent();
+      const marker = document.getElementById(activePhotoPin === 1 ? 'photo-pin1-marker' : 'photo-pin2-marker');
+      marker.style.left = `${pos.left}%`;
+      marker.style.top = `${pos.top}%`;
+      setPhotoActivePin(activePhotoPin === 1 ? 2 : 1);
+    });
+
+    document.getElementById('btn-set-sat-pin').addEventListener('click', () => {
+      const pos = satViewer.getCenterPercent();
+      const marker = document.getElementById(activeSatPin === 1 ? 'sat-pin1-marker' : 'sat-pin2-marker');
+      marker.style.left = `${pos.left}%`;
+      marker.style.top = `${pos.top}%`;
+      const lat = (35.6710 - (pos.top / 100) * 0.003).toFixed(6);
+      const lon = (139.6970 + (pos.left / 100) * 0.004).toFixed(6);
+      if (activeSatPin === 1) {
+        document.getElementById('pin1-smart').value = `${lat}, ${lon}`;
+        document.getElementById('summary-pin1').textContent = `${lat}, ${lon}`;
+      } else {
+        document.getElementById('summary-pin2').textContent = `${lat}, ${lon}`;
+      }
+      setSatActivePin(activeSatPin === 1 ? 2 : 1);
+    });
+
+    document.getElementById('edit-pin1-btn').addEventListener('click', () => {
+      setPhotoActivePin(1); setSatActivePin(1);
+      photoViewer.centerOnPercent(50, 68);
+      satViewer.centerOnPercent(48, 70);
+    });
+    document.getElementById('edit-pin2-btn').addEventListener('click', () => {
+      setPhotoActivePin(2); setSatActivePin(2);
+      photoViewer.centerOnPercent(56, 36);
+      satViewer.centerOnPercent(58, 34);
+    });
+
+    document.getElementById('btn-resync-gps').addEventListener('click', () => {
+      const gpsVal = '35.669050, 139.698500';
+      document.getElementById('pin1-smart').value = gpsVal;
+      document.getElementById('summary-pin1').textContent = gpsVal;
+    });
+
+    document.getElementById('btn-paste-pin1').addEventListener('click', async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) {
+          document.getElementById('pin1-smart').value = text.trim();
+          document.getElementById('summary-pin1').textContent = text.trim();
+        }
+      } catch (_) {}
+    });
+
+    document.getElementById('clear-pin1').addEventListener('click', () => {
+      document.getElementById('pin1-smart').value = '';
+    });
+
+    document.getElementById('btn-advanced').addEventListener('click', () => {
+      const panel = document.getElementById('adv-panel');
+      const chev = document.getElementById('adv-chev');
+      const hidden = panel.classList.toggle('hidden');
+      chev.textContent = hidden ? 'expand_more' : 'expand_less';
+    });
+  </script>
+
+
+</body></html>

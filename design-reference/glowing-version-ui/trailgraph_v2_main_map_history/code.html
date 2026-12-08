@@ -1,0 +1,321 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph — Main Map &amp; Manual Pinning</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'slate-deep': '#0F172A',
+            'sheet-navy': '#161B26',
+            'slate-surface': '#1E293B',
+            'slate-border': '#334155',
+            'ink-primary': '#F8FAFC',
+            'ink-secondary': '#CBD5E1',
+            'ink-muted': '#94A3B8',
+            'accent-cyan': '#06B6D4',
+            'accent-blue': '#38BDF8',
+            'route-orange': '#F97316',
+            'gps-emerald': '#10B981',
+            'amber-pin': '#F59E0B',
+            'coral-north': '#F87171',
+          },
+          fontFamily: {
+            'headline': ['"Inter"', 'sans-serif'],
+            'body': ['"Inter"', 'sans-serif'],
+            'label': ['"Inter"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '22px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '20px', fontWeight: '600' }],
+            'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+            'label-lg': ['13px', { lineHeight: '18px', fontWeight: '600' }],
+            'label-sm': ['11px', { lineHeight: '14px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '14px', fontWeight: '500' }],
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
+
+  <div class="relative min-h-[884px] flex flex-col bg-slate-deep max-w-[390px] mx-auto border-x border-slate-border overflow-hidden" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <!-- Full-Viewport Interactive Satellite / Map Canvas -->
+    <main id="map-canvas" class="relative flex-1 min-h-[884px] bg-slate-deep overflow-hidden cursor-crosshair" data-stitch-vh="min-h-[884px]===min-h-screen">
+      <!-- Satellite Tiles Layer (Default Active) -->
+      <img id="base-sat-img" src="https://lh3.googleusercontent.com/aida/ALJJyrBVGdTZ9vmq2ttSHq8fOIYvDM2NP84vtXu7u5-VX1umEsuf4p342Nw6npaGpRm65F4o4VWPp5v_FHsTIRXtst6CaFK85iX5DawUliwnE7onkmDzPSX1aLw5KQkoC2lrGrNi6wmc3clyXIKL07fw7Hs2Phpj7e70vmi3e68V386tS8475mAaDavkmqiTc4_VBvb0v_5Q4OCKzCdwUcx2_kZTbI1qAjjlysfI0i99EvDdOvA2iOT0g0SZevwLTXLtVA" alt="Satellite map with user position pin" class="absolute inset-0 w-full h-full object-cover select-none transition-transform duration-300">
+
+      <!-- Vector Map Layer (Hidden by default) -->
+      <svg id="base-map-svg" viewBox="0 0 390 844" class="hidden absolute inset-0 w-full h-full select-none" preserveAspectRatio="xMidYMid slice">
+        <rect width="390" height="844" fill="#0F172A"></rect>
+        <g stroke="#1E293B" stroke-width="1.5">
+          <path d="M 0 180 L 390 210 M 0 340 L 390 320 M 0 520 L 390 540 M 0 680 L 390 660"></path>
+          <path d="M 90 0 L 80 844 M 195 0 L 210 844 M 305 0 L 295 844"></path>
+        </g>
+      </svg>
+
+      <!-- User Position Marker (Manual Tap-to-Place / Locked) -->
+      <div id="user-marker" class="absolute z-10 -translate-x-1/2 -translate-y-1/2 pointer-events-none" style="left: 48%; top: 41%;">
+        <!-- Dashed Placement Crosshair/Target Ring (Visible when Unlocked) -->
+        <div id="placement-ring" class="absolute -inset-4 rounded-full border-2 border-dashed border-amber-pin/90 animate-[spin_14s_linear_infinite]"></div>
+        <!-- Subtle Translucent Halo -->
+        <div class="w-9 h-9 rounded-full bg-gps-emerald/25 flex items-center justify-center">
+          <!-- Teal-green circular user position dot with crisp white ring -->
+          <div class="w-4 h-4 rounded-full bg-gps-emerald border-2 border-ink-primary shadow-md"></div>
+        </div>
+      </div>
+
+      <!-- TOP FLOATING CONTROLS -->
+      <header class="absolute top-3 left-2.5 right-2.5 z-20 flex flex-col gap-2">
+        <!-- Row 1: TrailGraph + History + Transpose a Map CTA -->
+        <div class="px-3 py-2 rounded-xl bg-sheet-navy/85 backdrop-blur-md border border-slate-border flex items-center justify-between gap-2 shadow-lg">
+          <div class="flex items-center gap-2 min-w-0">
+            <span data-design-text-token="title-md" class="font-headline text-title-md text-ink-primary tracking-tight">TrailGraph</span>
+            <button id="btn-history" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-surface/90 border border-slate-border text-ink-secondary font-label text-label-sm hover:text-ink-primary transition-colors">
+              <span class="material-symbols-outlined text-[14px] text-accent-cyan" aria-hidden="true">history</span>
+              <span>History</span>
+            </button>
+          </div>
+
+          <button id="btn-go-transpose" type="button" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-cyan text-slate-deep font-label text-label-sm hover:opacity-95 transition-opacity">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">add_a_photo</span>
+            <span>Transpose a Map</span>
+          </button>
+        </div>
+
+        <!-- Row 2: Secondary Filter Pill Row + Interactive Location Mode & Lock Control -->
+        <div class="flex items-center justify-between gap-1">
+          <div class="inline-flex items-center p-0.5 rounded-lg bg-sheet-navy/85 backdrop-blur-md border border-slate-border shrink-0" role="group" aria-label="Map layer toggle">
+            <button id="btn-mode-map" type="button" class="px-1.5 py-1 rounded-md text-ink-muted font-label text-label-sm">Map</button>
+            <button id="btn-mode-sat" type="button" class="px-1.5 py-1 rounded-md bg-slate-surface text-ink-primary font-label text-label-sm border border-slate-border">Sat</button>
+          </div>
+
+          <button type="button" class="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg bg-sheet-navy/85 backdrop-blur-md border border-slate-border text-ink-primary font-label text-label-sm shrink-0">
+            <span>All Grades</span>
+            <span class="material-symbols-outlined text-[13px] text-ink-muted">expand_more</span>
+          </button>
+
+          <button id="btn-step-free" type="button" aria-pressed="false" class="inline-flex items-center gap-1 px-1.5 py-1 rounded-lg bg-sheet-navy/85 backdrop-blur-md border border-slate-border text-ink-secondary font-label text-label-sm shrink-0">
+            <span class="w-3 h-3 rounded border border-slate-border bg-slate-deep inline-block" aria-hidden="true"></span>
+            <span>Step-free</span>
+          </button>
+
+          <!-- Location Mode & Lock Control (State A: Tap Map to Pin / State B: Pin Locked) -->
+          <button id="btn-pin-lock" type="button" aria-pressed="false" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sheet-navy/90 backdrop-blur-md border border-amber-pin/70 text-amber-pin font-label text-label-sm shrink-0 shadow">
+            <span id="pin-lock-icon" class="material-symbols-outlined text-[13px]" aria-hidden="true">lock_open</span>
+            <span id="pin-lock-label">Tap Map to Pin</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- SEMI-TRANSPARENT NORTH COMPASS OVERLAY (Top-Right below filter row) -->
+      <button id="btn-compass" type="button" aria-label="Reset map orientation to North-up" class="absolute top-[108px] right-3 z-20 w-11 h-11 rounded-full bg-sheet-navy/65 backdrop-blur-md border border-slate-border flex items-center justify-center shadow-lg hover:border-ink-muted transition-colors">
+        <svg id="compass-needle" viewBox="0 0 44 44" class="w-9 h-9 transition-transform duration-300" aria-hidden="true">
+          <text x="22" y="10.5" text-anchor="middle" fill="#F87171" font-family="Inter, sans-serif" font-size="8.5" font-weight="700">N</text>
+          <!-- North Coral-Red Needle Tip -->
+          <polygon points="22,13 25.5,23 22,21.5 18.5,23" fill="#F87171"></polygon>
+          <!-- South Muted Slate Tail -->
+          <polygon points="22,34 25.5,23 22,24.5 18.5,23" fill="#64748B"></polygon>
+          <circle cx="22" cy="23" r="1.8" fill="#F8FAFC"></circle>
+        </svg>
+      </button>
+
+      <!-- BOTTOM STACK: Helper Pill + Status Banner + Action Bar -->
+      <div class="absolute bottom-0 left-0 right-0 z-20 flex flex-col">
+        <!-- Compact Floating Helper Pill (Shown when Unlocked in Manual Placement Mode) -->
+        <div id="placement-helper" class="px-3 pb-2 flex justify-center pointer-events-none">
+          <span class="px-3 py-1 rounded-full bg-sheet-navy/90 backdrop-blur-md border border-amber-pin/50 font-label text-label-sm text-ink-primary shadow-lg">
+            Tap map to set your position • Tap Lock when done
+          </span>
+        </div>
+
+        <!-- Bottom Status Banner + Bar -->
+        <div class="px-3 pt-2.5 pb-3 bg-slate-deep/95 border-t border-slate-border flex flex-col gap-2.5">
+          <!-- Status Banner -->
+          <div class="px-3 py-1.5 rounded-lg bg-sheet-navy border border-slate-border">
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted truncate">server unreachable — is cargo run active?</p>
+          </div>
+
+          <!-- Collapsible Cypher Drawer -->
+          <div id="cypher-drawer" class="hidden p-2.5 rounded-xl bg-sheet-navy border border-slate-border flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-ink-secondary">RelateDB Cypher Query</span>
+              <button id="btn-copy-cypher" type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-surface border border-slate-border text-accent-cyan font-label text-label-sm">
+                <span class="material-symbols-outlined text-[13px]" aria-hidden="true">content_copy</span>
+                <span id="copy-label">Copy</span>
+              </button>
+            </div>
+            <pre class="font-mono text-mono-sm text-accent-cyan whitespace-pre-wrap break-all">MATCH (u:GPS)-[:PATH_TO*1..3]-&gt;(p:POI) RETURN u, p</pre>
+          </div>
+
+          <!-- Bottom Action Row: Recenter + Thumb Lock Toggle + Cypher ▸ -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <button id="btn-recenter" type="button" class="min-h-10 px-3.5 py-2 rounded-xl bg-sheet-navy border border-slate-border text-ink-primary font-label text-label-sm inline-flex items-center gap-1.5 hover:border-accent-cyan transition-colors">
+                <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">my_location</span>
+                <span>Recenter</span>
+              </button>
+
+              <button id="btn-thumb-lock" type="button" aria-label="Toggle pin lock" aria-pressed="false" class="w-10 h-10 rounded-xl bg-sheet-navy border border-amber-pin/70 text-amber-pin flex items-center justify-center hover:opacity-90 transition-opacity">
+                <span id="thumb-lock-icon" class="material-symbols-outlined text-[18px]">lock_open</span>
+              </button>
+            </div>
+
+            <button id="btn-cypher-toggle" type="button" aria-expanded="false" class="min-h-10 px-3.5 py-2 rounded-xl bg-sheet-navy border border-slate-border text-ink-secondary font-mono text-mono-sm inline-flex items-center gap-1 hover:text-ink-primary transition-colors">
+              <span id="cypher-btn-text">Cypher ▸</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- MAP HISTORY SLIDE-OVER SHEET (Hidden by default) -->
+      <div id="history-sheet" class="hidden absolute inset-0 z-40 bg-slate-deep/70 backdrop-blur-sm flex items-end" role="dialog" aria-modal="true" aria-label="Transposed Map History">
+        <div class="w-full rounded-t-2xl bg-sheet-navy border-t border-slate-border p-4 flex flex-col gap-3">
+          <div class="flex items-center justify-between">
+            <h2 data-design-text-token="title-md" class="font-headline text-title-md text-ink-primary">Transposed Map History</h2>
+            <button id="btn-close-history" type="button" aria-label="Close History" class="w-8 h-8 rounded-lg bg-slate-deep border border-slate-border text-ink-secondary flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </div>
+          <div class="flex flex-col gap-2">
+            <button type="button" class="p-2.5 rounded-xl bg-slate-deep border border-accent-cyan flex items-center gap-3 text-left">
+              <img src="https://lh3.googleusercontent.com/aida/ALJJyrCPXNrNn2N40V7VAkvt7n0WRxmmtHJrHZxoXjTLODxGUtdkccSNWGdYRNG6_3rzfm0YiO0dc2CSxyeAv55FC9iLAm_Kfclb0YFTRlw0tBQwvDunn1NhSKwD5e9vfF3Bef9x8SKXR_fJEytaDPGIWKokCHmA2fSXM3_8AX61UEO__gTrDr6fdOt6DeRQU09wW3eBwlvwvzI4RXVyOf2xYgf5E_7gAiI7o0ef-Lz-bRihTdkLFHHX7SWBxxxZuV4m" alt="map-1796617019-2" class="w-12 h-12 rounded-lg object-cover shrink-0">
+              <div class="flex-1 min-w-0">
+                <p class="font-headline text-title-md text-ink-primary truncate">map-1796617019-2</p>
+                <p class="font-mono text-mono-sm text-ink-muted truncate">Today • 01:19 PM • 98 nodes • 28 POIs</p>
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    const mapCanvas = document.getElementById('map-canvas');
+    const userMarker = document.getElementById('user-marker');
+    const placementRing = document.getElementById('placement-ring');
+    const placementHelper = document.getElementById('placement-helper');
+    const pinLockBtn = document.getElementById('btn-pin-lock');
+    const pinLockIcon = document.getElementById('pin-lock-icon');
+    const pinLockLabel = document.getElementById('pin-lock-label');
+    const thumbLockBtn = document.getElementById('btn-thumb-lock');
+    const thumbLockIcon = document.getElementById('thumb-lock-icon');
+
+    let isPinLocked = false;
+
+    function updateLockUI() {
+      pinLockBtn.setAttribute('aria-pressed', String(isPinLocked));
+      thumbLockBtn.setAttribute('aria-pressed', String(isPinLocked));
+      if (isPinLocked) {
+        placementRing.classList.add('hidden');
+        placementHelper.classList.add('hidden');
+        mapCanvas.classList.remove('cursor-crosshair');
+        mapCanvas.classList.add('cursor-grab');
+        pinLockIcon.textContent = 'lock';
+        thumbLockIcon.textContent = 'lock';
+        pinLockLabel.textContent = 'Pin Locked';
+        pinLockBtn.classList.remove('border-amber-pin/70', 'text-amber-pin');
+        pinLockBtn.classList.add('border-gps-emerald/70', 'text-gps-emerald');
+        thumbLockBtn.classList.remove('border-amber-pin/70', 'text-amber-pin');
+        thumbLockBtn.classList.add('border-gps-emerald/70', 'text-gps-emerald');
+      } else {
+        placementRing.classList.remove('hidden');
+        placementHelper.classList.remove('hidden');
+        mapCanvas.classList.add('cursor-crosshair');
+        mapCanvas.classList.remove('cursor-grab');
+        pinLockIcon.textContent = 'lock_open';
+        thumbLockIcon.textContent = 'lock_open';
+        pinLockLabel.textContent = 'Tap Map to Pin';
+        pinLockBtn.classList.add('border-amber-pin/70', 'text-amber-pin');
+        pinLockBtn.classList.remove('border-gps-emerald/70', 'text-gps-emerald');
+        thumbLockBtn.classList.add('border-amber-pin/70', 'text-amber-pin');
+        thumbLockBtn.classList.remove('border-gps-emerald/70', 'text-gps-emerald');
+      }
+    }
+
+    pinLockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      isPinLocked = !isPinLocked;
+      updateLockUI();
+    });
+    thumbLockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      isPinLocked = !isPinLocked;
+      updateLockUI();
+    });
+
+    // Tap anywhere on map canvas when unlocked to move position marker
+    mapCanvas.addEventListener('click', (e) => {
+      if (isPinLocked) return;
+      if (e.target.closest('header, button, #history-sheet, .bg-slate-deep\\/95')) return;
+      const rect = mapCanvas.getBoundingClientRect();
+      const xPct = Math.min(92, Math.max(8, ((e.clientX - rect.left) / rect.width) * 100));
+      const yPct = Math.min(78, Math.max(18, ((e.clientY - rect.top) / rect.height) * 100));
+      userMarker.style.left = `${xPct.toFixed(1)}%`;
+      userMarker.style.top = `${yPct.toFixed(1)}%`;
+    });
+
+    // North Compass reset
+    const satImg = document.getElementById('base-sat-img');
+    const compassNeedle = document.getElementById('compass-needle');
+    document.getElementById('btn-compass').addEventListener('click', (e) => {
+      e.stopPropagation();
+      satImg.style.transform = 'rotate(0deg)';
+      compassNeedle.style.transform = 'rotate(0deg)';
+    });
+
+    // Map / Sat Toggle
+    const btnMap = document.getElementById('btn-mode-map');
+    const btnSat = document.getElementById('btn-mode-sat');
+    const mapSvg = document.getElementById('base-map-svg');
+    btnMap.addEventListener('click', () => {
+      satImg.classList.add('hidden');
+      mapSvg.classList.remove('hidden');
+      btnMap.classList.add('bg-slate-surface', 'text-ink-primary', 'border', 'border-slate-border');
+      btnMap.classList.remove('text-ink-muted');
+      btnSat.classList.remove('bg-slate-surface', 'text-ink-primary', 'border', 'border-slate-border');
+      btnSat.classList.add('text-ink-muted');
+    });
+    btnSat.addEventListener('click', () => {
+      satImg.classList.remove('hidden');
+      mapSvg.classList.add('hidden');
+      btnSat.classList.add('bg-slate-surface', 'text-ink-primary', 'border', 'border-slate-border');
+      btnSat.classList.remove('text-ink-muted');
+      btnMap.classList.remove('bg-slate-surface', 'text-ink-primary', 'border', 'border-slate-border');
+      btnMap.classList.add('text-ink-muted');
+    });
+
+    // Cypher Toggle
+    const cypherDrawer = document.getElementById('cypher-drawer');
+    const cypherBtnText = document.getElementById('cypher-btn-text');
+    document.getElementById('btn-cypher-toggle').addEventListener('click', () => {
+      const hidden = cypherDrawer.classList.toggle('hidden');
+      cypherBtnText.textContent = hidden ? 'Cypher ▸' : 'Cypher ▾';
+    });
+    document.getElementById('btn-copy-cypher').addEventListener('click', () => {
+      document.getElementById('copy-label').textContent = 'Copied';
+    });
+
+    // History Sheet
+    const historySheet = document.getElementById('history-sheet');
+    document.getElementById('btn-history').addEventListener('click', () => historySheet.classList.remove('hidden'));
+    document.getElementById('btn-close-history').addEventListener('click', () => historySheet.classList.add('hidden'));
+  </script>
+
+
+</body></html>

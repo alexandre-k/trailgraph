@@ -1,0 +1,180 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TrailGraph — Transposed Map History</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            'slate-deep': '#0F172A',
+            'sheet-navy': '#161B26',
+            'card-abyss': '#111621',
+            'card-border': '#262F40',
+            'btn-slate': '#252C3A',
+            'ink-primary': '#F8FAFC',
+            'ink-secondary': '#CBD5E1',
+            'ink-muted': '#94A3B8',
+            'coral-muted': '#F87171',
+            'danger-red': '#EF4444',
+            'danger-solid': '#DC2626',
+            'accent-cyan': '#06B6D4',
+            'route-orange': '#F97316',
+          },
+          fontFamily: {
+            'headline': ['"Inter"', 'sans-serif'],
+            'body': ['"Inter"', 'sans-serif'],
+            'label': ['"Inter"', 'sans-serif'],
+            'mono': ['"JetBrains Mono"', 'monospace'],
+          },
+          fontSize: {
+            'headline-md': ['16px', { lineHeight: '22px', fontWeight: '600' }],
+            'title-md': ['14px', { lineHeight: '20px', fontWeight: '600' }],
+            'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
+            'label-lg': ['13px', { lineHeight: '18px', fontWeight: '600' }],
+            'label-sm': ['12px', { lineHeight: '16px', fontWeight: '600' }],
+            'mono-sm': ['11px', { lineHeight: '15px', fontWeight: '400' }],
+          },
+          borderRadius: {
+            'sheet': '20px',
+          },
+        },
+      },
+    };
+  </script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
+
+  <div class="relative min-h-[884px] flex flex-col justify-end bg-slate-deep max-w-[390px] mx-auto overflow-hidden" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <!-- Dimmed & Blurred Satellite Map Canvas Backdrop -->
+    <div class="absolute inset-0 pointer-events-none select-none" aria-hidden="true">
+      <img src="https://lh3.googleusercontent.com/aida/ALJJyrBVGdTZ9vmq2ttSHq8fOIYvDM2NP84vtXu7u5-VX1umEsuf4p342Nw6npaGpRm65F4o4VWPp5v_FHsTIRXtst6CaFK85iX5DawUliwnE7onkmDzPSX1aLw5KQkoC2lrGrNi6wmc3clyXIKL07fw7Hs2Phpj7e70vmi3e68V386tS8475mAaDavkmqiTc4_VBvb0v_5Q4OCKzCdwUcx2_kZTbI1qAjjlysfI0i99EvDdOvA2iOT0g0SZevwLTXLtVA" alt class="w-full h-full object-cover blur-[6px] brightness-[0.42] scale-105">
+      <svg viewBox="0 0 390 844" class="absolute inset-0 w-full h-full opacity-55 blur-[2px]" preserveAspectRatio="xMidYMid slice">
+        <path d="M 218 485 L 152 380 L 82 275 L 155 315 L 118 390" fill="none" stroke="#F97316" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"></path>
+        <circle cx="82" cy="275" r="9" fill="#06B6D4"></circle>
+        <circle cx="155" cy="315" r="7" fill="#06B6D4"></circle>
+        <circle cx="118" cy="390" r="7" fill="#06B6D4"></circle>
+      </svg>
+      <div class="absolute inset-0 bg-slate-deep/45"></div>
+    </div>
+
+    <!-- Bottom Sheet -->
+    <section class="relative z-10 w-full rounded-t-sheet bg-sheet-navy border-t border-card-border px-4 pt-5 pb-7 flex flex-col gap-4 shadow-2xl" role="dialog" aria-modal="true" aria-label="Transposed Map History">
+      <!-- Header Row -->
+      <header class="flex items-center justify-between gap-2">
+        <h1 data-design-text-token="headline-md" class="font-headline text-headline-md text-ink-primary">Transposed Map History</h1>
+        <div class="flex items-center gap-3 shrink-0">
+          <button id="btn-clear-all" type="button" class="px-2 py-1 font-label text-label-sm text-coral-muted hover:text-danger-red transition-colors">
+            Clear all
+          </button>
+          <button id="btn-close-sheet" type="button" aria-label="Close history" class="w-9 h-9 rounded-xl bg-btn-slate border border-card-border text-ink-primary flex items-center justify-center hover:border-ink-muted transition-colors">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Map History Cards -->
+      <div id="history-list" class="flex flex-col gap-2.5">
+        <!-- Card 1 -->
+        <article class="history-card relative p-3 rounded-xl bg-card-abyss border border-card-border flex items-center gap-3" data-id="map-1796617019-2">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrCPXNrNn2N40V7VAkvt7n0WRxmmtHJrHZxoXjTLODxGUtdkccSNWGdYRNG6_3rzfm0YiO0dc2CSxyeAv55FC9iLAm_Kfclb0YFTRlw0tBQwvDunn1NhSKwD5e9vfF3Bef9x8SKXR_fJEytaDPGIWKokCHmA2fSXM3_8AX61UEO__gTrDr6fdOt6DeRQU09wW3eBwlvwvzI4RXVyOf2xYgf5E_7gAiI7o0ef-Lz-bRihTdkLFHHX7SWBxxxZuV4m" alt="map-1796617019-2 thumbnail" class="w-12 h-12 rounded-lg object-cover shrink-0 border border-card-border">
+          <div class="flex-1 min-w-0">
+            <h2 data-design-text-token="title-md" class="font-headline text-title-md text-ink-primary truncate">map-1796617019-2</h2>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted truncate tabular-nums">Today • 01:19 PM • 98 nodes • 28 POIs • town</p>
+          </div>
+          <button type="button" aria-label="Delete map-1796617019-2" class="btn-trash w-10 h-10 rounded-lg text-ink-muted hover:text-danger-red active:text-danger-red flex items-center justify-center shrink-0 transition-colors">
+            <span class="material-symbols-outlined text-[20px]">delete_outline</span>
+          </button>
+        </article>
+
+        <!-- Card 2 -->
+        <article class="history-card relative p-3 rounded-xl bg-card-abyss border border-card-border flex items-center gap-3" data-id="map-1796616352-1">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrCPXNrNn2N40V7VAkvt7n0WRxmmtHJrHZxoXjTLODxGUtdkccSNWGdYRNG6_3rzfm0YiO0dc2CSxyeAv55FC9iLAm_Kfclb0YFTRlw0tBQwvDunn1NhSKwD5e9vfF3Bef9x8SKXR_fJEytaDPGIWKokCHmA2fSXM3_8AX61UEO__gTrDr6fdOt6DeRQU09wW3eBwlvwvzI4RXVyOf2xYgf5E_7gAiI7o0ef-Lz-bRihTdkLFHHX7SWBxxxZuV4m" alt="map-1796616352-1 thumbnail" class="w-12 h-12 rounded-lg object-cover shrink-0 border border-card-border">
+          <div class="flex-1 min-w-0">
+            <h2 data-design-text-token="title-md" class="font-headline text-title-md text-ink-primary truncate">map-1796616352-1</h2>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted truncate tabular-nums">Today • 01:08 PM • 137 nodes • 27 POIs • town</p>
+          </div>
+          <button type="button" aria-label="Delete map-1796616352-1" class="btn-trash w-10 h-10 rounded-lg text-ink-muted hover:text-danger-red active:text-danger-red flex items-center justify-center shrink-0 transition-colors">
+            <span class="material-symbols-outlined text-[20px]">delete_outline</span>
+          </button>
+        </article>
+
+        <!-- Card 3 -->
+        <article class="history-card relative p-3 rounded-xl bg-card-abyss border border-card-border flex items-center gap-3" data-id="map-1796606557-1">
+          <img src="https://lh3.googleusercontent.com/aida/ALJJyrC97Bh2yah2S3o4fp-LHsOHWswpIVrNoKu6koegxz6AkKwCvFoQWRpQ8z88kPC8aRAGh-LmzXviAgCgnYFASJQEaOszJIVGT9DkAfz6r1T6-vI961-KNQpfwfyKDZKAIKPcsxw3G6v5vCtDcKM1iAH0UfTcSqXMBNArBmQbz23nUJ3aCtsc3yHT7efiX2L2ABCoIds51rOSBkqP-579uK6S7ufbTNn1u4F2XRAaF193116MDxBtDa99CZYF6eQ" alt="map-1796606557-1 thumbnail" class="w-12 h-12 rounded-lg object-cover shrink-0 border border-card-border">
+          <div class="flex-1 min-w-0">
+            <h2 data-design-text-token="title-md" class="font-headline text-title-md text-ink-primary truncate">map-1796606557-1</h2>
+            <p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-ink-muted truncate tabular-nums">Today • 10:22 AM • 183 nodes • 32 POIs</p>
+          </div>
+          <button type="button" aria-label="Delete map-1796606557-1" class="btn-trash w-10 h-10 rounded-lg text-ink-muted hover:text-danger-red active:text-danger-red flex items-center justify-center shrink-0 transition-colors">
+            <span class="material-symbols-outlined text-[20px]">delete_outline</span>
+          </button>
+        </article>
+      </div>
+
+      <!-- Empty State (Hidden until all maps deleted) -->
+      <div id="empty-state" class="hidden py-8 px-4 rounded-xl bg-card-abyss border border-card-border flex flex-col items-center justify-center text-center gap-2">
+        <div class="w-11 h-11 rounded-full bg-btn-slate border border-card-border flex items-center justify-center text-ink-muted">
+          <span class="material-symbols-outlined text-[22px]">layers_clear</span>
+        </div>
+        <p data-design-text-token="title-md" class="font-headline text-title-md text-ink-primary">No transposed maps yet</p>
+        <p data-design-text-token="body-sm" class="font-body text-body-sm text-ink-muted">Upload or capture a trail map to get started.</p>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const list = document.getElementById('history-list');
+    const emptyState = document.getElementById('empty-state');
+    const clearAllBtn = document.getElementById('btn-clear-all');
+
+    function syncEmpty() {
+      const remaining = list.querySelectorAll('.history-card').length;
+      if (remaining === 0) {
+        list.classList.add('hidden');
+        emptyState.classList.remove('hidden');
+        clearAllBtn.classList.add('hidden');
+      }
+    }
+
+    list.addEventListener('click', (e) => {
+      const trash = e.target.closest('.btn-trash');
+      if (trash) {
+        const card = trash.closest('.history-card');
+        if (card.querySelector('.confirm-overlay')) return;
+        const overlay = document.createElement('div');
+        overlay.className = 'confirm-overlay absolute inset-0 rounded-xl bg-card-abyss/95 px-3 flex items-center justify-between gap-2';
+        overlay.innerHTML = `
+          <span class="font-label text-label-sm text-ink-primary">Delete this map?</span>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" class="btn-cancel px-3 py-1.5 rounded-full bg-btn-slate text-ink-primary font-label text-label-sm">Cancel</button>
+            <button type="button" class="btn-confirm px-3 py-1.5 rounded-full bg-danger-solid text-ink-primary font-label text-label-sm">Delete</button>
+          </div>
+        `;
+        overlay.querySelector('.btn-cancel').addEventListener('click', () => overlay.remove());
+        overlay.querySelector('.btn-confirm').addEventListener('click', () => {
+          card.remove();
+          syncEmpty();
+        });
+        card.appendChild(overlay);
+      }
+    });
+
+    clearAllBtn.addEventListener('click', () => {
+      list.innerHTML = '';
+      syncEmpty();
+    });
+  </script>
+
+
+</body></html>
