@@ -19,14 +19,20 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
-import com.getcapacitor.annotation.PermissionCallback;
 
 /**
  * Live GNSS satellite status for the GPS telemetry pill (`web/js/gps-telemetry.js`).
  *
  * JS contract (plugin id `GnssStatus`):
- * - `startUpdates()` asks for ACCESS_FINE_LOCATION if needed, then registers a
- *   {@link GnssStatus.Callback}; rejects when permission is denied or the device has no GNSS.
+ * - `startUpdates()` never shows a permission dialog. The WebView's geolocation prompt
+ *   (Capacitor's `onGeolocationPermissionsShowPrompt`, triggered by `watchPosition`) is the app's
+ *   only location request; a second concurrent request would be rejected by Android ("Can request
+ *   only one set of permissions at a time"). With ACCESS_FINE_LOCATION already granted it
+ *   registers a {@link GnssStatus.Callback} and resolves `{ registered: true }`; otherwise it
+ *   remembers the request and resolves `{ registered: false, waitingForPermission: true }`. The
+ *   callback is then registered as soon as the grant is seen: in `handleOnResume` (the permission
+ *   dialog pauses and resumes the activity) or on the next `startUpdates()` call, which JS makes
+ *   after its first location fix. Rejects `UNAVAILABLE` when the device has no GNSS.
  * - `stopUpdates()` unregisters the callback.
  * - `getStatus()` resolves the latest status, or `{}` before the first report.
  * - event `gnssStatus`: `{ satellitesUsed, satellitesInView, meanCn0, constellations:
@@ -65,20 +71,31 @@ public class GnssStatusPlugin extends Plugin {
             call.unavailable("This device has no location service");
             return;
         }
-        if (getPermissionState(LOCATION_ALIAS) != PermissionState.GRANTED) {
-            requestPermissionForAlias(LOCATION_ALIAS, call, "locationPermissionCallback");
+        updatesRequested = true;
+        JSObject result = new JSObject();
+        if (!hasPreciseLocationPermission()) {
+            // Do not request here: the WebView geolocation prompt owns the one permission dialog.
+            result.put("registered", false);
+            result.put("waitingForPermission", true);
+            call.resolve(result);
             return;
         }
-        beginUpdates(call);
-    }
-
-    @PermissionCallback
-    private void locationPermissionCallback(PluginCall call) {
-        if (getPermissionState(LOCATION_ALIAS) == PermissionState.GRANTED) {
-            beginUpdates(call);
-        } else {
-            call.reject("Precise location permission was denied", "PERMISSION_DENIED");
+        try {
+            registerCallback();
+        } catch (SecurityException securityException) {
+            result.put("registered", false);
+            result.put("waitingForPermission", true);
+            call.resolve(result);
+            return;
         }
+        if (!isRegistered) {
+            updatesRequested = false;
+            call.unavailable("GNSS status updates are not supported on this device");
+            return;
+        }
+        result.put("registered", true);
+        result.put("waitingForPermission", false);
+        call.resolve(result);
     }
 
     @PluginMethod
@@ -102,12 +119,13 @@ public class GnssStatusPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
-        if (updatesRequested && getPermissionState(LOCATION_ALIAS) == PermissionState.GRANTED) {
+        // Also the path that picks up a grant made in the WebView's geolocation dialog (or later in
+        // Settings): the dialog pauses the activity, so the grant is visible here on resume.
+        if (updatesRequested && hasPreciseLocationPermission()) {
             try {
                 registerCallback();
             } catch (SecurityException securityException) {
-                // Permission was revoked in Settings while paused; JS keeps showing "N/A".
-                updatesRequested = false;
+                // Revoked between the check and the call; stay pending until the next grant.
             }
         }
     }
@@ -119,15 +137,11 @@ public class GnssStatusPlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    private void beginUpdates(PluginCall call) {
-        updatesRequested = true;
-        try {
-            registerCallback();
-            call.resolve();
-        } catch (SecurityException securityException) {
-            updatesRequested = false;
-            call.reject("Location permission is missing", "PERMISSION_DENIED", securityException);
-        }
+    private boolean hasPreciseLocationPermission() {
+        return (
+            getPermissionState(LOCATION_ALIAS) == PermissionState.GRANTED &&
+            ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        );
     }
 
     private void registerCallback() {

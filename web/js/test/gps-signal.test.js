@@ -4,7 +4,9 @@ import {
   classifyGpsSignal,
   describeConstellations,
   describeNativeGnssFailure,
+  describeNativeGnssStart,
   describeSatelliteCount,
+  isNativeGnssWaitingForPermission,
   formatAccuracyMeters,
   formatFixAge,
   isFixStale,
@@ -86,5 +88,19 @@ describe("native GNSS plugin payloads", () => {
     assert.equal(describeNativeGnssFailure({ code: "PERMISSION_DENIED" }), "Sats: N/A (no permission)");
     assert.equal(describeNativeGnssFailure({ code: "UNAVAILABLE" }), "Sats: N/A (no GNSS)");
     assert.equal(describeNativeGnssFailure(new Error("boom")), "Sats: N/A (GNSS error)");
+  });
+
+  it("waits for the WebView's location grant instead of requesting a second permission", () => {
+    const waiting = { registered: false, waitingForPermission: true };
+    assert.equal(isNativeGnssWaitingForPermission(waiting), true);
+    assert.equal(isNativeGnssWaitingForPermission({ registered: true, waitingForPermission: false }), false);
+    // An older plugin resolved nothing: treat it as registered.
+    assert.equal(isNativeGnssWaitingForPermission(undefined), false);
+    assert.equal(describeNativeGnssStart({ registered: true }, false), "Sats: waiting for GNSS…");
+    assert.equal(describeNativeGnssStart(undefined, true), "Sats: waiting for GNSS…");
+    // Before the first fix the geolocation dialog may still be open.
+    assert.equal(describeNativeGnssStart(waiting, false), "Sats: waiting for location permission…");
+    // A fix arrived but the plugin still lacks ACCESS_FINE_LOCATION: approximate location only.
+    assert.equal(describeNativeGnssStart(waiting, true), "Sats: N/A (precise location off)");
   });
 });

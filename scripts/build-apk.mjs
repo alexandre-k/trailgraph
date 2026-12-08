@@ -1,5 +1,7 @@
-// npm run build:apk [debug|release]: add the Android platform once, grant location + camera
-// permissions, sync web/ and the Capacitor plugins, then run Gradle with the current JDK.
+// npm run build:apk [debug|release]: add the Android platform once, keep the manifest to GPS /
+// location + network permissions (Nearby devices, Bluetooth and camera stripped from merged
+// libraries), sync web/ and the Capacitor plugins, run Gradle with the current JDK, then fail if
+// the merged manifest asks for any permission outside that set.
 //
 // Toolchain (android/): Gradle 9.8.2, Android Gradle Plugin 9.5.3, Kotlin 2.3.21. Gradle 9
 // runs on JDK 21–25, so the toolbox's JDK 25 builds directly; Capacitor modules emit Java 21
@@ -29,25 +31,79 @@ function detectJavaMajorVersion() {
   }
 }
 
+const REQUIRED_PERMISSIONS = [
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_FINE_LOCATION',
+  'android.permission.ACCESS_COARSE_LOCATION',
+];
+// Removed from the merged manifest with tools:node="remove" (see ARCHITECTURE.md → Android →
+// Permission model): sharing uses ACTION_SEND and GNSS uses LocationManager, neither needs them.
+const FORBIDDEN_PERMISSIONS = [
+  'android.permission.NEARBY_WIFI_DEVICES',
+  'android.permission.BLUETOOTH',
+  'android.permission.BLUETOOTH_ADMIN',
+  'android.permission.BLUETOOTH_SCAN',
+  'android.permission.BLUETOOTH_CONNECT',
+  'android.permission.BLUETOOTH_ADVERTISE',
+  'android.permission.CAMERA',
+];
+const TOOLS_NAMESPACE = 'xmlns:tools="http://schemas.android.com/tools"';
+const GPS_FEATURE = '<uses-feature android:name="android.hardware.location.gps" android:required="false" />';
+
 function ensureManifestPermissions(manifestPath) {
   let manifestXml = readFileSync(manifestPath, 'utf8');
-  const missingPermissions = [
-    'android.permission.ACCESS_FINE_LOCATION',
-    'android.permission.ACCESS_COARSE_LOCATION',
-    'android.permission.CAMERA',
-    'android.permission.INTERNET',
-  ]
-    .filter((permission) => !manifestXml.includes(`"${permission}"`))
-    .map((permission) => `    <uses-permission android:name="${permission}" />\n`)
-    .join('');
-  if (missingPermissions) manifestXml = manifestXml.replace('</manifest>', missingPermissions + '</manifest>');
-  if (!manifestXml.includes('android.hardware.camera')) {
-    manifestXml = manifestXml.replace(
-      '</manifest>',
-      '    <uses-feature android:name="android.hardware.camera" android:required="false" />\n</manifest>',
-    );
+  if (!manifestXml.includes(TOOLS_NAMESPACE)) {
+    manifestXml = manifestXml.replace(/<manifest\b/, `<manifest ${TOOLS_NAMESPACE}`);
+  }
+  for (const permission of FORBIDDEN_PERMISSIONS) {
+    // Drop a plain declaration (e.g. CAMERA from older builds); the remove marker stays.
+    const plainDeclaration = new RegExp(`\\s*<uses-permission android:name="${permission.replace(/\./g, '\\.')}"\\s*/>`, 'g');
+    manifestXml = manifestXml.replace(plainDeclaration, '');
+  }
+  manifestXml = manifestXml.replace(/\s*<uses-feature android:name="android\.hardware\.camera"[^>]*\/>/g, '');
+  const additions = [
+    ...REQUIRED_PERMISSIONS.filter((permission) => !manifestXml.includes(`"${permission}"`)).map(
+      (permission) => `<uses-permission android:name="${permission}" />`,
+    ),
+    ...(manifestXml.includes('android.hardware.location.gps') ? [] : [GPS_FEATURE]),
+    ...FORBIDDEN_PERMISSIONS.filter((permission) => !manifestXml.includes(`"${permission}" tools:node="remove"`)).map(
+      (permission) =>
+        `<uses-permission android:name="${permission}" tools:node="remove"` +
+        // Lint reads a camera removal marker as a camera request without a <uses-feature>.
+        (permission === 'android.permission.CAMERA' ? ' tools:ignore="PermissionImpliesUnsupportedChromeOsHardware"' : '') +
+        ' />',
+    ),
+  ];
+  if (additions.length) {
+    manifestXml = manifestXml.replace('</manifest>', additions.map((line) => `    ${line}\n`).join('') + '</manifest>');
   }
   writeFileSync(manifestPath, manifestXml);
+}
+
+/** Fail the build when Gradle's merged manifest requests any Nearby devices / Bluetooth / camera permission. */
+function verifyMergedManifestPermissions(variantName) {
+  const mergedManifestPath = join(
+    'android/app/build/intermediates/merged_manifests',
+    variantName.toLowerCase(),
+    `process${variantName}Manifest`,
+    'AndroidManifest.xml',
+  );
+  if (!existsSync(mergedManifestPath)) {
+    console.warn(`Merged manifest not found at ${mergedManifestPath}; permission check skipped.`);
+    return;
+  }
+  const mergedXml = readFileSync(mergedManifestPath, 'utf8');
+  const leakedPermissions = FORBIDDEN_PERMISSIONS.filter((permission) =>
+    new RegExp(`<uses-permission[^>]*android:name="${permission.replace(/\./g, '\\.')}"`).test(mergedXml),
+  );
+  if (leakedPermissions.length) {
+    console.error(`Merged manifest requests forbidden permissions: ${leakedPermissions.join(', ')}`);
+    process.exit(1);
+  }
+  const requestedPermissions = [...mergedXml.matchAll(/<uses-permission[^>]*android:name="([^"]+)"/g)].map(
+    (match) => match[1],
+  );
+  console.log(`Merged manifest permissions: ${requestedPermissions.join(', ')}`);
 }
 
 const javaMajorVersion = detectJavaMajorVersion();
@@ -64,4 +120,5 @@ if (!existsSync('android')) runCommand('npx cap add android');
 ensureManifestPermissions('android/app/src/main/AndroidManifest.xml');
 runCommand('npx cap sync android');
 runCommand(`./gradlew assemble${buildVariant}`, { cwd: 'android' });
+verifyMergedManifestPermissions(buildVariant);
 console.log(`APK: android/app/build/outputs/apk/${buildVariant.toLowerCase()}/`);

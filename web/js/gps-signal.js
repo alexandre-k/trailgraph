@@ -175,6 +175,31 @@ export function describeSatelliteCount(gnssStatus, unavailableText = SATELLITES_
   return "Sats: ?/" + satellitesInView;
 }
 
+export const SATELLITES_WAITING_FOR_GNSS = "Sats: waiting for GNSS…";
+export const SATELLITES_WAITING_FOR_PERMISSION = "Sats: waiting for location permission…";
+export const SATELLITES_NO_PRECISE_LOCATION = "Sats: N/A (precise location off)";
+
+/**
+ * Whether the native GNSS plugin is still waiting for ACCESS_FINE_LOCATION, from the result of
+ * `GnssStatus.startUpdates()`. The plugin never asks for the permission itself (the WebView's
+ * geolocation prompt is the app's only location request), so it resolves
+ * `{ registered: false, waitingForPermission: true }` until that grant exists. A result without
+ * the flag (an older plugin) counts as registered.
+ */
+export function isNativeGnssWaitingForPermission(startResult) {
+  return Boolean(startResult && typeof startResult === "object" && startResult.waitingForPermission === true);
+}
+
+/**
+ * Pill text after `startUpdates()` resolved. While the plugin waits for the permission, the text
+ * depends on whether a location fix has arrived: before it, the geolocation dialog may still be
+ * open; after it, location was granted but only approximately (GNSS status needs precise).
+ */
+export function describeNativeGnssStart(startResult, hasLocationFix) {
+  if (!isNativeGnssWaitingForPermission(startResult)) return SATELLITES_WAITING_FOR_GNSS;
+  return hasLocationFix ? SATELLITES_NO_PRECISE_LOCATION : SATELLITES_WAITING_FOR_PERMISSION;
+}
+
 /** Pill text while the native GNSS plugin is present but cannot report (denied, no GNSS). */
 export function describeNativeGnssFailure(error) {
   const code = error && typeof error === "object" ? String(error.code || "") : "";

@@ -9,6 +9,13 @@
  *   GnssStatusPlugin.java) emitting `gnssStatus` events after `startUpdates()`, or
  * - `window.dispatchEvent(new CustomEvent("trailgraph:gnss-status", { detail }))`,
  * with any payload `normalizeGnssStatus` accepts (summary counts or a per-satellite list).
+ *
+ * Location permission is requested exactly once, by the WebView when `watchPosition` starts
+ * (Capacitor's `onGeolocationPermissionsShowPrompt`). The `GnssStatus` plugin never shows its own
+ * dialog: Android rejects a second concurrent request ("Can request only one set of permissions
+ * at a time"). Until the grant exists `startUpdates()` resolves `waitingForPermission`; the plugin
+ * registers itself when the activity resumes after the dialog, and the first fix here calls
+ * `startUpdates()` again, so satellites appear on first launch without a restart.
  */
 
 import { $ } from "./state.js";
@@ -16,7 +23,10 @@ import {
   classifyGpsSignal,
   describeConstellations,
   describeNativeGnssFailure,
+  describeNativeGnssStart,
   describeSatelliteCount,
+  isNativeGnssWaitingForPermission,
+  SATELLITES_WAITING_FOR_GNSS,
   SATELLITES_UNAVAILABLE_WEB,
   formatAccuracyMeters,
   formatFixAge,
@@ -35,6 +45,8 @@ const telemetryState = {
   lastError: null,
   ageTimer: null,
   nativeListenerHandle: null,
+  nativeWaitingForPermission: false,
+  nativeRetriedAfterFix: false,
   unavailableText: SATELLITES_UNAVAILABLE_WEB,
 };
 
@@ -48,13 +60,18 @@ function gnssPlugin() {
 async function subscribeNativeGnss() {
   const plugin = gnssPlugin();
   if (!plugin || telemetryState.nativeListenerHandle) return;
-  telemetryState.unavailableText = "Sats: waiting for GNSS…";
+  telemetryState.unavailableText = SATELLITES_WAITING_FOR_GNSS;
   try {
     telemetryState.nativeListenerHandle = await plugin.addListener(GNSS_PLUGIN_EVENT, (rawStatus) =>
       updateGnssStatus(rawStatus),
     );
-    if (typeof plugin.startUpdates === "function") await plugin.startUpdates();
+    if (typeof plugin.startUpdates === "function") {
+      applyNativeStartResult(await plugin.startUpdates());
+      // A fix that arrived while that call was in flight found nothing to retry yet.
+      if (telemetryState.nativeWaitingForPermission && telemetryState.latestFix) retryNativeGnssAfterFix();
+    }
   } catch (error) {
+    telemetryState.nativeWaitingForPermission = false;
     console.warn("GNSS status bridge unavailable", error);
     telemetryState.unavailableText = describeNativeGnssFailure(error);
     const handle = telemetryState.nativeListenerHandle;
@@ -64,10 +81,45 @@ async function subscribeNativeGnss() {
   renderSignal();
 }
 
+function applyNativeStartResult(startResult) {
+  telemetryState.nativeWaitingForPermission = isNativeGnssWaitingForPermission(startResult);
+  if (!telemetryState.gnssStatus) {
+    // "Precise location off" only once a post-fix check has confirmed it.
+    const permissionAnswered = Boolean(telemetryState.latestFix) && telemetryState.nativeRetriedAfterFix;
+    telemetryState.unavailableText = describeNativeGnssStart(startResult, permissionAnswered);
+  }
+}
+
+/**
+ * A location fix proves the WebView's permission dialog has been answered with a grant. If the
+ * plugin was still waiting, ask it again so it registers now (precise) or the pill explains that
+ * only approximate location was granted. Once per subscription: a grant made later in Settings is
+ * picked up by the plugin itself when the app resumes, and its first `gnssStatus` event clears
+ * the explanation.
+ */
+async function retryNativeGnssAfterFix() {
+  const plugin = gnssPlugin();
+  if (!plugin || typeof plugin.startUpdates !== "function") return;
+  if (!telemetryState.nativeWaitingForPermission || telemetryState.nativeRetriedAfterFix) return;
+  if (!telemetryState.nativeListenerHandle) return;
+  telemetryState.nativeRetriedAfterFix = true;
+  try {
+    const startResult = await plugin.startUpdates();
+    if (telemetryState.isActive && telemetryState.nativeListenerHandle) applyNativeStartResult(startResult);
+  } catch (error) {
+    console.warn("GNSS status bridge unavailable", error);
+    telemetryState.nativeWaitingForPermission = false;
+    if (telemetryState.isActive) telemetryState.unavailableText = describeNativeGnssFailure(error);
+  }
+  renderSignal();
+}
+
 async function unsubscribeNativeGnss() {
   const plugin = gnssPlugin();
   const handle = telemetryState.nativeListenerHandle;
   telemetryState.nativeListenerHandle = null;
+  telemetryState.nativeWaitingForPermission = false;
+  telemetryState.nativeRetriedAfterFix = false;
   try {
     if (handle && typeof handle.remove === "function") await handle.remove();
     if (plugin && typeof plugin.stopUpdates === "function") await plugin.stopUpdates();
@@ -234,6 +286,7 @@ export function recordGpsFix(position) {
     void pulse.offsetWidth;
     pulse.classList.add("is-pulsing");
   }
+  if (telemetryState.nativeWaitingForPermission) retryNativeGnssAfterFix();
 }
 
 export function recordGpsError(error) {
@@ -245,6 +298,7 @@ export function recordGpsError(error) {
 /** Apply a GNSS satellite status message from a native bridge. */
 export function updateGnssStatus(rawStatus) {
   if (!telemetryState.isActive) return;
+  telemetryState.nativeWaitingForPermission = false;
   telemetryState.gnssStatus = normalizeGnssStatus(rawStatus);
   renderSignal();
 }
