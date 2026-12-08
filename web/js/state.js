@@ -90,8 +90,13 @@ export const appState = {
   /** Rendered POI dots for finger-tap resolution: `[{ nodeId, latLng, dotMarker }]` (graph-api.js). */
   poiTapTargets: [],
   poiRefreshInFlight: false,
-  /** Standalone (direct llama-server) POIs and path traces, not persisted (standalone-transpose.js). */
-  standaloneVlmLayer: null,
+  /**
+   * On-device map of a standalone scan (app without a backend, standalone-transpose.js): the
+   * routable GPS graph `loadRoute` draws and `route-sync.js` routes on. Not persisted.
+   */
+  standaloneGraph: null,
+  /** What the standalone scan found and dropped (`assembleStandaloneMap` report). */
+  standaloneReport: null,
 };
 
 export const SCAN_MESSAGE_TONES = Object.freeze({ NEUTRAL: "neutral", ERROR: "error", SUCCESS: "success" });

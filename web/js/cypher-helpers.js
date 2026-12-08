@@ -596,8 +596,11 @@ function formatMeters(meters) {
   return meters >= 1000 ? (meters / 1000).toFixed(1) + " km" : Math.round(meters) + " m";
 }
 
-/** Short status note explaining how the user's position joins the route network. */
-export function describeOriginSnap(originSnap, destinationLabel) {
+/**
+ * Short status note explaining how the user's position joins the route network. `networkWord`
+ * names what is joined (`road` for backend maps, `path` for standalone walkway graphs).
+ */
+export function describeOriginSnap(originSnap, destinationLabel, networkWord = "road") {
   if (!originSnap || originSnap.snapDistM === null) return "";
   const snapDistM = originSnap.snapDistM;
   const nearestRoadM = originSnap.nearestRoadM;
@@ -606,7 +609,9 @@ export function describeOriginSnap(originSnap, destinationLabel) {
     snapDistM - nearestRoadM > DISCONNECTED_ROAD_SLACK_METERS
   ) {
     return (
-      "nearest road (" +
+      "nearest " +
+      networkWord +
+      " (" +
       formatMeters(nearestRoadM) +
       ") isn't connected to " +
       (destinationLabel || "the destination") +
@@ -615,5 +620,5 @@ export function describeOriginSnap(originSnap, destinationLabel) {
       " away"
     );
   }
-  return snapDistM < 1 ? "on road" : formatMeters(snapDistM) + " to road";
+  return snapDistM < 1 ? "on " + networkWord : formatMeters(snapDistM) + " to " + networkWord;
 }

@@ -1,6 +1,5 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createPixelToGpsTransform } from "../coord-math.js";
 import {
   buildDirectVlmPrompt,
   buildDirectVlmRequestBody,
@@ -8,7 +7,6 @@ import {
   normalizeDirectVlmPlan,
   normalizeGridPoint,
   parseVlmJsonReply,
-  projectDirectVlmPlan,
 } from "../vlm-direct.js";
 
 describe("Standalone llama-server transposition", () => {
@@ -76,18 +74,5 @@ describe("Standalone llama-server transposition", () => {
       ["Mystery", "", "landmark"],
     ]);
     assert.deepEqual(plan.paths.map((path) => path.kind), ["road", "path"]);
-  });
-
-  it("projects UV through the two calibration anchors", () => {
-    const transform = createPixelToGpsTransform([0, 0], [35.7, 139.9], [1000, 0], [35.7, 139.91]);
-    const projected = projectDirectVlmPlan(
-      { pois: [{ name: "Mid", nameEn: "", category: "pin", uv: [0.5, 0] }], paths: [{ kind: "road", uvPoints: [[0, 0], [1, 0]] }] },
-      transform,
-      1000,
-      500,
-    );
-    assert.ok(Math.abs(projected.pois[0].latLng[0] - 35.7) < 1e-9);
-    assert.ok(Math.abs(projected.pois[0].latLng[1] - 139.905) < 1e-9);
-    assert.ok(Math.abs(projected.paths[0].latLngs[1][1] - 139.91) < 1e-9);
   });
 });

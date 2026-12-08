@@ -93,7 +93,7 @@ import {
   stopGpsTelemetry,
 } from "./gps-telemetry.js";
 import { initMapCompass } from "./map-compass.js";
-import { clearStandaloneVlmLayer } from "./standalone-transpose.js";
+import { clearStandaloneMap } from "./standalone-transpose.js";
 import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
 import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
 import {
@@ -736,7 +736,7 @@ async function selectHistoryItem(item) {
   const sheet = $("history-sheet");
   if (sheet) sheet.classList.add("hidden");
 
-  clearStandaloneVlmLayer();
+  clearStandaloneMap();
   const detail = await fetchMapDetail(item.id);
   appState.activeMapDetail = detail;
   if (detail && detail.bounds) {
@@ -1261,8 +1261,8 @@ function boot() {
     const vlmEndpoint = getVlmEndpoint();
     setStatusLine(
       vlmEndpoint.url
-        ? "Standalone app · map scans use the VLM at " + new URL(vlmEndpoint.url).host
-        : "Standalone app · no VLM endpoint in this build (TRAILGRAPH_VLM_URL)",
+        ? "Standalone app · map scans run on this device, POIs from the VLM at " + new URL(vlmEndpoint.url).host
+        : "Standalone app · map scans run on this device (paths only: no VLM URL in this build, TRAILGRAPH_VLM_URL)",
     );
   }
 

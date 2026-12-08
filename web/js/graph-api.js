@@ -14,6 +14,7 @@ import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
 import { getBackendBaseUrl } from "./endpoints.js";
 import { isNativeApp, sendHttpRequest } from "./http-client.js";
+import { buildStandaloneRouteJson } from "./standalone-graph.js";
 import {
   findNearestPoiTarget,
   isTapGesture,
@@ -942,7 +943,17 @@ export async function syncGraphFromRelateDb() {
   return null;
 }
 
+/**
+ * Draw the active map's graph: every path edge, junction and routable POI dot (with its tap
+ * target), plus the overview route. A standalone scan's in-memory graph (`appState.standaloneGraph`,
+ * app without a backend) is drawn by the same renderer, so it looks and taps exactly like a
+ * backend map; otherwise `GET /api/route` (or, offline, the bundled sample graph) is used.
+ */
 export async function loadRoute() {
+  if (appState.standaloneGraph) {
+    appState.isOffline = true;
+    return renderRouteGraph(buildStandaloneRouteJson(appState.standaloneGraph), { isStandalone: true });
+  }
   const params = new URLSearchParams();
   params.set("scenario", appState.activeScenario || "park");
   params.set("lat", String(appState.userPosition[0]));
@@ -953,10 +964,9 @@ export async function loadRoute() {
   if (appState.stepFreeOnly) params.set("step_free", "true");
 
   let routeResponse = await getJson("/api/route?" + params.toString());
-  if (!routeResponse && appState.standaloneVlmLayer) {
-    // A standalone (direct VLM) result is on the map; the demo sample graph would hide it.
-    appState.isOffline = true;
-    return null;
+  if (appState.standaloneGraph) {
+    // A standalone scan finished while the request was pending: it wins over the backend reply.
+    return renderRouteGraph(buildStandaloneRouteJson(appState.standaloneGraph), { isStandalone: true });
   }
   if (!routeResponse) {
     appState.isOffline = true;
@@ -993,7 +1003,10 @@ export async function loadRoute() {
     setStatusLine((routeJson && routeJson.error) || "route failed");
     return null;
   }
+  return renderRouteGraph(routeJson, { isStandalone: false });
+}
 
+function renderRouteGraph(routeJson, { isStandalone }) {
   if (appState.routeLayer) {
     map.removeLayer(appState.routeLayer);
     appState.routeLayer = null;
@@ -1098,11 +1111,12 @@ export async function loadRoute() {
   );
   if (originNote) statusParts.push(originNote);
   if (appState.isOffline) statusParts.push("offline");
-  if (!destinationRouteIsReactive) {
+  // A standalone map keeps its scan summary (or its route) in the status line.
+  if (!destinationRouteIsReactive && !isStandalone) {
     setStatusLine(statusParts.join(" · ") || "");
   }
 
-  if (routeJson.cypher && $("cypher-out")) {
+  if (!isStandalone && routeJson.cypher && $("cypher-out")) {
     $("cypher-out").textContent = routeJson.cypher;
     if ($("cypher-input") && !appState.cypherInputDirty) {
       $("cypher-input").value = routeJson.cypher;

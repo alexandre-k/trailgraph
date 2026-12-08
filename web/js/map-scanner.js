@@ -34,7 +34,8 @@ import { clearRouteDestination } from "./route-sync.js";
 import { describeBackendVlmProblem } from "./endpoint-config.js";
 import { getBackendAssetUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
 import { isNativeApp } from "./http-client.js";
-import { clearStandaloneVlmLayer, runStandaloneTranspose } from "./standalone-transpose.js";
+import { clearStandaloneMap, runStandaloneTranspose } from "./standalone-transpose.js";
+import { loadUprightPhoto } from "./image-orientation.js";
 import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
 import {
   map,
@@ -227,23 +228,30 @@ export async function applyPhotoRotation(rawDegrees, options = {}) {
   }
 }
 
-export function loadPhotoFile(file) {
+/**
+ * Load a photo for calibration. EXIF orientation is applied here, once (`loadUprightPhoto`), so
+ * pins, the uploaded image, standalone analysis and the overlay share one upright pixel space.
+ */
+export async function loadPhotoFile(file) {
   if (!file || !file.type.startsWith("image/")) {
     setScanMessage("Please choose an image file");
     return;
   }
-  const reader = new FileReader();
-  reader.onload = () => {
-    revokeRotatedPreviewUrl();
-    cachedOriginalImage = null;
-    cachedOriginalSrc = null;
-    appState.originalPhotoDataUrl = reader.result;
-    appState.originalPhotoName = file.name || "image";
-    appState.photoRotationDeg = 0;
-    syncRotationControlsUi(0);
-    applyPhotoRotation(0, { forceClearPins: true, silent: true });
-  };
-  reader.readAsDataURL(file);
+  let uprightPhoto;
+  try {
+    uprightPhoto = await loadUprightPhoto(file);
+  } catch (readError) {
+    setScanMessage("Could not read the image: " + (readError && readError.message ? readError.message : readError), SCAN_MESSAGE_TONES.ERROR);
+    return;
+  }
+  revokeRotatedPreviewUrl();
+  cachedOriginalImage = null;
+  cachedOriginalSrc = null;
+  appState.originalPhotoDataUrl = uprightPhoto.dataUrl;
+  appState.originalPhotoName = file.name || "image";
+  appState.photoRotationDeg = 0;
+  syncRotationControlsUi(0);
+  applyPhotoRotation(0, { forceClearPins: true, silent: true });
 }
 
 export async function runMapScan() {
@@ -332,9 +340,10 @@ export async function runMapScan() {
       ? (backendFailure && backendFailure.message) || "TrailGraph backend unreachable"
       : "no TrailGraph backend in this app build";
     if (hasBackendTarget()) console.error("[scan] backend scan unavailable:", backendReason);
-    if (callsVlm && vlmEndpoint.url && isNativeApp()) {
+    if (isNativeApp()) {
       await runStandaloneScan(
         {
+          uploadCanvas: canvas,
           imageDataUrl: scanPayload.image_base64,
           imageWidth: canvas.width,
           imageHeight: canvas.height,
@@ -353,13 +362,7 @@ export async function runMapScan() {
       );
       return;
     }
-    let remedy = "";
-    if (!callsVlm && isNativeApp()) {
-      remedy = " — turn on VLM POI Detection or VLM Path Extraction (CV-only transposition needs the backend)";
-    } else if (callsVlm && isNativeApp() && !vlmEndpoint.url) {
-      remedy = " — rebuild the APK with TRAILGRAPH_VLM_URL or TRAILGRAPH_BACKEND_URL";
-    }
-    setScanMessage(backendReason + remedy, SCAN_MESSAGE_TONES.ERROR);
+    setScanMessage(backendReason, SCAN_MESSAGE_TONES.ERROR);
     setStatusLine(backendReason);
     if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
     return;
@@ -375,7 +378,7 @@ export async function runMapScan() {
     refreshCredits();
     return;
   }
-  clearStandaloneVlmLayer();
+  clearStandaloneMap();
   const vlmProblem = describeBackendVlmProblem(scanJson, appState.vlmStages);
   if (vlmProblem) console.error("[vlm] " + vlmProblem);
 
@@ -483,26 +486,55 @@ export async function runMapScan() {
   );
 }
 
+/** Status text of a finished standalone scan, e.g. `24 POIs (19 on labels) · 131 path edges · 72% connected`. */
+function describeStandaloneResult(result) {
+  const { summary, report } = result;
+  const parts = [];
+  if (report.poisFromVlm || summary.poiCount) {
+    parts.push(summary.poiCount + " POIs" + (report.poisOnLabels ? " (" + report.poisOnLabels + " on labels)" : ""));
+  }
+  parts.push(summary.edgeCount + " path edges · " + Math.round(summary.lengthM) + " m");
+  if (summary.edgeCount) parts.push(Math.round(report.connectedShare * 100) + "% connected");
+  const removed = report.removed;
+  const removedCount = removed.gridPattern + removed.outsideMap + removed.duplicates;
+  if (removedCount) {
+    parts.push(
+      removedCount +
+        " VLM POIs dropped (" +
+        [
+          removed.outsideMap ? removed.outsideMap + " outside the map" : "",
+          removed.gridPattern ? removed.gridPattern + " on a guessed grid" : "",
+          removed.duplicates ? removed.duplicates + " duplicates" : "",
+        ]
+          .filter(Boolean)
+          .join(", ") +
+        ")",
+    );
+  }
+  if (summary.poiCount > summary.snappedPoiCount) parts.push(summary.poiCount - summary.snappedPoiCount + " POIs far from any path");
+  return parts.join(" · ");
+}
+
 /**
- * Standalone scan through the build's llama-server endpoint (app without a reachable backend): overlay the
- * photo from the two anchors and draw the VLM's POIs and path traces. Every failure is shown
- * with the endpoint URL; a reply without any POI or path is reported, never shown as success.
+ * Standalone scan in the app without a reachable backend: on-device region masking, walkway
+ * extraction and path graph, plus the build's llama-server for POIs when a VLM stage is on. The
+ * result is drawn and routed like a backend map. Every problem is shown: a VLM failure (with its
+ * endpoint) in red next to the on-device paths, a missing VLM URL, or a scan that found nothing.
  */
 async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
-  const stageNote = describeVlmStages(appState.vlmStages);
+  const callsVlm = usesAnyVlmStage(appState.vlmStages);
+  const vlmNote = callsVlm && vlmEndpoint.url ? describeVlmStages(appState.vlmStages) + " via " + vlmEndpoint.url : "on-device paths only";
   const startedAt = Date.now();
   const progressTimer = setInterval(() => {
-    setScanMessage(
-      "standalone · " + stageNote + " via " + vlmEndpoint.url + " (" + Math.round((Date.now() - startedAt) / 1000) + "s)",
-    );
+    setScanMessage("standalone · analysing the map on this device · " + vlmNote + " (" + Math.round((Date.now() - startedAt) / 1000) + "s)");
   }, 1000);
-  setScanMessage((hasBackendTarget() ? backendReason + " → " : "") + "standalone scan via " + vlmEndpoint.url);
-  let summary;
+  setScanMessage((hasBackendTarget() ? backendReason + " → " : "") + "standalone scan · " + vlmNote);
+  let result;
   try {
-    summary = await runStandaloneTranspose(scan, appState.vlmStages, vlmEndpoint);
+    result = await runStandaloneTranspose(scan, appState.vlmStages, vlmEndpoint);
   } catch (standaloneError) {
     const message = standaloneError && standaloneError.message ? standaloneError.message : String(standaloneError);
-    console.error("[vlm] standalone scan failed:", message);
+    console.error("[standalone] scan failed:", message);
     setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
     setStatusLine(message);
     return;
@@ -511,6 +543,23 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
     if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
   }
 
+  const { summary } = result;
+  if (!summary.edgeCount && !summary.poiCount) {
+    const message =
+      "found no paths or POIs on this photo" +
+      (result.vlmError ? " · " + result.vlmError : callsVlm && !vlmEndpoint.url ? " · no VLM URL in this build (TRAILGRAPH_VLM_URL)" : "");
+    setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine(message);
+    return;
+  }
+
+  clearRouteDestination();
+  appState.standaloneGraph = result.graph;
+  appState.standaloneReport = result.report;
+  appState.activeHistoryId = null;
+  appState.activeMapDetail = null;
+  appState.selectedStartId = "";
+  clearCypherHighlightLayer();
   showPhotoOverlay(
     scan.displayImageUrl,
     scan.displayAnchor1Pixel,
@@ -521,18 +570,21 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
     scan.displayImageHeight,
   );
   if (!hasRealUserPosition()) setUserPosition(scan.anchor1Gps, USER_POSITION_SOURCES.MAP_CENTER);
-  const resultText =
-    summary.poiCount + " POIs · " + summary.pathCount + " paths · " + Math.round(summary.latencyMs / 1000) + " s via " + summary.endpointUrl;
-  const foundNothing =
-    (!appState.vlmStages.pois || summary.poiCount === 0) && (!appState.vlmStages.paths || summary.pathCount === 0);
-  if (foundNothing) {
-    const message = "VLM at " + summary.endpointUrl + " replied but found no POIs or paths";
-    setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
-    setStatusLine(message);
-    return;
+  await loadRoute();
+
+  const resultText = describeStandaloneResult(result);
+  let problem = "";
+  if (result.vlmError) problem = result.vlmError + " — no VLM POIs";
+  else if (callsVlm && !vlmEndpoint.url) problem = "no VLM URL in this build (TRAILGRAPH_VLM_URL) — no POIs";
+  else if (appState.vlmStages.pois && vlmEndpoint.url && !result.report.poisFromVlm) problem = "VLM at " + vlmEndpoint.url + " found no POIs";
+  const tapHint = summary.snappedPoiCount ? " · tap a POI to route" : "";
+  if (problem) {
+    setScanMessage("standalone · " + resultText + " · " + problem, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine("Standalone map · " + resultText + " · " + problem);
+  } else {
+    setScanMessage("standalone done · " + resultText + " · not saved (no backend)", SCAN_MESSAGE_TONES.SUCCESS);
+    setStatusLine("Standalone map · " + resultText + tapHint + " · not saved (" + backendReason + ")");
   }
-  setScanMessage("standalone done · " + resultText + " · not saved (no backend)", SCAN_MESSAGE_TONES.SUCCESS);
-  setStatusLine("Standalone VLM result · " + resultText + " · not saved to History (" + backendReason + ")");
   closeTransposeView();
 }
 

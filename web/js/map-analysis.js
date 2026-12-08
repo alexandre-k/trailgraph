@@ -1,0 +1,102 @@
+/**
+ * On-device map analysis for the standalone app (no TrailGraph backend): one pure pass over the
+ * upright analysis image that mirrors the backend's CV stages for a scan.
+ *
+ * 1. `detectMapRegion` (park signboards): artwork + label area, so titles, tables, the compass
+ *    and the board are excluded from POIs and paths.
+ * 2. `extractParkPaths` inside the region, else `extractInkBands`: the walkway / road mask.
+ * 3. `vectorizePathMask`: thinned, traced, pruned, gap-snapped and bridged path graph.
+ * 4. `findLabelBoxes`: dark-text word boxes inside the map (the backend places POIs label-first
+ *    on such boxes, `src/map_labels.rs`); standalone POIs are moved onto the box they name.
+ *
+ * Runs in `map-analysis-worker.js` when module workers are available, else on the main thread.
+ */
+
+import { dilateDisk, labelComponents, rgbaToLabPlanes } from "./raster-ops.js";
+import { detectMapRegion } from "./map-region.js";
+import { extractInkBands, extractParkPaths } from "./path-extract.js";
+import { largestComponentShare, vectorizePathMask } from "./skeleton-graph.js";
+
+/** Longest side of the analysis image, as the backend's work image (`src/lib.rs`, 1280 px). */
+export const ANALYSIS_MAX_SIDE = 1280;
+
+export const LABEL_BOX_PARAMS = Object.freeze({
+  glyphJoinFraction: 0.004,
+  minExtentFraction: 0.008,
+  maxExtentFraction: 0.12,
+  maxThicknessFraction: 0.05,
+  minInkPixels: 12,
+  minGlyphs: 2,
+});
+
+/**
+ * Word boxes of dark label text: label ink joined across inter-glyph gaps, kept when the group
+ * has label size and at least two glyphs (`detect_label_boxes`). `allowedArea` (the region's
+ * label area) limits boxes to the map. Returns `[{ minX, minY, maxX, maxY, centerX, centerY }]`.
+ */
+export function findLabelBoxes(labelInk, width, height, allowedArea = null, params = LABEL_BOX_PARAMS) {
+  const longerSide = Math.max(width, height);
+  const joinRadius = Math.max(1, Math.round(longerSide * params.glyphJoinFraction));
+  const joined = dilateDisk(labelInk, width, height, joinRadius);
+  const glyphs = labelComponents(labelInk, width, height);
+  const groups = labelComponents(joined, width, height);
+  const glyphCountByGroup = new Map();
+  for (const glyph of glyphs.components) {
+    if (glyph.pixels.length < 3) continue;
+    const groupId = groups.labels[glyph.pixels[0]];
+    glyphCountByGroup.set(groupId, (glyphCountByGroup.get(groupId) || 0) + 1);
+  }
+  const boxes = [];
+  groups.components.forEach((group, groupId) => {
+    const minX = Math.min(width - 1, group.minX + joinRadius);
+    const minY = Math.min(height - 1, group.minY + joinRadius);
+    const maxX = Math.max(minX, group.maxX - joinRadius);
+    const maxY = Math.max(minY, group.maxY - joinRadius);
+    const long = Math.max(maxX - minX, maxY - minY) + 1;
+    const short = Math.min(maxX - minX, maxY - minY) + 1;
+    if (long < longerSide * params.minExtentFraction || long > longerSide * params.maxExtentFraction) return;
+    if (short > longerSide * params.maxThicknessFraction) return;
+    if ((glyphCountByGroup.get(groupId) || 0) < params.minGlyphs) return;
+    let inkPixels = 0;
+    for (const index of group.pixels) inkPixels += labelInk[index];
+    if (inkPixels < params.minInkPixels) return;
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    if (allowedArea && !allowedArea[Math.round(centerY) * width + Math.round(centerX)]) return;
+    boxes.push({ minX, minY, maxX, maxY, centerX, centerY });
+  });
+  return boxes;
+}
+
+/**
+ * Analyse one RGBA image (`width × height`, already upright). Returns plain data that can cross a
+ * worker boundary: `{ width, height, region: { labelArea, labelBounds } | null, pathSource,
+ * halfWidth, pathGraph, labelBoxes, connectedShare, timingsMs }`.
+ */
+export function analyzeMapImage(rgbaData, width, height) {
+  const startedAt = Date.now();
+  const labPlanes = rgbaToLabPlanes(rgbaData, width, height);
+  const region = detectMapRegion(labPlanes, width, height);
+  const regionDoneAt = Date.now();
+  const paths = region ? extractParkPaths(labPlanes, region) : extractInkBands(labPlanes, width, height);
+  const pathsDoneAt = Date.now();
+  const pathGraph = paths.halfWidth === null ? { nodes: [], edges: [] } : vectorizePathMask(paths.mask, width, height, paths.halfWidth);
+  const graphDoneAt = Date.now();
+  const labelBoxes = findLabelBoxes(paths.labelInk, width, height, region ? region.labelArea : null);
+  return {
+    width,
+    height,
+    region: region ? { width, height, labelArea: region.labelArea, labelBounds: region.labelBounds } : null,
+    pathSource: paths.source,
+    halfWidth: paths.halfWidth,
+    pathGraph,
+    labelBoxes,
+    connectedShare: largestComponentShare(pathGraph),
+    timingsMs: {
+      region: regionDoneAt - startedAt,
+      paths: pathsDoneAt - regionDoneAt,
+      graph: graphDoneAt - pathsDoneAt,
+      labels: Date.now() - graphDoneAt,
+    },
+  };
+}

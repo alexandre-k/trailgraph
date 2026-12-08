@@ -6,12 +6,15 @@
  */
 
 import { $, appState, setStatusLine } from "./state.js";
-import { clearActiveCypherRouteLayer, executeMapCypher } from "./graph-api.js";
+import { clearActiveCypherRouteLayer, executeMapCypher, renderGlowingCypherRoute } from "./graph-api.js";
 import {
   buildRouteFilterParams,
   buildRouteFromGpsCypher,
+  describeOriginSnap,
   resolveRouteTargetNode,
 } from "./cypher-helpers.js";
+import { LOCATION_MODES } from "./location-mode.js";
+import { routeStandaloneFromPosition } from "./standalone-graph.js";
 
 /** Coalesces bursts of position updates (GPS jitter, rapid taps) into one route query. */
 export const ROUTE_REFRESH_DEBOUNCE_MS = 250;
@@ -47,9 +50,50 @@ function syncCypherInputToDestinationRoute() {
   return routeQuery;
 }
 
+/** Origin label of GPS → POI routes: the live fix or the manually placed pin. */
+function describeRouteOrigin() {
+  return appState.locationMode === LOCATION_MODES.LIVE_GPS ? "Live GPS" : "Pinned position";
+}
+
+/**
+ * Standalone map (app without a backend): route on the in-memory graph from the green dot to
+ * the destination POI with the active grade / step-free filters, drawn with the same layers as a
+ * backend route (dashed green connector, cyan halo under a white core, B badge).
+ */
+function runStandaloneDestinationRoute({ fitRouteToView }) {
+  const destination = appState.standaloneGraph.nodes.get(appState.selectedGoalId);
+  const route = routeStandaloneFromPosition(appState.standaloneGraph, appState.userPosition, appState.selectedGoalId, {
+    maxDifficulty: appState.maxDifficulty,
+    stepFreeOnly: appState.stepFreeOnly,
+  });
+  if (route.error) {
+    clearActiveCypherRouteLayer();
+    setStatusLine("No route: " + route.error);
+    return;
+  }
+  const startLabel = describeRouteOrigin();
+  renderGlowingCypherRoute({ ...route, startLabel, fitRouteToView });
+  const originNote = describeOriginSnap(route.originSnap, route.endLabel, "path");
+  setStatusLine(
+    "Route: " +
+      startLabel +
+      " → " +
+      ((destination && destination.name) || route.endLabel) +
+      " · " +
+      Math.round(route.totalDist) +
+      " m" +
+      (originNote ? " · " + originNote : ""),
+  );
+}
+
 async function runDestinationRoute({ fitRouteToView }) {
   pendingRefreshTimer = null;
   if (!hasRouteDestination()) return;
+  if (appState.standaloneGraph) {
+    latestRouteRequestId += 1;
+    runStandaloneDestinationRoute({ fitRouteToView });
+    return;
+  }
   const requestId = ++latestRouteRequestId;
   const destinationNode = resolveRouteTargetNode(
     appState.activeMapNodes,
@@ -110,7 +154,7 @@ export function setRouteDestination(nodeId, { fromCypherHit = false } = {}) {
   }
   appState.selectedGoalId = nodeId;
   destinationFromCypherHit = fromCypherHit;
-  if (!fromCypherHit) syncCypherInputToDestinationRoute();
+  if (!fromCypherHit && !appState.standaloneGraph) syncCypherInputToDestinationRoute();
   refreshDestinationRoute({ immediate: true });
 }
 

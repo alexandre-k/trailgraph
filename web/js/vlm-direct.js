@@ -3,11 +3,10 @@
  * (OpenAI-compatible `/v1/chat/completions`), used when no TrailGraph backend is reachable.
  *
  * Coordinates follow the backend's convention (`src/plan.rs`): the VLM answers on a
- * `[0, 1000]` grid from the image's top-left corner, normalized here to `[0, 1]` UV, then
- * projected to GPS with the two-anchor transform (`createPixelToGpsTransform`).
+ * `[0, 1000]` grid from the image's top-left corner, normalized here to `[0, 1]` UV; the standalone
+ * graph (`standalone-graph.js`) projects them to GPS with the two-anchor transform.
  */
 
-import { applyPixelToGpsTransform } from "./coord-math.js";
 import { POI_CATEGORIES } from "./cypher-helpers.js";
 
 /** Same budget as the backend's VLM client (`DEFAULT_VLM_TIMEOUT_SECONDS` = 240 s). */
@@ -19,37 +18,48 @@ const MAX_PATHS = 24;
 const MAX_POINTS_PER_PATH = 24;
 export const DIRECT_PATH_KINDS = Object.freeze(["road", "trail", "walkway", "ski_run", "lift", "rail"]);
 
-/** Prompt for the enabled stages (`{ pois, paths }`); `null` when neither is enabled. */
+/**
+ * Prompt for the enabled stages (`{ pois, paths }`); `null` when neither is enabled. Mirrors the
+ * backend's rules (`poi_prompt_body!` in `src/plan.rs`): only text printed inside the drawn map
+ * artwork, never the title banner, compass, legend or facility tables, never a guessed grid.
+ * `map_bbox` (the artwork frame) is always requested: it masks POIs and paths when the photo is
+ * not a park signboard the on-device region detector recognises.
+ */
 export function buildDirectVlmPrompt(vlmStages) {
   const wantsPois = Boolean(vlmStages && vlmStages.pois);
   const wantsPaths = Boolean(vlmStages && vlmStages.paths);
   if (!wantsPois && !wantsPaths) return null;
   const sections = [
     "You are reading a photographed or scanned map (trail, park, ski, station or town map).",
-    "Coordinates: integers on a 0-1000 grid, x from the left edge, y from the top edge of the whole image.",
+    "Coordinates: integers on a 0-1000 grid, x from the left edge, y from the top edge of the whole image ([0,0] top-left, [1000,1000] bottom-right).",
+    "map_bbox: the frame of the drawn map artwork [xmin, ymin, xmax, ymax], excluding the title or header banner, legend box, facility summary tables, photos and the board or brochure margins.",
   ];
-  const shape = [];
+  const shape = ['"map_bbox":[0,0,1000,1000]'];
   if (wantsPois) {
     sections.push(
-      "POIs: list every labelled place on the map, scanning from top-left to bottom-right. " +
+      "POIs: scan the drawn map artwork from top-left to bottom-right and list every named place whose label you can actually read inside the map " +
+        "(landmarks, buildings, plazas, lawns, facilities, stations, stops, entrances, parking lots, toilets, numbered markers). " +
         "For each give the label exactly as printed (name), an English name when the label is not English (name_en), " +
         "a category from: " +
         POI_CATEGORIES.join(", ") +
-        ", and the centre of its symbol or label (x, y). Skip the title, legends, tables and the compass.",
+        ", and the centre of the printed label or its symbol (x, y).",
+      "Only use text printed inside the map artwork: skip the map's title or header banner (e.g. 県立行田公園 案内図, \"Guide Map\"), area and date notes, " +
+        "the compass rose and scale bar, the legend box, and any facility summary table or list beside the map (e.g. 施設概要 with areas or counts); " +
+        "ignore margin text outside the map frame. Never invent POIs and never fill a regular grid of guessed positions; leave out labels you cannot read.",
     );
     shape.push('"pois":[{"name":"…","name_en":"…","category":"park","x":0,"y":0}]');
   }
   if (wantsPaths) {
     sections.push(
-      "Paths: trace the main roads, trails and walkways people can follow (at most " +
+      "Paths: trace the walkways, roads and trails people can follow inside the map artwork (at most " +
         MAX_PATHS +
         " lines, " +
         MAX_POINTS_PER_PATH +
-        " points each, following the drawn line). kind is one of: " +
+        " points each, following the drawn line, joining lines where they meet). kind is one of: " +
         DIRECT_PATH_KINDS.join(", ") +
         ".",
     );
-    shape.push('"paths":[{"kind":"road","points":[[0,0],[0,0]]}]');
+    shape.push('"paths":[{"kind":"walkway","points":[[0,0],[0,0]]}]');
   }
   sections.push("Reply with one JSON object only, no markdown: {" + shape.join(",") + "}");
   return sections.join("\n");
@@ -157,24 +167,85 @@ export function normalizeGridPoint(rawX, rawY) {
   return uv.every((value) => value >= 0 && value <= 1) ? uv : null;
 }
 
-function readPoiPoint(rawPoi) {
-  if (Array.isArray(rawPoi.coords)) return normalizeGridPoint(rawPoi.coords[0], rawPoi.coords[1]);
-  if (Array.isArray(rawPoi.point)) return normalizeGridPoint(rawPoi.point[0], rawPoi.point[1]);
-  return normalizeGridPoint(rawPoi.x, rawPoi.y);
+export const COORDINATE_SPACES = Object.freeze({ UNIT: "unit", GRID: "grid", PIXELS: "pixels" });
+
+/**
+ * One coordinate space for a whole reply (`detect_coord_space`): all points within `[0, 1]` →
+ * unit floats; any point above 1000 with known image size → raw image pixels (some models answer
+ * in the pixels of the image they were sent); otherwise the requested `[0, 1000]` grid. Mixing
+ * spaces inside one reply is what put whole rows of POIs on the wrong place.
+ */
+export function detectCoordinateSpace(rawPoints, imageWidth, imageHeight) {
+  const finitePoints = rawPoints.filter((point) => Number.isFinite(point[0]) && Number.isFinite(point[1]));
+  if (!finitePoints.length) return COORDINATE_SPACES.GRID;
+  if (finitePoints.every((point) => point[0] >= 0 && point[0] <= 1 && point[1] >= 0 && point[1] <= 1)) return COORDINATE_SPACES.UNIT;
+  const exceedsGrid = finitePoints.some((point) => point[0] > COORDINATE_GRID || point[1] > COORDINATE_GRID);
+  if (exceedsGrid && imageWidth > 1 && imageHeight > 1) return COORDINATE_SPACES.PIXELS;
+  return COORDINATE_SPACES.GRID;
+}
+
+/** Raw point → UV in a detected space, `null` outside the image (`apply_coord_space`). */
+export function applyCoordinateSpace(rawPoint, coordinateSpace, imageWidth, imageHeight) {
+  const x = Number(rawPoint[0]);
+  const y = Number(rawPoint[1]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  let uv;
+  if (coordinateSpace === COORDINATE_SPACES.UNIT) uv = [x, y];
+  else if (coordinateSpace === COORDINATE_SPACES.PIXELS) uv = [x / imageWidth, y / imageHeight];
+  else uv = [x / COORDINATE_GRID, y / COORDINATE_GRID];
+  return uv.every((value) => value >= 0 && value <= 1) ? uv : null;
+}
+
+function readRawPoint(rawValue) {
+  if (Array.isArray(rawValue)) return [Number(rawValue[0]), Number(rawValue[1])];
+  if (rawValue && typeof rawValue === "object") return [Number(rawValue.x), Number(rawValue.y)];
+  return null;
+}
+
+function readRawPoiPoint(rawPoi) {
+  if (Array.isArray(rawPoi.coords)) return readRawPoint(rawPoi.coords);
+  if (Array.isArray(rawPoi.point)) return readRawPoint(rawPoi.point);
+  return [Number(rawPoi.x), Number(rawPoi.y)];
+}
+
+/** `map_bbox` `[xmin, ymin, xmax, ymax]` → UV box `{ minU, minV, maxU, maxV }` or `null`. */
+function readMapBbox(rawBbox, coordinateSpace, imageWidth, imageHeight) {
+  if (!Array.isArray(rawBbox) || rawBbox.length !== 4) return null;
+  const topLeft = applyCoordinateSpace([rawBbox[0], rawBbox[1]], coordinateSpace, imageWidth, imageHeight);
+  const bottomRight = applyCoordinateSpace([rawBbox[2], rawBbox[3]], coordinateSpace, imageWidth, imageHeight);
+  if (!topLeft || !bottomRight) return null;
+  const box = {
+    minU: Math.min(topLeft[0], bottomRight[0]),
+    minV: Math.min(topLeft[1], bottomRight[1]),
+    maxU: Math.max(topLeft[0], bottomRight[0]),
+    maxV: Math.max(topLeft[1], bottomRight[1]),
+  };
+  // A frame covering almost nothing (or the whole image) carries no information.
+  const area = (box.maxU - box.minU) * (box.maxV - box.minV);
+  return area >= 0.05 && area < 0.995 ? box : null;
 }
 
 /**
- * Normalized standalone plan: `{ pois: [{ name, nameEn, category, uv }], paths: [{ kind, uvPoints }] }`.
- * Entries without a usable name or coordinates are dropped; unknown categories become `landmark`,
+ * Normalized standalone plan: `{ pois: [{ name, nameEn, category, uv }], paths: [{ kind, uvPoints }],
+ * mapBbox: { minU, minV, maxU, maxV } | null, coordinateSpace }`. One coordinate space is detected
+ * for the whole reply (`imageWidth` / `imageHeight` of the image sent, for pixel replies). Entries
+ * without a usable name or coordinates are dropped; unknown categories become `landmark`,
  * unknown path kinds `path`.
  */
-export function normalizeDirectVlmPlan(planValue) {
+export function normalizeDirectVlmPlan(planValue, imageWidth = 0, imageHeight = 0) {
   const plan = planValue && typeof planValue === "object" ? planValue : {};
-  const pois = (Array.isArray(plan.pois) ? plan.pois : [])
+  const rawPois = (Array.isArray(plan.pois) ? plan.pois : []).filter((rawPoi) => rawPoi && typeof rawPoi === "object");
+  const rawPaths = (Array.isArray(plan.paths) ? plan.paths : []).filter((rawPath) => rawPath && typeof rawPath === "object");
+  const allRawPoints = rawPois
+    .map(readRawPoiPoint)
+    .concat(...rawPaths.map((rawPath) => (Array.isArray(rawPath.points) ? rawPath.points.map(readRawPoint) : [])))
+    .filter(Boolean);
+  const coordinateSpace = detectCoordinateSpace(allRawPoints, imageWidth, imageHeight);
+  const toUv = (rawPoint) => (rawPoint ? applyCoordinateSpace(rawPoint, coordinateSpace, imageWidth, imageHeight) : null);
+  const pois = rawPois
     .map((rawPoi) => {
-      if (!rawPoi || typeof rawPoi !== "object") return null;
       const name = String(rawPoi.name || rawPoi.name_en || "").trim();
-      const uv = readPoiPoint(rawPoi);
+      const uv = toUv(readRawPoiPoint(rawPoi));
       if (!name || !uv) return null;
       const category = String(rawPoi.category || "").trim().toLowerCase();
       const nameEn = String(rawPoi.name_en || "").trim();
@@ -186,36 +257,13 @@ export function normalizeDirectVlmPlan(planValue) {
       };
     })
     .filter(Boolean);
-  const paths = (Array.isArray(plan.paths) ? plan.paths : [])
+  const paths = rawPaths
     .map((rawPath) => {
-      if (!rawPath || typeof rawPath !== "object") return null;
-      const rawPoints = Array.isArray(rawPath.points) ? rawPath.points : [];
-      const uvPoints = rawPoints
-        .map((rawPoint) =>
-          Array.isArray(rawPoint)
-            ? normalizeGridPoint(rawPoint[0], rawPoint[1])
-            : rawPoint && typeof rawPoint === "object"
-              ? normalizeGridPoint(rawPoint.x, rawPoint.y)
-              : null,
-        )
-        .filter(Boolean);
+      const uvPoints = (Array.isArray(rawPath.points) ? rawPath.points : []).map((rawPoint) => toUv(readRawPoint(rawPoint))).filter(Boolean);
       if (uvPoints.length < 2) return null;
       const kind = String(rawPath.kind || "").trim().toLowerCase();
       return { kind: DIRECT_PATH_KINDS.includes(kind) ? kind : "path", uvPoints };
     })
     .filter(Boolean);
-  return { pois, paths };
-}
-
-/** Project a normalized plan to GPS: POIs gain `latLng`, paths gain `latLngs`. */
-export function projectDirectVlmPlan(plan, transform, imageWidth, imageHeight) {
-  const toLatLng = (uv) => applyPixelToGpsTransform(transform, [uv[0] * imageWidth, uv[1] * imageHeight]);
-  return {
-    pois: plan.pois
-      .map((poi) => ({ ...poi, latLng: toLatLng(poi.uv) }))
-      .filter((poi) => poi.latLng && poi.latLng.every(Number.isFinite)),
-    paths: plan.paths
-      .map((path) => ({ ...path, latLngs: path.uvPoints.map(toLatLng).filter((latLng) => latLng && latLng.every(Number.isFinite)) }))
-      .filter((path) => path.latLngs.length >= 2),
-  };
+  return { pois, paths, mapBbox: readMapBbox(plan.map_bbox, coordinateSpace, imageWidth, imageHeight), coordinateSpace };
 }
