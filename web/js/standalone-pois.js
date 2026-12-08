@@ -132,6 +132,8 @@ export function placePoisOnLabels(pois, labelBoxes, width, height, radiusFractio
   const maxDistance = longerSide * radiusFraction;
   const pairs = [];
   pois.forEach((poi, poiIndex) => {
+    // POIs read from their own label box (label strips) are already on it.
+    if (poi.placement === "label") return;
     const poiX = poi.uv[0] * width;
     const poiY = poi.uv[1] * height;
     labelBoxes.forEach((box, boxIndex) => {
@@ -144,7 +146,7 @@ export function placePoisOnLabels(pois, labelBoxes, width, height, radiusFractio
     });
   });
   pairs.sort((left, right) => left.distance - right.distance);
-  const placed = pois.map((poi) => ({ ...poi, placement: "vlm" }));
+  const placed = pois.map((poi) => ({ ...poi, placement: poi.placement === "label" ? "label" : "vlm" }));
   const usedPois = new Set();
   const usedBoxes = new Set();
   for (const pair of pairs) {

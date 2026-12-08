@@ -8,7 +8,8 @@
 
 /** Longest side kept for the normalized photo (scans upload ≤ 2048 px; the rest is headroom for zooming). */
 export const MAX_NORMALIZED_PHOTO_SIDE = 4096;
-const NORMALIZED_JPEG_QUALITY = 0.92;
+// 0.92 blurred small map labels enough to lose 4 of 24 label boxes on the Gyoda board; 0.97 keeps all.
+const NORMALIZED_JPEG_QUALITY = 0.97;
 
 /** `{ width, height }` that fits `maxSide` while keeping the aspect ratio. */
 export function fitWithinSide(width, height, maxSide = MAX_NORMALIZED_PHOTO_SIDE) {

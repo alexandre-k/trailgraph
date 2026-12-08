@@ -4,8 +4,10 @@
  * dependencies), as the Android app runs it:
  *
  * - serves `web/` with a generated `js/build-endpoints.js` (no backend, VLM = the mock below) and a
- *   mock llama-server whose reply has the faults seen on the device: a POI on the title banner, a
- *   guessed lattice over the 施設概要 table, a duplicate and label positions off by ~2 %;
+ *   mock llama-server. Label-strip prompts get one label per row (the last row of each strip left
+ *   empty, so alignment is exercised); with `--mock whole` the strips read nothing and the
+ *   whole-image reply has the faults seen on the device: a POI on the title banner, a guessed
+ *   lattice over the 施設概要 table, a duplicate and label positions off by ~2 %;
  * - preloads a Capacitor stand-in (`isNativePlatform() === true`, `CapacitorHttp` over `fetch`), so
  *   the app takes its native code paths (no backend → standalone scan, native HTTP transport);
  * - loads the photo through the Transpose code (`loadPhotoFile`, EXIF applied once), sets the two
@@ -13,7 +15,9 @@
  *   draws the dashed green connector, the cyan halo and white core, and the `Route: …` status.
  *
  * Usage: npm run verify:standalone [-- --photo tests/fixtures/gyoda_park_board.jpg --screenshot out.png]
- * Options: --bidi ws://127.0.0.1:9224/session (attach to a running Firefox) --firefox firefox --port 3091
+ * Options: --mock strips|whole --vlm-url http://host:port/v1/chat/completions (send the VLM requests to a
+ *          real llama-server instead of the mock; the mock-specific checks are skipped) --bidi ws://127.0.0.1:9224/session (attach to a running Firefox)
+ *          --firefox firefox --port 3091
  */
 
 import { spawn } from "node:child_process";
@@ -32,7 +36,22 @@ const DEFAULT_OPTIONS = {
   bidi: "",
   firefox: "firefox",
   port: "3091",
+  mock: "strips",
+  "vlm-url": "",
 };
+const STRIP_PROMPT_PATTERN = /^This image has (\d+) numbered rows/;
+const MOCK_LABEL_NAMES = ["芝生広場", "催物広場", "レストコーナー", "東メイン広場", "駐車場", "日本庭園", "ワンパク広場", "管理事務所", "展望台", "東入口"];
+
+/** Strip reply: rows 1 … n-1 read (distinct names), the last row empty, as Gemma does for blank crops. */
+function buildMockStripReply(rowCount, stripNumber, readLabels) {
+  const rows = [];
+  for (let row = 1; row <= rowCount; row += 1) {
+    const isBlank = !readLabels || (row === rowCount && rowCount > 1);
+    const name = MOCK_LABEL_NAMES[(stripNumber * 6 + row) % MOCK_LABEL_NAMES.length] + stripNumber + row;
+    rows.push({ row, seen: isBlank ? "green shapes, no text" : "dark text", text: isBlank ? "" : name, name_en: "", category: isBlank ? "" : "park" });
+  }
+  return { rows };
+}
 const FIREFOX_DEBUG_PORT = 9224;
 const VIEWPORT = { width: 390, height: 844 };
 const MOCK_VLM_PATH = "/mock-vlm/v1/chat/completions";
@@ -96,8 +115,9 @@ const CONTENT_TYPES = {
 };
 
 /** Static `web/` + generated endpoints module + the photo + the mock llama-server. */
-function startServer(port, photoPath) {
+function startServer(port, photoPath, mockMode, liveVlmUrl) {
   const vlmRequests = [];
+  let stripNumber = 0;
   const server = createServer((request, response) => {
     const url = new URL(request.url, "http://localhost");
     if (request.method === "POST" && url.pathname === MOCK_VLM_PATH) {
@@ -106,9 +126,29 @@ function startServer(port, photoPath) {
       request.on("end", () => {
         const parsed = JSON.parse(body || "{}");
         const imagePart = parsed.messages?.[0]?.content?.find((part) => part.type === "image_url");
-        vlmRequests.push({ bytes: body.length, hasImage: Boolean(imagePart), prompt: parsed.messages?.[0]?.content?.[0]?.text || "" });
+        const prompt = parsed.messages?.[0]?.content?.find((part) => part.type === "text")?.text || "";
+        const stripMatch = STRIP_PROMPT_PATTERN.exec(prompt);
+        const vlmRequest = { bytes: body.length, hasImage: Boolean(imagePart), prompt, isStrip: Boolean(stripMatch) };
+        vlmRequests.push(vlmRequest);
+        if (liveVlmUrl) {
+          const startedAt = Date.now();
+          fetch(liveVlmUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body })
+            .then(async (liveReply) => {
+              const replyText = await liveReply.text();
+              vlmRequest.replyText = replyText;
+              console.log("  live VLM " + (stripMatch ? "strip" : "whole image") + " reply in " + (Date.now() - startedAt) + " ms, HTTP " + liveReply.status);
+              response.writeHead(liveReply.status, { "Content-Type": "application/json" });
+              response.end(replyText);
+            })
+            .catch((proxyError) => {
+              response.writeHead(502, { "Content-Type": "application/json" });
+              response.end(JSON.stringify({ error: { message: String(proxyError) } }));
+            });
+          return;
+        }
+        const reply = stripMatch ? buildMockStripReply(Number(stripMatch[1]), stripNumber++, mockMode !== "whole") : buildMockVlmReply();
         response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "```json\n" + JSON.stringify(buildMockVlmReply()) + "\n```" } }] }));
+        response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "```json\n" + JSON.stringify(reply) + "\n```" } }] }));
       });
       return;
     }
@@ -143,6 +183,11 @@ class BidiSession {
     this.context = null;
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
+      if (message.type === "event" && message.method === "log.entryAdded") {
+        const text = message.params.text || "";
+        if (message.params.level === "error" || /^\[(standalone|vlm)\]/.test(text)) console.log("  page " + message.params.level + ": " + text.slice(0, 300));
+        return;
+      }
       const entry = this.pending.get(message.id);
       if (!entry) return;
       this.pending.delete(message.id);
@@ -293,13 +338,14 @@ async function openSession(options) {
   session.context = (await session.send("browsingContext.getTree", {})).contexts[0].context;
   await session.send("browsingContext.setViewport", { context: session.context, viewport: VIEWPORT, devicePixelRatio: 2 });
   await session.send("script.addPreloadScript", { functionDeclaration: installNativeBridgeStandIn.toString() });
+  await session.send("session.subscribe", { events: ["log.entryAdded"] });
   return { session, firefoxProcess };
 }
 
 async function main() {
   const options = parseOptions(process.argv.slice(2));
   const photoPath = resolve(ROOT, options.photo);
-  const { server, vlmRequests } = await startServer(options.port, photoPath);
+  const { server, vlmRequests } = await startServer(options.port, photoPath, options.mock, options["vlm-url"]);
   const { session, firefoxProcess } = await openSession(options);
   const failures = [];
   const check = (condition, message) => {
@@ -313,8 +359,21 @@ async function main() {
     console.log("  scan message: " + scan.scanMessage);
     console.log("  status line:  " + scan.statusLine);
     console.log("  report: " + JSON.stringify(scan.report));
-    check(vlmRequests.length === 1 && vlmRequests[0].hasImage, "one VLM request with the photo through the native HTTP stand-in");
-    check(/施設概要/.test(vlmRequests[0] ? vlmRequests[0].prompt : ""), "prompt tells the VLM to skip the facility table");
+    const stripRequests = vlmRequests.filter((request) => request.isStrip);
+    const wholeImageRequests = vlmRequests.filter((request) => !request.isStrip);
+    check(vlmRequests.length > 0 && vlmRequests.every((request) => request.hasImage), vlmRequests.length + " VLM requests with an image through the native HTTP stand-in");
+    check(stripRequests.length >= 2, stripRequests.length + " label strips sent (" + (scan.report ? scan.report.labelsDetected || 0 : 0) + " labels in the label-first pass)");
+    if (options["vlm-url"]) {
+      console.log("  live VLM: " + (scan.report ? scan.report.poisFromVlm : 0) + " POIs read (" + (scan.report ? scan.report.poiSource : "none") + "); kept: " + scan.pois.map((poi) => poi.name).join(", "));
+    } else if (options.mock === "whole") {
+      check(wholeImageRequests.length === 1 && /施設概要/.test(wholeImageRequests[0].prompt), "no legible labels → one whole-image prompt that skips the facility table");
+      check(scan.report && scan.report.poiSource === "whole_image", "POIs from the whole-image fallback");
+    } else {
+      const expectedReadings = stripRequests.reduce((sum, request) => sum + Math.max(1, Number(STRIP_PROMPT_PATTERN.exec(request.prompt)[1]) - 1), 0);
+      check(wholeImageRequests.length === 0, "no whole-image prompt when the strips read labels");
+      check(scan.report && scan.report.poiSource === "label_strips", "POIs read label by label, as on the backend");
+      check(scan.report && scan.report.poisFromVlm === expectedReadings, (scan.report ? scan.report.poisFromVlm : 0) + " of " + expectedReadings + " read labels became POIs (blank rows skipped)");
+    }
     check(scan.report && scan.report.parkRegion, "park map region detected on the device");
     check(scan.drawnPathLines >= 40, scan.drawnPathLines + " path lines drawn (walkway network, not a few VLM traces)");
     check(scan.report && scan.report.connectedShare >= 0.6, Math.round((scan.report ? scan.report.connectedShare : 0) * 100) + "% of the walkway length in one network");

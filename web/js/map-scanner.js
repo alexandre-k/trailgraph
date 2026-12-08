@@ -490,7 +490,9 @@ export async function runMapScan() {
 function describeStandaloneResult(result) {
   const { summary, report } = result;
   const parts = [];
-  if (report.poisFromVlm || summary.poiCount) {
+  if (report.poiSource === "label_strips") {
+    parts.push(summary.poiCount + " POIs read from " + report.labelsDetected + " map labels");
+  } else if (report.poisFromVlm || summary.poiCount) {
     parts.push(summary.poiCount + " POIs" + (report.poisOnLabels ? " (" + report.poisOnLabels + " on labels)" : ""));
   }
   parts.push(summary.edgeCount + " path edges · " + Math.round(summary.lengthM) + " m");
@@ -525,13 +527,16 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
   const callsVlm = usesAnyVlmStage(appState.vlmStages);
   const vlmNote = callsVlm && vlmEndpoint.url ? describeVlmStages(appState.vlmStages) + " via " + vlmEndpoint.url : "on-device paths only";
   const startedAt = Date.now();
+  let currentStep = "analysing the map on this device";
   const progressTimer = setInterval(() => {
-    setScanMessage("standalone · analysing the map on this device · " + vlmNote + " (" + Math.round((Date.now() - startedAt) / 1000) + "s)");
+    setScanMessage("standalone · " + currentStep + " · " + vlmNote + " (" + Math.round((Date.now() - startedAt) / 1000) + "s)");
   }, 1000);
   setScanMessage((hasBackendTarget() ? backendReason + " → " : "") + "standalone scan · " + vlmNote);
   let result;
   try {
-    result = await runStandaloneTranspose(scan, appState.vlmStages, vlmEndpoint);
+    result = await runStandaloneTranspose(scan, appState.vlmStages, vlmEndpoint, (step) => {
+      currentStep = step;
+    });
   } catch (standaloneError) {
     const message = standaloneError && standaloneError.message ? standaloneError.message : String(standaloneError);
     console.error("[standalone] scan failed:", message);

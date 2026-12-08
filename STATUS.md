@@ -18,6 +18,13 @@
   - The web client uploads photos at up to 2048 px on the longest side (was 1024 px wide) so small labels stay legible.
   - Live end-to-end scan of the Gyoda Park photo: 20 of 24 labels read and placed on their labels, 0 POIs on the title or table; walkway network 83% connected including the bridge. Details and known errors: `ARCHITECTURE.md` → Park Signboard Audit.
 
+- **Standalone POIs read label by label, as on the backend (2026-12-08)**:
+  - Problem: the Android app found about half the POIs that web finds on the same board. The backend reads each label crop in numbered strips (`src/map_labels.rs`); the app asked gemma once about the whole image, and gemma lists only part of a dense board.
+  - Fix: `web/js/label-strips.js` ports `map_labels.rs` (box detection with the same parameters, 6-row strips, the backend prompt word for word, row alignment when gemma skips blank rows). The worker detects the label boxes on the ≤ 2048 px image, `standalone-transpose.js` draws and sends the strips and turns each read label into a POI at its box. The whole-image prompt is now only the fallback (no park region, or no strip yields a label). The scan message shows strip progress and `N POIs read from M map labels`.
+  - The upright photo is re-encoded at JPEG quality 0.97 instead of 0.92, which blurred small labels enough to lose 4 of 24 boxes on the board.
+  - Verified: `npm run test:all` 52 modules, 140 tests pass (new `label-strips.test.js`). `npm run verify:standalone` passes with the mock in strip mode (18 of 18 read labels became routable POIs) and in `--mock whole` mode (fallback). With live gemma-3-12b at 192.168.8.176:9931 (`--vlm-url`) on `pictures/IMG_20261205_141941_181.jpg`: 27 label boxes, 5 strips (~30 s each, ~2.7 min in all), **25 POIs** kept, all routable, none on the title or table; taps route as before.
+  - Not verified on a phone: strip time on the device (each strip is a round trip to llama-server; the board took ~2.7 min from the desktop).
+
 - **Standalone scans with backend parity on Android (2026-12-08)**:
   - Problem (device, no backend): standalone-VLM POIs sat in straight rows over the title banner (県立行田公園 案内図) and outside the park artwork, paths were a few straight grey VLM lines, and a POI tap opened a static `landmark · standalone VLM` popup instead of routing.
   - Now the scan runs the backend's stages on the device. Details are in `ARCHITECTURE.md` → Standalone scan and → Standalone Scan Audit.
@@ -120,7 +127,6 @@
 
 - **Next Steps**:
   - Android: run the device checklists above (standalone scan + routing, LAN endpoints + VLM, single location prompt, GNSS plugin and LocalSend) on a phone.
-  - Standalone POIs: port the backend's numbered label strips (`src/map_labels.rs`) so every POI is read from its own label box instead of one whole-image VLM pass.
   - Park labels: split boxes that hold two labels, skip 現在位置 fragments, and reconnect the west lawn loop on the Gyoda board.
   - Decide on `DEFAULT_VLM_URL` (LAN address vs `127.0.0.1`) and align the Funabashi test.
   - Gyoda photo: the 行田公園 arc (top left) is still a separate fragment, and the map's POIs sit on the CV-only placeholder grid (the VLM was offline when it was scanned); run `CALL trailgraph.refresh_pois()` once the VLM is reachable.

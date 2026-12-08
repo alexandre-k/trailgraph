@@ -6,13 +6,15 @@
  *    and the board are excluded from POIs and paths.
  * 2. `extractParkPaths` inside the region, else `extractInkBands`: the walkway / road mask.
  * 3. `vectorizePathMask`: thinned, traced, pruned, gap-snapped and bridged path graph.
- * 4. `findLabelBoxes`: dark-text word boxes inside the map (the backend places POIs label-first
- *    on such boxes, `src/map_labels.rs`); standalone POIs are moved onto the box they name.
+ * 4. Park maps: `detectLabelTextBoxes` (`label-strips.js`, port of `src/map_labels.rs`) on the
+ *    ≤ 2048 px label image: the label boxes the VLM reads strip by strip, as on the backend.
+ *    `findLabelBoxes` (analysis image) only refines POIs of the whole-image fallback prompt.
  *
  * Runs in `map-analysis-worker.js` when module workers are available, else on the main thread.
  */
 
-import { dilateDisk, labelComponents, rgbaToLabPlanes } from "./raster-ops.js";
+import { dilateDisk, labelComponents, resampleMask, rgbaToLabPlanes } from "./raster-ops.js";
+import { detectLabelTextBoxes } from "./label-strips.js";
 import { detectMapRegion } from "./map-region.js";
 import { extractInkBands, extractParkPaths } from "./path-extract.js";
 import { largestComponentShare, vectorizePathMask } from "./skeleton-graph.js";
@@ -69,11 +71,13 @@ export function findLabelBoxes(labelInk, width, height, allowedArea = null, para
 }
 
 /**
- * Analyse one RGBA image (`width × height`, already upright). Returns plain data that can cross a
- * worker boundary: `{ width, height, region: { labelArea, labelBounds } | null, pathSource,
- * halfWidth, pathGraph, labelBoxes, connectedShare, timingsMs }`.
+ * Analyse one RGBA image (`width × height`, already upright). `labelImage` (`{ rgba, width,
+ * height }`, the same photo at up to 2048 px) is searched for label text boxes when a park region
+ * is found. Returns plain data that can cross a worker boundary: `{ width, height, region:
+ * { width, height, labelArea, labelBounds } | null, pathSource, halfWidth, pathGraph, labelBoxes,
+ * labelTextBoxes, labelImageWidth, labelImageHeight, connectedShare, timingsMs }`.
  */
-export function analyzeMapImage(rgbaData, width, height) {
+export function analyzeMapImage(rgbaData, width, height, labelImage = null) {
   const startedAt = Date.now();
   const labPlanes = rgbaToLabPlanes(rgbaData, width, height);
   const region = detectMapRegion(labPlanes, width, height);
@@ -83,6 +87,15 @@ export function analyzeMapImage(rgbaData, width, height) {
   const pathGraph = paths.halfWidth === null ? { nodes: [], edges: [] } : vectorizePathMask(paths.mask, width, height, paths.halfWidth);
   const graphDoneAt = Date.now();
   const labelBoxes = findLabelBoxes(paths.labelInk, width, height, region ? region.labelArea : null);
+  const labelTextBoxes =
+    region && labelImage
+      ? detectLabelTextBoxes(
+          labelImage.rgba,
+          labelImage.width,
+          labelImage.height,
+          resampleMask(region.labelArea, width, height, labelImage.width, labelImage.height),
+        )
+      : [];
   return {
     width,
     height,
@@ -91,6 +104,9 @@ export function analyzeMapImage(rgbaData, width, height) {
     halfWidth: paths.halfWidth,
     pathGraph,
     labelBoxes,
+    labelTextBoxes,
+    labelImageWidth: labelImage ? labelImage.width : 0,
+    labelImageHeight: labelImage ? labelImage.height : 0,
     connectedShare: largestComponentShare(pathGraph),
     timingsMs: {
       region: regionDoneAt - startedAt,

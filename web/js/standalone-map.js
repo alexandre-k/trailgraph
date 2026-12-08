@@ -2,9 +2,9 @@
  * Pure assembly of a standalone scan (app without a backend): on-device analysis
  * (`map-analysis.js`) + the VLM plan (`vlm-direct.js`) → a routable GPS graph.
  *
- * 1. POIs: sanitized like the backend (`sanitizeStandalonePois`: guessed lattices, outside the
- *    map artwork or the VLM's `map_bbox`, duplicates), then moved onto the printed label they name
- *    (`placePoisOnLabels`).
+ * 1. POIs: label-strip readings sit on their label box already; whole-image ones are moved onto
+ *    the printed label they name (`placePoisOnLabels`). Both are sanitized like the backend
+ *    (`sanitizeStandalonePois`: guessed lattices, outside the map artwork or `map_bbox`, duplicates).
  * 2. Paths: the CV path graph (kept inside `map_bbox` when no park region was found), plus VLM
  *    traces where the CV found nothing (`mergeVlmTraces`).
  * 3. `buildStandaloneGraph`: GPS edges with `length_m` / `grade` / `step_free`, POIs snapped onto
@@ -74,6 +74,8 @@ export function assembleStandaloneMap({ analysis, vlmPlan, transform, uploadWidt
       mapBbox: Boolean(mapArea.mapBbox),
       pathSource: analysis.pathSource,
       connectedShare: analysis.connectedShare,
+      poiSource: vlmPlan ? vlmPlan.poiSource || "whole_image" : "none",
+      labelsDetected: vlmPlan && vlmPlan.labelsDetected ? vlmPlan.labelsDetected : 0,
       poisFromVlm: vlmPlan ? vlmPlan.pois.length : 0,
       removed: sanitized.report,
       poisOnLabels: placedPois.filter((poi) => poi.placement === "label").length,
