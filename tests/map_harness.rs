@@ -13,7 +13,8 @@ use trailgraph::merge::{merge_graph, MergeParams, MergedGraph};
 use trailgraph::plan::{load_plan_fixture, VlmPlan};
 use trailgraph::solve::{solve, EdgeProvenance, SolveParams, SolvedGraph};
 use trailgraph::style::{self, Difficulty, EdgeKind, Legend};
-use trailgraph::trace::{trace, TraceInput, TraceParams};
+use trailgraph::ski_runs::SkiBadgeKind;
+use trailgraph::trace::{trace_evidence, TraceParams};
 use trailgraph::{haversine, pixel_to_gps};
 
 const FIXTURE_DIR: &str = "tests/fixtures";
@@ -360,23 +361,7 @@ fn run_visual_path_and_fixture_harness() {
                 ..Default::default()
             },
         );
-        let max_side = w.max(h) as f32;
-        let traced = trace(
-            &TraceInput {
-                w,
-                h,
-                centerline: &evidence.centerline,
-                road_like: &evidence.road_like,
-                text: &evidence.text,
-                outside: &evidence.excluded,
-            },
-            &TraceParams {
-                min_component_px: 24,
-                spur_len: (max_side / 60.0).max(8.0),
-                min_island_len: (max_side / 28.0).max(12.0),
-                ..Default::default()
-            },
-        );
+        let traced = trace_evidence(&evidence, &TraceParams::for_work_image(w, h));
         let legend = plan.to_style_legend().or_else(|| {
             (evidence.resolved_mode == ExtractionMode::Ski).then(Legend::ski_convention)
         });
@@ -481,16 +466,19 @@ fn run_visual_path_and_fixture_harness() {
                 .iter()
                 .filter(|s| s.kind == EdgeKind::Course && s.difficulty == Difficulty::Expert)
                 .count();
+            let badges = evidence.ski_runs.as_ref().map(|runs| runs.badges.clone()).unwrap_or_default();
+            let station_badges = badges.iter().filter(|badge| badge.kind == SkiBadgeKind::LiftStation).count();
+            let course_badges = badges.len() - station_badges;
             println!(
-                "   hakuba_ski breakdown: lifts={lift_edges}, beginner={beginner_edges}, intermediate={intermediate_edges}, expert={expert_edges}, pine_suppressed={tree_pct:.1}%"
+                "   hakuba_ski breakdown: lifts={lift_edges}, beginner={beginner_edges}, intermediate={intermediate_edges}, expert={expert_edges}, course_badges={course_badges}, lift_stations={station_badges}"
             );
-            assert!(lift_edges >= 1, "expected dashed orange lift edges on hakuba_ski");
-            assert!(beginner_edges >= 1, "expected green beginner runs on hakuba_ski");
-            assert!(
-                intermediate_edges >= 1,
-                "expected red/blue intermediate runs on hakuba_ski"
-            );
-            assert!(expert_edges >= 1, "expected black expert runs on hakuba_ski");
+            // `ski_runs` levels by colour: green / red / black runs, orange dashed lifts.
+            assert!(lift_edges >= 6, "expected the dashed orange lifts E–K on hakuba_ski");
+            assert!(beginner_edges >= 10, "expected green beginner runs on hakuba_ski");
+            assert!(intermediate_edges >= 4, "expected red intermediate runs on hakuba_ski");
+            assert!(expert_edges >= 8, "expected black advanced runs on hakuba_ski");
+            assert!(course_badges >= 10, "expected numbered course badges on hakuba_ski, found {course_badges}");
+            assert!(station_badges >= 5, "expected lettered lift station boxes on hakuba_ski, found {station_badges}");
         }
 
         // Persist to RelateDB & verify Cypher SNAPPED_TO + route lookup

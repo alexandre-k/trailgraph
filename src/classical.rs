@@ -1,5 +1,6 @@
 //! `classical.rs` — model-free pixel evidence for `trace`: multi-scale CIE Lab
-//! Hessian ridge detection plus ski-map ribbon/lift/pine-texture awareness.
+//! Hessian ridge detection; on ski maps the colour-classified runs, lifts and badges of
+//! `ski_runs`, on park signboards the walkways of `park_paths`, replace it.
 //!
 //! Outputs `Evidence` buffers (`centerline`, `road_like`, `text`, `tree`,
 //! `excluded`, `lift_mask`, `lab`, `bg`) consumed by `trace`, `style`, and `solve`.
@@ -9,7 +10,7 @@ use std::f32::consts::PI;
 use crate::band::{extract_ink_bands, BandParams};
 use crate::map_region::{detect_map_region, MapRegion, MapRegionParams};
 use crate::park_paths::{extract_park_paths, ParkPathParams};
-use crate::trace::chamfer_edt;
+use crate::ski_runs::{extract_ski_runs, SkiRunParams, SkiRuns};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExtractionMode {
@@ -56,6 +57,8 @@ pub struct EvidenceParams {
     pub enable_park_paths: bool,
     pub map_region: MapRegionParams,
     pub park_paths: ParkPathParams,
+    /// Ski maps: run / lift / badge extraction (`ski_runs`), which replaces ridge evidence.
+    pub ski_runs: SkiRunParams,
 }
 
 impl Default for EvidenceParams {
@@ -81,6 +84,7 @@ impl Default for EvidenceParams {
             enable_park_paths: true,
             map_region: MapRegionParams::default(),
             park_paths: ParkPathParams::default(),
+            ski_runs: SkiRunParams::default(),
         }
     }
 }
@@ -95,10 +99,13 @@ pub struct Evidence {
     pub tree: Vec<bool>,
     /// `outside || tree`: the mask to hand to `TraceInput::outside`.
     pub excluded: Vec<bool>,
-    /// Consolidated dashed lift mask (used by `style` and `solve`).
+    /// Consolidated dashed lift mask (used by `style` and `solve`; traced on its own by
+    /// `trace::trace_evidence`, so lifts meet runs only at their ends).
     pub lift_mask: Vec<bool>,
-    /// Wide colored slope/ribbon interior mask (used by `solve` to bridge entering runs).
+    /// Ski run interior (lines and wide bands), used by `solve` to bridge entering runs.
     pub ribbon_mask: Vec<bool>,
+    /// Ski maps: runs with their level per pixel, lifts, labels and course badges.
+    pub ski_runs: Option<SkiRuns>,
     /// Road/trail band pixels from `band::extract_ink_bands` (empty-false on ski maps).
     pub band_mask: Vec<bool>,
     /// Map artwork on a photographed park signboard, when one was detected.
@@ -287,71 +294,6 @@ fn dilate3(m: &[f32], w: usize, h: usize) -> Vec<f32> {
     o
 }
 
-fn dilate_bool_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
-    let mut result = vec![false; width * height];
-    let radius_sq = radius * radius;
-    for y in 0..height as i32 {
-        for x in 0..width as i32 {
-            if !mask[y as usize * width + x as usize] {
-                continue;
-            }
-            for dy in -radius..=radius {
-                let ny = y + dy;
-                if ny < 0 || ny >= height as i32 {
-                    continue;
-                }
-                for dx in -radius..=radius {
-                    if dx * dx + dy * dy > radius_sq {
-                        continue;
-                    }
-                    let nx = x + dx;
-                    if nx >= 0 && nx < width as i32 {
-                        result[ny as usize * width + nx as usize] = true;
-                    }
-                }
-            }
-        }
-    }
-    result
-}
-
-fn erode_bool_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
-    let mut result = vec![false; width * height];
-    let radius_sq = radius * radius;
-    for y in 0..height as i32 {
-        for x in 0..width as i32 {
-            if !mask[y as usize * width + x as usize] {
-                continue;
-            }
-            let mut all_set = true;
-            'outer: for dy in -radius..=radius {
-                let ny = y + dy;
-                if ny < 0 || ny >= height as i32 {
-                    all_set = false;
-                    break;
-                }
-                for dx in -radius..=radius {
-                    if dx * dx + dy * dy > radius_sq {
-                        continue;
-                    }
-                    let nx = x + dx;
-                    if nx < 0 || nx >= width as i32 || !mask[ny as usize * width + nx as usize] {
-                        all_set = false;
-                        break 'outer;
-                    }
-                }
-            }
-            result[y as usize * width + x as usize] = all_set;
-        }
-    }
-    result
-}
-
-fn close_bool_disk(mask: &[bool], width: usize, height: usize, radius: i32) -> Vec<bool> {
-    let dilated = dilate_bool_disk(mask, width, height, radius);
-    erode_bool_disk(&dilated, width, height, radius)
-}
-
 /// Detect whether an image has the visual signature of a ski resort map:
 /// bright snow background + cool pine/shadow texture + vivid trail/lift ink.
 pub fn detect_ski_map(lab: &[[f32; 3]], outside: &[bool]) -> bool {
@@ -389,364 +331,6 @@ pub fn detect_ski_map(lab: &[[f32; 3]], outside: &[bool]) -> bool {
     let vivid_fraction = vivid_trail_count as f32 / inside_count as f32;
     let cool_fraction = cool_shadow_count as f32 / inside_count as f32;
     snow_fraction >= 0.18 && vivid_fraction >= 0.008 && cool_fraction >= 0.03
-}
-
-struct SkiPriors {
-    ribbon_mask: Vec<bool>,
-    ribbon_centerline: Vec<f32>,
-    ribbon_border_suppress: Vec<bool>,
-    lift_mask: Vec<bool>,
-    lift_centerline: Vec<f32>,
-    badge_text_mask: Vec<bool>,
-}
-
-/// Extract ski-specific chromatic priors:
-/// - wide green & blue slope ribbons -> crisp medial centerlines + double-border suppression
-/// - dashed orange lift lines -> consolidated via disk closing, square lift badges suppressed
-/// - compact course number circles -> flagged into `badge_text_mask`
-fn compute_ski_priors(
-    lab: &[[f32; 3]],
-    bg: &[[f32; 3]],
-    outside: &[bool],
-    width: usize,
-    height: usize,
-) -> SkiPriors {
-    let pixel_count = width * height;
-    let max_side = width.max(height) as f32;
-    let mut green_mask = vec![false; pixel_count];
-    let mut blue_mask = vec![false; pixel_count];
-    let mut orange_mask = vec![false; pixel_count];
-    let mut badge_text_mask = vec![false; pixel_count];
-
-    for pixel_index in 0..pixel_count {
-        if outside[pixel_index] {
-            continue;
-        }
-        let color = lab[pixel_index];
-        let chroma = lab_chroma(color);
-        let hue = lab_hue_deg(color);
-        let delta_bg = lab_delta_e(color, bg[pixel_index]);
-
-        if chroma > 28.0 && (92.0..175.0).contains(&hue) {
-            green_mask[pixel_index] = true;
-        } else if chroma > 30.0
-            && (190.0..272.0).contains(&hue)
-            && color[0] > 35.0
-            && color[1] <= 10.0
-        {
-            blue_mask[pixel_index] = true;
-        } else if chroma > 32.0 && (32.0..82.0).contains(&hue) && delta_bg > 18.0 {
-            orange_mask[pixel_index] = true;
-        }
-    }
-
-    let mut ribbon_mask = vec![false; pixel_count];
-    let mut ribbon_centerline = vec![0.0f32; pixel_count];
-    let mut ribbon_border_suppress = vec![false; pixel_count];
-
-    // Process wide green and blue ski slope ribbons independently so they never merge borders.
-    for band_mask in [&mut green_mask, &mut blue_mask] {
-        let band_components = components(band_mask, width, height);
-        let mut wide_band_mask = vec![false; pixel_count];
-        for (pixels, bbox) in band_components {
-            let bbox_w = bbox[2] - bbox[0] + 1;
-            let bbox_h = bbox[3] - bbox[1] + 1;
-            let span = bbox_w.max(bbox_h) as f32;
-            let fill_ratio = pixels.len() as f32 / (bbox_w * bbox_h) as f32;
-            let is_compact_badge =
-                span < 0.062 * max_side && fill_ratio > 0.45 && pixels.len() >= 25;
-            if is_compact_badge {
-                for &pixel_index in &pixels {
-                    band_mask[pixel_index] = false;
-                    badge_text_mask[pixel_index] = true;
-                }
-                continue;
-            }
-            if pixels.len() >= 18 {
-                for &pixel_index in &pixels {
-                    ribbon_mask[pixel_index] = true;
-                    wide_band_mask[pixel_index] = true;
-                }
-            }
-        }
-
-        // Compute EDT inside this color band: only wide ribbons (max EDT >= 12 chamfer units ~ 4px half-width)
-        // have border double-ridges that need suppression and medial-spine injection.
-        let band_edt = chamfer_edt(&wide_band_mask, width, height);
-        let mut local_max_edt = vec![0u32; pixel_count];
-        for y in 0..height {
-            for x in 0..width {
-                let center_index = y * width + x;
-                if band_edt[center_index] == 0 {
-                    continue;
-                }
-                let mut best = band_edt[center_index];
-                for dy in -3i32..=3 {
-                    let ny = y as i32 + dy;
-                    if ny < 0 || ny >= height as i32 {
-                        continue;
-                    }
-                    for dx in -3i32..=3 {
-                        let nx = x as i32 + dx;
-                        if nx >= 0 && nx < width as i32 {
-                            best = best.max(band_edt[ny as usize * width + nx as usize]);
-                        }
-                    }
-                }
-                local_max_edt[center_index] = best;
-            }
-        }
-
-        for pixel_index in 0..pixel_count {
-            let dist = band_edt[pixel_index];
-            let local_peak = local_max_edt[pixel_index];
-            // Wide ribbon: half-width >= 4 px (chamfer >= 12).
-            if local_peak >= 12 {
-                // Suppress the two parallel outer edge ridges near the ribbon boundary.
-                if dist <= 6 {
-                    ribbon_border_suppress[pixel_index] = true;
-                }
-                // Inject medial centerline along the spine of the wide slope ribbon.
-                let ratio = dist as f32 / local_peak.max(1) as f32;
-                if ratio >= 0.72 {
-                    let score = (0.68 + 0.30 * ratio).clamp(0.0, 0.98);
-                    ribbon_centerline[pixel_index] = ribbon_centerline[pixel_index].max(score);
-                }
-            }
-        }
-
-        // Also suppress border ridges up to 2 px outside wide ribbons where snow meets slope.
-        for y in 0..height {
-            for x in 0..width {
-                let pixel_index = y * width + x;
-                if band_edt[pixel_index] > 0 {
-                    continue;
-                }
-                let mut touches_wide = false;
-                for dy in -2i32..=2 {
-                    let ny = y as i32 + dy;
-                    if ny < 0 || ny >= height as i32 {
-                        continue;
-                    }
-                    for dx in -2i32..=2 {
-                        let nx = x as i32 + dx;
-                        if nx >= 0 && nx < width as i32 {
-                            let neighbor = ny as usize * width + nx as usize;
-                            if local_max_edt[neighbor] >= 12 {
-                                touches_wide = true;
-                            }
-                        }
-                    }
-                }
-                if touches_wide {
-                    ribbon_border_suppress[pixel_index] = true;
-                }
-            }
-        }
-    }
-
-    // Remove compact square orange lift badges (E, F, G, H, J, K) BEFORE closing dashed lift lines.
-    let raw_orange_edt = chamfer_edt(&orange_mask, width, height);
-    for (pixels, bbox) in components(&orange_mask, width, height) {
-        let bbox_w = bbox[2] - bbox[0] + 1;
-        let bbox_h = bbox[3] - bbox[1] + 1;
-        let span = bbox_w.max(bbox_h) as f32;
-        let min_span = bbox_w.min(bbox_h) as f32;
-        let fill_ratio = pixels.len() as f32 / (bbox_w * bbox_h) as f32;
-        let max_edt = pixels
-            .iter()
-            .map(|&pixel_index| raw_orange_edt[pixel_index])
-            .max()
-            .unwrap_or(0);
-        // Badges are ~16-32 px compact squares (`fill > 0.44`, `min_span >= 10`) vs dashes (`<= 7 px` thick).
-        if span < 0.075 * max_side && min_span >= 10.0 && fill_ratio > 0.42 && max_edt >= 7 {
-            for &pixel_index in &pixels {
-                orange_mask[pixel_index] = false;
-                badge_text_mask[pixel_index] = true;
-            }
-        }
-    }
-
-    // Morphologically close remaining orange pixels (radius 5) to bridge dash gaps in lift lines.
-    let closed_orange = close_bool_disk(&orange_mask, width, height, 5);
-    let mut lift_mask = vec![false; pixel_count];
-    let mut lift_centerline = vec![0.0f32; pixel_count];
-
-    for (pixels, bbox) in components(&closed_orange, width, height) {
-        let bbox_w = bbox[2] - bbox[0] + 1;
-        let bbox_h = bbox[3] - bbox[1] + 1;
-        let span = bbox_w.max(bbox_h) as f32;
-        // Keep genuine linear lift runs (exclude stray tiny orange dots / terminal roof spots).
-        if span >= 0.045 * max_side && pixels.len() >= 35 {
-            for &pixel_index in &pixels {
-                lift_mask[pixel_index] = true;
-            }
-        }
-    }
-
-    let lift_edt = chamfer_edt(&lift_mask, width, height);
-    for pixel_index in 0..pixel_count {
-        if lift_mask[pixel_index] {
-            let strength = if lift_edt[pixel_index] >= 3 {
-                0.92
-            } else {
-                0.55
-            };
-            lift_centerline[pixel_index] = strength;
-        }
-    }
-
-    // Dark legend/station banner boxes (very dark rectangle containing bright white text glyphs).
-    let dark_mask: Vec<bool> = (0..pixel_count)
-        .map(|pixel_index| {
-            !outside[pixel_index]
-                && !ribbon_mask[pixel_index]
-                && !lift_mask[pixel_index]
-                && lab[pixel_index][0] < 28.0
-                && lab_chroma(lab[pixel_index]) < 22.0
-        })
-        .collect();
-    for (pixels, bbox) in components(&dark_mask, width, height) {
-        let bbox_w = bbox[2] - bbox[0] + 1;
-        let bbox_h = bbox[3] - bbox[1] + 1;
-        let bbox_area = (bbox_w * bbox_h).max(1) as f32;
-        let fill_ratio = pixels.len() as f32 / bbox_area;
-        // Legend / amenity boxes are wide horizontal rectangular strips filled with icons/text.
-        if bbox_w >= 26 && bbox_h >= 12 && fill_ratio >= 0.38 && bbox_w <= width / 2 {
-            let mut has_bright_glyphs = 0usize;
-            for y in bbox[1]..=bbox[3] {
-                for x in bbox[0]..=bbox[2] {
-                    if lab[y * width + x][0] > 72.0 {
-                        has_bright_glyphs += 1;
-                    }
-                }
-            }
-            if has_bright_glyphs >= 15 {
-                for y in bbox[1].saturating_sub(2)..=(bbox[3] + 2).min(height - 1) {
-                    for x in bbox[0].saturating_sub(2)..=(bbox[2] + 2).min(width - 1) {
-                        badge_text_mask[y * width + x] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    SkiPriors {
-        ribbon_mask,
-        ribbon_centerline,
-        ribbon_border_suppress,
-        lift_mask,
-        lift_centerline,
-        badge_text_mask,
-    }
-}
-
-/// Detect snowy pine forest regions in ski maps: high local lightness variance
-/// interleaved with cool blue-grey shadows, high ridge density, and low orientation
-/// coherence, while protecting actual colored slope ribbons, lifts, and clean curves.
-fn detect_snowy_pine_trees(
-    lab: &[[f32; 3]],
-    nms: &[f32],
-    theta: &[f32],
-    outside: &[bool],
-    protected: &[bool],
-    weak_thr: f32,
-    width: usize,
-    height: usize,
-    params: &EvidenceParams,
-) -> Vec<bool> {
-    let pixel_count = width * height;
-    let mut lum_mean: Vec<f32> = lab.iter().map(|c| c[0]).collect();
-    let mut lum_sq_mean: Vec<f32> = lab.iter().map(|c| c[0] * c[0]).collect();
-    let mut b_mean: Vec<f32> = lab.iter().map(|c| c[2]).collect();
-    let mut cool_shadow_frac: Vec<f32> = lab
-        .iter()
-        .map(|c| {
-            let chroma = lab_chroma(*c);
-            if c[2] < -4.0 && c[0] < 68.0 && chroma < 38.0 {
-                1.0
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let mut snow_frac: Vec<f32> = lab
-        .iter()
-        .map(|c| {
-            if c[0] > 80.0 && lab_chroma(*c) < 18.0 {
-                1.0
-            } else {
-                0.0
-            }
-        })
-        .collect();
-
-    let texture_radius = params.tree_radius.max(6);
-    for buffer in [
-        &mut lum_mean,
-        &mut lum_sq_mean,
-        &mut b_mean,
-        &mut cool_shadow_frac,
-        &mut snow_frac,
-    ] {
-        box_blur(buffer, width, height, texture_radius);
-    }
-
-    let pine_ridge_thr = weak_thr * 0.65;
-    let weak_binary: Vec<f32> = nms
-        .iter()
-        .map(|&strength| if strength >= pine_ridge_thr { 1.0 } else { 0.0 })
-        .collect();
-    let mut ridge_density = dilate3(&weak_binary, width, height);
-    let mut cos2_sum = vec![0f32; pixel_count];
-    let mut sin2_sum = vec![0f32; pixel_count];
-    let mut weight_sum = vec![0f32; pixel_count];
-    for pixel_index in 0..pixel_count {
-        if nms[pixel_index] >= pine_ridge_thr {
-            cos2_sum[pixel_index] = nms[pixel_index] * (2.0 * theta[pixel_index]).cos();
-            sin2_sum[pixel_index] = nms[pixel_index] * (2.0 * theta[pixel_index]).sin();
-            weight_sum[pixel_index] = nms[pixel_index];
-        }
-    }
-    for buffer in [&mut ridge_density, &mut cos2_sum, &mut sin2_sum, &mut weight_sum] {
-        box_blur(buffer, width, height, texture_radius);
-    }
-
-    let raw_trees: Vec<bool> = (0..pixel_count)
-        .map(|pixel_index| {
-            if outside[pixel_index] || protected[pixel_index] {
-                return false;
-            }
-            let variance_lum =
-                (lum_sq_mean[pixel_index] - lum_mean[pixel_index] * lum_mean[pixel_index]).max(0.0);
-            let std_lum = variance_lum.sqrt();
-            let coherence = if weight_sum[pixel_index] > 1e-6 {
-                cos2_sum[pixel_index].hypot(sin2_sum[pixel_index]) / weight_sum[pixel_index]
-            } else {
-                1.0
-            };
-            let is_cool_foliage = b_mean[pixel_index] < -2.0
-                && cool_shadow_frac[pixel_index] >= 0.12
-                && snow_frac[pixel_index] >= 0.04;
-            is_cool_foliage
-                && std_lum >= 8.0
-                && ridge_density[pixel_index] >= 0.025
-                && coherence < params.tree_coherence.max(0.72)
-        })
-        .collect();
-
-    let min_dim = (params.tree_min_dim * width.max(height) as f32).max(8.0) as usize;
-    let mut tree_mask = vec![false; pixel_count];
-    for (pixels, bbox) in components(&raw_trees, width, height) {
-        if (bbox[2] - bbox[0]).min(bbox[3] - bbox[1]) >= min_dim {
-            for pixel_index in pixels {
-                if !protected[pixel_index] {
-                    tree_mask[pixel_index] = true;
-                }
-            }
-        }
-    }
-    tree_mask
 }
 
 pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidenceParams) -> Evidence {
@@ -792,7 +376,7 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
     }
     let bg: Vec<[f32; 3]> = (0..n).map(|i| [bgc[0][i], bgc[1][i], bgc[2][i]]).collect();
 
-    let ski_priors = is_ski.then(|| compute_ski_priors(&lab, &bg, outside, w, h));
+    let ski_runs = is_ski.then(|| extract_ski_runs(&lab, outside, w, h, &p.ski_runs));
 
     // ---- multi-scale ridge strength + normal direction
     let mut best = vec![0f32; n];
@@ -884,13 +468,7 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
 
     // ---- tree / texture mask
     let mut tree = vec![false; n];
-    if is_ski {
-        let priors = ski_priors.as_ref().unwrap();
-        let protected: Vec<bool> = (0..n)
-            .map(|i| priors.ribbon_mask[i] || priors.lift_mask[i])
-            .collect();
-        tree = detect_snowy_pine_trees(&lab, &nms, &bth, outside, &protected, weak, w, h, p);
-    } else if p.enable_tree_mask {
+    if !is_ski && p.enable_tree_mask {
         let mut dens: Vec<f32> = nms
             .iter()
             .map(|&s| if s >= weak { 1.0 } else { 0.0 })
@@ -925,15 +503,7 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
     }
 
     // ---- text mask: small glyph-like components of the strong ridge set, dilated
-    let mut strong_mask: Vec<bool> = (0..n).map(|i| nms[i] >= strong && !tree[i]).collect();
-    if let Some(priors) = &ski_priors {
-        // Consolidated orange lifts and wide ribbons are protected from being flagged as glyphs.
-        for i in 0..n {
-            if priors.lift_mask[i] || priors.ribbon_mask[i] {
-                strong_mask[i] = false;
-            }
-        }
-    }
+    let strong_mask: Vec<bool> = (0..n).map(|i| nms[i] >= strong && !tree[i]).collect();
     let lim = (p.glyph_max_frac * w.max(h) as f32) as usize;
     let mut glyph = vec![0f32; n];
     let mut cen = vec![0f32; n];
@@ -954,16 +524,6 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
     let mut text: Vec<bool> = (0..n)
         .map(|i| g[i] > 0.0 && cen[i] * area >= p.text_cluster_min)
         .collect();
-    if let Some(priors) = &ski_priors {
-        for i in 0..n {
-            if priors.badge_text_mask[i] {
-                text[i] = true;
-            }
-            if priors.lift_mask[i] || priors.ribbon_centerline[i] >= 0.65 {
-                text[i] = false;
-            }
-        }
-    }
 
     // ---- outputs for trace
     let near: Vec<f32> = nms.iter().map(|&s| if s >= weak { s } else { 0.0 }).collect();
@@ -978,34 +538,17 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
         })
         .collect();
 
-    let mut lift_mask = vec![false; n];
-    if let Some(priors) = &ski_priors {
-        lift_mask = priors.lift_mask.clone();
-        for i in 0..n {
-            if priors.badge_text_mask[i] {
-                centerline[i] *= 0.25;
-                continue;
+    // ---- ski maps: colour-classified runs replace ridge evidence; lifts are kept apart
+    let lift_mask = match &ski_runs {
+        Some(runs) => {
+            for i in 0..n {
+                centerline[i] = if runs.run_mask[i] { 1.0 } else { 0.0 };
+                text[i] = runs.label_mask[i];
             }
-            // Suppress outer border double-ridges along wide green/blue slopes, while preserving
-            // non-ribbon crossing strokes (red, orange, or black runs entering the slope).
-            if priors.ribbon_border_suppress[i] && priors.ribbon_centerline[i] < 0.5 {
-                let hue = lab_hue_deg(lab[i]);
-                let chroma = lab_chroma(lab[i]);
-                let is_crossing_ink = (chroma > 22.0 && !(88.0..280.0).contains(&hue))
-                    || (lab[i][0] < 38.0 && chroma < 20.0);
-                if !is_crossing_ink {
-                    centerline[i] *= 0.15;
-                }
-            }
-            // Inject crisp medial spine for wide slopes and consolidated dashed orange lifts.
-            if priors.ribbon_centerline[i] > 0.0 {
-                centerline[i] = centerline[i].max(priors.ribbon_centerline[i]);
-            }
-            if priors.lift_centerline[i] > 0.0 {
-                centerline[i] = centerline[i].max(priors.lift_centerline[i]);
-            }
+            runs.lift_mask.clone()
         }
-    }
+        None => vec![false; n],
+    };
 
     // ---- park walkways replace ridge and band evidence inside a detected park map
     let park_paths = map_region
@@ -1044,11 +587,8 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
             if band_mask[i] || park_path_mask[i] {
                 return 1.0;
             }
-            if let Some(priors) = &ski_priors {
-                if priors.badge_text_mask[i] {
-                    return 0.25;
-                }
-                if priors.ribbon_centerline[i] >= 0.65 || priors.lift_mask[i] {
+            if let Some(runs) = &ski_runs {
+                if runs.run_mask[i] || runs.lift_mask[i] {
                     return 1.0;
                 }
             }
@@ -1059,10 +599,12 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
             }
         })
         .collect();
-    let excluded: Vec<bool> = (0..n).map(|i| outside[i] || tree[i]).collect();
-    let ribbon_mask = ski_priors
+    let excluded: Vec<bool> = (0..n)
+        .map(|i| outside[i] || tree[i] || ski_runs.as_ref().is_some_and(|runs| runs.boundary_mask[i]))
+        .collect();
+    let ribbon_mask = ski_runs
         .as_ref()
-        .map(|priors| priors.ribbon_mask.clone())
+        .map(|runs| runs.run_mask.clone())
         .unwrap_or_else(|| vec![false; n]);
 
     Evidence {
@@ -1075,6 +617,7 @@ pub fn compute(rgb: &[u8], w: usize, h: usize, outside: &[bool], p: &EvidencePar
         excluded,
         lift_mask,
         ribbon_mask,
+        ski_runs,
         band_mask,
         map_region,
         park_path_mask,

@@ -1296,6 +1296,7 @@ mod tests {
             excluded: vec![false; pixel_count],
             lift_mask: vec![false; pixel_count],
             ribbon_mask: vec![false; pixel_count],
+            ski_runs: None,
             band_mask: vec![false; pixel_count],
             map_region: None,
             park_path_mask: vec![false; pixel_count],

@@ -20,6 +20,7 @@
 //!   6. smooth + RDP-simplify polylines, extend dead ends by half the stroke width
 //!      (a medial axis stops one radius short of the true end)
 
+use crate::classical::Evidence;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -66,6 +67,59 @@ impl Default for TraceParams {
             tangent_len: 12.0,
         }
     }
+}
+
+impl TraceParams {
+    /// Parameters for a work image of `width × height` px: spurs and islands scale with it.
+    pub fn for_work_image(width: usize, height: usize) -> Self {
+        let max_side = width.max(height) as f32;
+        Self {
+            min_component_px: 24,
+            spur_len: (max_side / 60.0).max(8.0),
+            min_island_len: (max_side / 28.0).max(12.0),
+            ..Default::default()
+        }
+    }
+}
+
+/// Trace the path network of `evidence`. On ski maps the lifts are traced on their own and
+/// appended, so a lift that crosses a run is not joined to it there (lifts board and leave at
+/// their ends; `solve` connects those ends to the runs).
+pub fn trace_evidence(evidence: &Evidence, params: &TraceParams) -> TraceGraph {
+    let mut graph = trace(
+        &TraceInput {
+            w: evidence.w,
+            h: evidence.h,
+            centerline: &evidence.centerline,
+            road_like: &evidence.road_like,
+            text: &evidence.text,
+            outside: &evidence.excluded,
+        },
+        params,
+    );
+    if evidence.ski_runs.is_some() {
+        let pixel_count = evidence.w * evidence.h;
+        let lift_centerline: Vec<f32> = evidence.lift_mask.iter().map(|&is_lift| if is_lift { 1.0 } else { 0.0 }).collect();
+        let lifts = trace(
+            &TraceInput {
+                w: evidence.w,
+                h: evidence.h,
+                centerline: &lift_centerline,
+                road_like: &vec![1.0; pixel_count],
+                text: &vec![false; pixel_count],
+                outside: &evidence.excluded,
+            },
+            params,
+        );
+        let node_offset = graph.nodes.len() as u32;
+        graph.nodes.extend(lifts.nodes);
+        graph.edges.extend(lifts.edges.into_iter().map(|mut edge| {
+            edge.a += node_offset;
+            edge.b += node_offset;
+            edge
+        }));
+    }
+    graph
 }
 
 pub struct TraceInput<'a> {

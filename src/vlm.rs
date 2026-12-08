@@ -9,7 +9,7 @@ use crate::graph::Extraction;
 use crate::plan::{plan_map_with_fallback, PlanOptions};
 use crate::solve::{solve, SolveParams};
 use crate::style::{self, Legend};
-use crate::trace::{trace, TraceInput, TraceParams};
+use crate::trace::{trace_evidence, TraceParams};
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use std::collections::{HashMap, HashSet};
@@ -108,23 +108,7 @@ pub async fn call_vlm(
             ..Default::default()
         },
     );
-    let max_side = raster_width.max(raster_height) as f32;
-    let traced = trace(
-        &TraceInput {
-            w: raster_width,
-            h: raster_height,
-            centerline: &evidence.centerline,
-            road_like: &evidence.road_like,
-            text: &evidence.text,
-            outside: &evidence.excluded,
-        },
-        &TraceParams {
-            min_component_px: 24,
-            spur_len: (max_side / 60.0).max(8.0),
-            min_island_len: (max_side / 28.0).max(12.0),
-            ..Default::default()
-        },
-    );
+    let traced = trace_evidence(&evidence, &TraceParams::for_work_image(raster_width, raster_height));
     let legend = plan_legend.or_else(|| {
         (evidence.resolved_mode == ExtractionMode::Ski).then(Legend::ski_convention)
     });

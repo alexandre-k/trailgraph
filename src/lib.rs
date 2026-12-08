@@ -14,6 +14,7 @@ pub mod park_paths;
 pub mod plan;
 #[cfg(feature = "server")]
 pub mod server;
+pub mod ski_runs;
 pub mod solve;
 pub mod style;
 pub mod trace;
@@ -35,7 +36,7 @@ pub use plan::VlmStages;
 use serde::{Deserialize, Serialize};
 use solve::{solve, SolveParams, SolvedGraph};
 use style::Legend;
-use trace::{trace, TraceInput, TraceParams};
+use trace::{trace_evidence, TraceParams};
 
 #[derive(Clone, Debug)]
 pub struct ProcessMapRequest {
@@ -390,7 +391,7 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
     };
     let poi_planning = plan_map_pois(&rgb_image, &decoded_image, &plan_options).await;
     drop(decoded_image);
-    let plan_outcome = poi_planning.outcome;
+    let mut plan_outcome = poi_planning.outcome;
 
     let requested_mode = plan_outcome
         .plan
@@ -444,6 +445,7 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
     let map_bbox = plan_outcome.plan.map_bbox;
     let plan_legend = plan_outcome.plan.to_style_legend();
     let solved_and_mode = tokio::task::spawn_blocking(move || {
+        let rgb_image = rgb_image;
         let mut outside = vec![false; work_width * work_height];
         if let Some([xmin, ymin, xmax, ymax]) = map_bbox {
             let bx0 = (xmin * work_width as f64).floor().max(0.0) as usize;
@@ -470,35 +472,23 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
             &outside,
             &evidence_params,
         );
-        let max_side = work_width.max(work_height) as f32;
-        let trace_params = TraceParams {
-            min_component_px: 24,
-            spur_len: (max_side / 60.0).max(8.0),
-            min_island_len: (max_side / 28.0).max(12.0),
-            ..Default::default()
-        };
-        let traced = trace(
-            &TraceInput {
-                w: work_width,
-                h: work_height,
-                centerline: &evidence.centerline,
-                road_like: &evidence.road_like,
-                text: &evidence.text,
-                outside: &evidence.excluded,
-            },
-            &trace_params,
-        );
+        let traced = trace_evidence(&evidence, &TraceParams::for_work_image(work_width, work_height));
         let active_legend = plan_legend.or_else(|| {
             (evidence.resolved_mode == ExtractionMode::Ski).then(Legend::ski_convention)
         });
         let styles = style::classify(&traced, &evidence, active_legend.as_ref());
         let solved: SolvedGraph = solve(&traced, &styles, &evidence, &SolveParams::for_evidence(&evidence));
-        (solved, evidence.resolved_mode)
+        let ski_badges = evidence.ski_runs.map(|runs| runs.badges).unwrap_or_default();
+        (solved, evidence.resolved_mode, ski_badges, rgb_image)
     })
     .await
     .map_err(|error| format!("CV pipeline task failed: {error}"))?;
 
-    let (solved, resolved_mode) = solved_and_mode;
+    let (solved, resolved_mode, ski_badges, rgb_image) = solved_and_mode;
+    if !ski_badges.is_empty() {
+        add_ski_badge_pois(&mut plan_outcome, &ski_badges, &rgb_image, &plan_options).await;
+    }
+    drop(rgb_image);
     let mut merge_params = MergeParams::for_image_dimensions(work_width, work_height);
     if let Some(custom_snap) = request.snap_threshold_px.filter(|val| *val > 0.0) {
         merge_params.snap_threshold_px = custom_snap;
@@ -543,6 +533,42 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         component_count: solved.component_count,
         work_jpeg_bytes,
     })
+}
+
+/// Add a POI for every ski badge (course numbers and lift stations), replacing whole-image
+/// VLM POIs at the same place. Badge texts are read through label strips when the VLM
+/// answered the planning request; otherwise the POIs are named by level.
+async fn add_ski_badge_pois(
+    plan_outcome: &mut PlanOutcome,
+    badges: &[ski_runs::SkiBadge],
+    work_image: &image::RgbImage,
+    plan_options: &PlanOptions,
+) {
+    let (width, height) = (work_image.width() as usize, work_image.height() as usize);
+    let can_read = plan_outcome.status == PlanSource::Live && plan_options.vlm_stages.pois;
+    let readings = if can_read {
+        let boxes: Vec<map_labels::LabelBox> = badges.iter().map(ski_runs::SkiBadge::label_box).collect();
+        match map_labels::read_ski_badges(work_image, &boxes, plan_options).await {
+            Ok(readings) => {
+                let read_count = readings.iter().filter(|reading| reading.is_some()).count();
+                plan_outcome.detail.push_str(&format!("; read {read_count} of {} ski badges", badges.len()));
+                readings
+            }
+            Err(error) => {
+                plan_outcome.detail.push_str(&format!("; ski badges not read: {error}"));
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    ski_runs::drop_pois_on_badges(&mut plan_outcome.plan.pois, badges, &readings, width, height);
+    let course_count = badges.iter().filter(|badge| matches!(badge.kind, ski_runs::SkiBadgeKind::Course(_))).count();
+    plan_outcome.plan.pois.extend(ski_runs::badge_pois(badges, &readings, width, height));
+    plan_outcome.detail.push_str(&format!(
+        "; {course_count} ski course badges and {} lift stations",
+        badges.len() - course_count
+    ));
 }
 
 /// Re-run the CV path pipeline (evidence -> trace -> style -> solve -> merge) on a saved

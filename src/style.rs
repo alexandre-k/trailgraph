@@ -2,6 +2,7 @@
 //! the "ink" colour along each traced polyline, its colour family, dashed flag, and —
 //! when a legend says so — what that colour *means* (ski difficulty, lift, ...).
 
+use crate::ski_runs::{majority_level, SkiLevel};
 use crate::classical::{Evidence, ExtractionMode};
 use crate::trace::TraceGraph;
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ pub enum ColorFamily {
     Purple,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Difficulty {
     Beginner,
     Intermediate,
@@ -27,7 +28,7 @@ pub enum Difficulty {
     Unknown,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EdgeKind {
     /// Not classified (non-ski maps, or a colour the legend doesn't mention).
     Plain,
@@ -280,6 +281,24 @@ pub fn classify(g: &TraceGraph, ev: &Evidence, legend: Option<&Legend>) -> Vec<E
                 && kind == EdgeKind::Plain
             {
                 kind = EdgeKind::Lift;
+            }
+
+            let (mut family, mut is_dashed) = (family, is_dashed);
+            // Ski maps: `ski_runs` already classified every run pixel by colour; an edge takes
+            // the majority level along it, and an edge mostly on the lift mask is a lift.
+            if let Some(ski_runs) = &ev.ski_runs {
+                if lift_fraction >= 0.5 {
+                    (kind, difficulty, family, is_dashed) = (EdgeKind::Lift, Difficulty::Unknown, ColorFamily::Orange, true);
+                } else if let Some(level) = majority_level(&ski_runs.run_class, g.w, g.h, &edge.pts) {
+                    kind = EdgeKind::Course;
+                    (difficulty, family) = match level {
+                        SkiLevel::Beginner => (Difficulty::Beginner, ColorFamily::Green),
+                        SkiLevel::Intermediate if family == ColorFamily::Blue => (Difficulty::Intermediate, ColorFamily::Blue),
+                        SkiLevel::Intermediate => (Difficulty::Intermediate, ColorFamily::Red),
+                        SkiLevel::Advanced | SkiLevel::None => (Difficulty::Expert, ColorFamily::Black),
+                    };
+                    is_dashed = false;
+                }
             }
 
             EdgeStyle {

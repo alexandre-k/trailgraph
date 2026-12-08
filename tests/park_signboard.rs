@@ -15,7 +15,7 @@ use trailgraph::map_region::{detect_map_region_rgb, MapRegionParams};
 use trailgraph::plan::{sanitize_plan_pois, VlmPlan, VlmPoi};
 use trailgraph::solve::{solve, SolveParams, SolvedGraph};
 use trailgraph::style;
-use trailgraph::trace::{trace, TraceInput, TraceParams};
+use trailgraph::trace::{trace_evidence, TraceParams};
 
 const BOARD_FIXTURE: &str = "tests/fixtures/gyoda_park_board.jpg";
 const WIDE_BOARD_FIXTURE: &str = "tests/fixtures/gyoda_park_board_wide.jpg";
@@ -37,23 +37,7 @@ fn run_cv_pipeline(rgb: &RgbImage) -> (classical::Evidence, SolvedGraph) {
             ..Default::default()
         },
     );
-    let max_side = width.max(height) as f32;
-    let traced = trace(
-        &TraceInput {
-            w: width,
-            h: height,
-            centerline: &evidence.centerline,
-            road_like: &evidence.road_like,
-            text: &evidence.text,
-            outside: &evidence.excluded,
-        },
-        &TraceParams {
-            min_component_px: 24,
-            spur_len: (max_side / 60.0).max(8.0),
-            min_island_len: (max_side / 28.0).max(12.0),
-            ..Default::default()
-        },
-    );
+    let traced = trace_evidence(&evidence, &TraceParams::for_work_image(width, height));
     let styles = style::classify(&traced, &evidence, None);
     let solved = solve(&traced, &styles, &evidence, &SolveParams::for_evidence(&evidence));
     (evidence, solved)

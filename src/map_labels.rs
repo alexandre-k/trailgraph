@@ -356,6 +356,51 @@ Return ONLY a single valid JSON object with exactly {row_count} entries in row o
     )
 }
 
+/// Prompt for one strip of `row_count` ski map badges (course number circles and lift
+/// letter boxes); same reply format as `build_label_strip_prompt`.
+pub fn build_ski_badge_prompt(row_count: usize) -> String {
+    format!(
+        r#"This image has {row_count} numbered rows separated by black lines. Each row shows one badge cut out of a ski resort map, enlarged: a filled circle with a course number in it, or a filled square with a lift letter in it. The large red number at the left is the row number, not part of the badge.
+
+Go through the rows one by one, from row 1 to row {row_count}. For each row, first describe in a few words what that row shows (for example "green circle with white number", "orange square with white letter"), then read the number or letters inside the badge exactly as written. Use "" when the badge is not legible. Never guess, and never move text from one row to another.
+
+Return ONLY a single valid JSON object with exactly {row_count} entries in row order:
+{{"rows": [{{"row": <row number>, "seen": "<what this row shows>", "text": "<the number or letters, or \"\">", "name_en": "", "category": ""}}, ...]}}"#
+    )
+}
+
+/// Read the text of each ski badge `boxes[i]` in `image` with the VLM (one request per strip
+/// of six). Fails only when no strip could be read at all.
+pub async fn read_ski_badges(image: &RgbImage, boxes: &[LabelBox], options: &PlanOptions) -> Result<Vec<Option<String>>, String> {
+    let strips = build_label_strips(image, boxes);
+    let mut texts = vec![None; boxes.len()];
+    let mut first_error = None;
+    let mut strips_read = 0usize;
+    for strip in &strips {
+        let row_character_estimates: Vec<f32> =
+            strip.box_indices.iter().map(|&box_index| boxes[box_index].estimated_characters()).collect();
+        let reply = match encode_png_data_url(&strip.image) {
+            Ok(data_url) => post_vlm_chat(&data_url, &build_ski_badge_prompt(strip.box_indices.len()), options).await,
+            Err(error) => Err(error),
+        };
+        match reply.and_then(|text| parse_label_strip_reply(&text, &row_character_estimates)) {
+            Ok(readings) => {
+                strips_read += 1;
+                for (row, reading) in readings.into_iter().enumerate() {
+                    texts[strip.box_indices[row]] = reading.map(|reading| reading.text);
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if strips_read == 0 && !strips.is_empty() {
+        return Err(first_error.unwrap_or_else(|| "every badge strip failed".to_string()));
+    }
+    Ok(texts)
+}
+
 /// One row the VLM could read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LabelReading {
