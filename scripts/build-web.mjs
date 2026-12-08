@@ -1,16 +1,31 @@
 #!/usr/bin/env node
 /**
- * Build production web bundle into dist/ after validating all JS modules.
+ * Build production web bundle into dist/ after validating all JS modules. External endpoints come
+ * from TRAILGRAPH_BACKEND_URL / TRAILGRAPH_VLM_URL / TRAILGRAPH_VLM_MODEL (scripts/endpoint-env.mjs).
  */
 import { cp, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  BUILD_ENDPOINTS_MODULE_PATH,
+  describeBuildEndpoints,
+  renderBuildEndpointsModule,
+  resolveBuildEndpoints,
+} from "./endpoint-env.mjs";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const webDir = join(rootDir, "web");
 const distDir = join(rootDir, "dist");
 const checkScript = join(rootDir, "scripts", "check-js.mjs");
+
+let buildEndpoints;
+try {
+  buildEndpoints = resolveBuildEndpoints();
+} catch (endpointError) {
+  console.error(endpointError.message);
+  process.exit(1);
+}
 
 const checkResult = spawnSync(process.execPath, [checkScript], {
   stdio: "inherit",
@@ -29,6 +44,9 @@ await cp(webDir, distDir, {
     return relPath !== "js/test" && !relPath.startsWith("js/test/");
   },
 });
+
+await writeFile(join(distDir, BUILD_ENDPOINTS_MODULE_PATH), renderBuildEndpointsModule(buildEndpoints), "utf8");
+console.log(describeBuildEndpoints(buildEndpoints));
 
 async function collectFiles(directory, output = []) {
   for (const entry of await readdir(directory)) {

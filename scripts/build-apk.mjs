@@ -6,6 +6,11 @@
 // network_security_config.xml; Gradle adds this machine's LAN IPv4 addresses and
 // TRAILGRAPH_LAN_HOSTS to it, e.g. `TRAILGRAPH_LAN_HOSTS=192.168.8.176 npm run build:apk`).
 //
+// External endpoints are baked in from the environment (scripts/endpoint-env.mjs): the synced
+// assets get a generated js/build-endpoints.js, and the http:// hosts of the URLs are added to
+// TRAILGRAPH_LAN_HOSTS so cleartext to them is allowed, e.g.
+// `TRAILGRAPH_VLM_URL=http://192.168.1.20:8080 npm run build:apk` (the app then needs no backend).
+//
 // Toolchain (android/): Gradle 9.8.2, Android Gradle Plugin 9.5.3, Kotlin 2.3.21. Gradle 9
 // runs on JDK 21–25, so the toolbox's JDK 25 builds directly; Capacitor modules emit Java 21
 // bytecode, and android/build.gradle compiles the Kotlin plugins' `jvmToolchain(21)` request
@@ -13,6 +18,13 @@
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {
+  BUILD_ENDPOINTS_MODULE_PATH,
+  describeBuildEndpoints,
+  listCleartextHosts,
+  renderBuildEndpointsModule,
+  resolveBuildEndpoints,
+} from './endpoint-env.mjs';
 
 const MINIMUM_JAVA_MAJOR = 21;
 const buildVariant = process.argv[2] === 'release' ? 'Release' : 'Debug';
@@ -54,6 +66,7 @@ const TOOLS_NAMESPACE = 'xmlns:tools="http://schemas.android.com/tools"';
 const GPS_FEATURE = '<uses-feature android:name="android.hardware.location.gps" android:required="false" />';
 const NETWORK_SECURITY_ATTRIBUTE = 'android:networkSecurityConfig="@xml/network_security_config"';
 const NETWORK_SECURITY_CONFIG_PATH = 'android/app/src/main/res/xml/network_security_config.xml';
+const SYNCED_WEB_ASSETS_DIR = 'android/app/src/main/assets/public';
 const GENERATED_NETWORK_SECURITY_CONFIG_PATH =
   'android/app/build/generated/trailgraph/lanNetworkSecurity/res/xml/network_security_config.xml';
 
@@ -138,6 +151,21 @@ if (javaMajorVersion == null || javaMajorVersion < MINIMUM_JAVA_MAJOR) {
 }
 console.log(`Java ${javaMajorVersion}: ${process.env.JAVA_HOME || 'java on PATH'}`);
 
+let buildEndpoints;
+try {
+  buildEndpoints = resolveBuildEndpoints();
+} catch (endpointError) {
+  console.error(endpointError.message);
+  process.exit(1);
+}
+console.log(describeBuildEndpoints(buildEndpoints));
+const lanHosts = [
+  ...new Set([
+    ...(process.env.TRAILGRAPH_LAN_HOSTS || '').split(/[\s,]+/).filter(Boolean),
+    ...listCleartextHosts(buildEndpoints),
+  ]),
+];
+
 if (!existsSync('android')) runCommand('npx cap add android');
 if (!existsSync(NETWORK_SECURITY_CONFIG_PATH)) {
   console.error(`${NETWORK_SECURITY_CONFIG_PATH} is missing; restore it from git (the manifest references it).`);
@@ -145,6 +173,10 @@ if (!existsSync(NETWORK_SECURITY_CONFIG_PATH)) {
 }
 ensureManifestPermissions('android/app/src/main/AndroidManifest.xml');
 runCommand('npx cap sync android');
-runCommand(`./gradlew assemble${buildVariant}`, { cwd: 'android' });
+writeFileSync(join(SYNCED_WEB_ASSETS_DIR, BUILD_ENDPOINTS_MODULE_PATH), renderBuildEndpointsModule(buildEndpoints));
+runCommand(`./gradlew assemble${buildVariant}`, {
+  cwd: 'android',
+  env: { ...process.env, TRAILGRAPH_LAN_HOSTS: lanHosts.join(',') },
+});
 verifyMergedManifestPermissions(buildVariant);
 console.log(`APK: android/app/build/outputs/apk/${buildVariant.toLowerCase()}/`);

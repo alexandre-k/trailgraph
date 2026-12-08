@@ -2,25 +2,24 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   BACKEND_URL_STORAGE_KEY,
-  CONNECTION_TONES,
-  DEFAULT_VLM_MODEL,
   TRANSPORT_FAILURE_KINDS,
   classifyTransportFailure,
   describeBackendVlmProblem,
-  describeConnectionResult,
-  extractModelIds,
-  isPrivateNetworkHost,
   normalizeBackendUrl,
   normalizeVlmEndpointUrl,
-  parseStoredVlmEndpoint,
   resolveBackendAssetUrl,
   resolveBackendRequestUrl,
-  serializeVlmEndpoint,
   shouldUseNativeHttp,
 } from "../endpoint-config.js";
+import {
+  describeBuildEndpoints,
+  listCleartextHosts,
+  renderBuildEndpointsModule,
+  resolveBuildEndpoints,
+} from "../../../scripts/endpoint-env.mjs";
 
-describe("Server / VLM endpoint settings", () => {
-  it("keeps the existing backend storage key", () => {
+describe("external endpoints", () => {
+  it("keeps the existing backend override key", () => {
     assert.equal(BACKEND_URL_STORAGE_KEY, "tg_api");
   });
 
@@ -35,34 +34,11 @@ describe("Server / VLM endpoint settings", () => {
   });
 
   it("accepts a llama-server root, /v1 base or full chat URL", () => {
-    const expected = {
-      url: "http://192.168.8.176:8080/v1/chat/completions",
-      modelsUrl: "http://192.168.8.176:8080/v1/models",
-    };
+    const expected = { url: "http://192.168.8.176:8080/v1/chat/completions" };
     assert.deepEqual(normalizeVlmEndpointUrl("http://192.168.8.176:8080"), expected);
     assert.deepEqual(normalizeVlmEndpointUrl("192.168.8.176:8080/v1/"), expected);
     assert.deepEqual(normalizeVlmEndpointUrl("http://192.168.8.176:8080/v1/chat/completions"), expected);
-    assert.deepEqual(normalizeVlmEndpointUrl(""), { url: "", modelsUrl: "" });
-  });
-
-  it("round-trips the stored VLM endpoint and tolerates bad JSON", () => {
-    const stored = serializeVlmEndpoint({ url: "http://10.0.0.5:8080/v1/chat/completions", model: "gemma" });
-    assert.deepEqual(parseStoredVlmEndpoint(stored), {
-      url: "http://10.0.0.5:8080/v1/chat/completions",
-      model: "gemma",
-    });
-    assert.deepEqual(parseStoredVlmEndpoint("{not json"), { url: "", model: "" });
-    assert.deepEqual(parseStoredVlmEndpoint(null), { url: "", model: "" });
-    assert.equal(DEFAULT_VLM_MODEL, "gemma-3-12b-it-Q4_K_M");
-  });
-
-  it("recognizes local network hosts only", () => {
-    ["localhost", "127.0.0.1", "10.0.2.2", "172.20.1.1", "192.168.8.176", "169.254.3.4", "nas.local", "[::1]", "fd12:3456::1", "fe80::1"].forEach(
-      (host) => assert.equal(isPrivateNetworkHost(host), true, host),
-    );
-    ["8.8.8.8", "172.32.0.1", "192.169.0.1", "example.com", "256.1.1.1", "2001:db8::1", ""].forEach((host) =>
-      assert.equal(isPrivateNetworkHost(host), false, host),
-    );
+    assert.deepEqual(normalizeVlmEndpointUrl(""), { url: "" });
   });
 
   it("never sends backend requests to the app's own https://localhost origin", () => {
@@ -71,7 +47,7 @@ describe("Server / VLM endpoint settings", () => {
     });
     const nativeUnset = resolveBackendRequestUrl("/api/maps", { backendBaseUrl: "", isNativeApp: true });
     assert.equal(nativeUnset.kind, TRANSPORT_FAILURE_KINDS.NOT_CONFIGURED);
-    assert.match(nativeUnset.error, /backend URL not set/);
+    assert.match(nativeUnset.error, /TRAILGRAPH_BACKEND_URL unset/);
     assert.deepEqual(
       resolveBackendRequestUrl("/api/maps", { backendBaseUrl: "http://192.168.8.176:3000", isNativeApp: true }),
       { url: "http://192.168.8.176:3000/api/maps" },
@@ -99,7 +75,7 @@ describe("Server / VLM endpoint settings", () => {
       url: "http://192.168.1.9:8080/v1/models",
     });
     assert.equal(cleartext.kind, TRANSPORT_FAILURE_KINDS.CLEARTEXT_BLOCKED);
-    assert.match(cleartext.message, /TRAILGRAPH_LAN_HOSTS=192\.168\.1\.9 /);
+    assert.match(cleartext.message, /TRAILGRAPH_VLM_URL .*TRAILGRAPH_LAN_HOSTS=192\.168\.1\.9\)/);
 
     const timeout = classifyTransportFailure({ code: "SocketTimeoutException", message: "Read timed out", url: "http://h:1/x", timeoutMs: 8000 });
     assert.equal(timeout.kind, TRANSPORT_FAILURE_KINDS.TIMEOUT);
@@ -111,21 +87,6 @@ describe("Server / VLM endpoint settings", () => {
     const refused = classifyTransportFailure({ name: "TypeError", message: "Failed to fetch", url: "http://192.168.8.176:8080" });
     assert.equal(refused.kind, TRANSPORT_FAILURE_KINDS.UNREACHABLE);
     assert.match(refused.message, /^endpoint unreachable at http:\/\/192\.168\.8\.176:8080 /);
-  });
-
-  it("describes Test Connection results with latency and models", () => {
-    assert.deepEqual(
-      describeConnectionResult({ ok: true, status: 200, latencyMs: 41.6, url: "u", modelIds: ["gemma"] }),
-      { text: "Connected · HTTP 200 · 42 ms · gemma", tone: CONNECTION_TONES.CONNECTED },
-    );
-    assert.equal(describeConnectionResult({ ok: false, status: 404, latencyMs: 5, url: "http://h/health" }).tone, CONNECTION_TONES.ERROR);
-    assert.equal(
-      describeConnectionResult({ failure: { message: "endpoint unreachable at x" } }).text,
-      "Error: endpoint unreachable at x",
-    );
-    assert.deepEqual(extractModelIds({ data: [{ id: "a" }, { id: "b" }] }), ["a", "b"]);
-    assert.deepEqual(extractModelIds({ models: [{ name: "c" }] }), ["c"]);
-    assert.deepEqual(extractModelIds(null), []);
   });
 
   it("flags a backend scan whose VLM failed instead of calling it a success", () => {
@@ -140,5 +101,42 @@ describe("Server / VLM endpoint settings", () => {
       /^VLM failed on the backend, map is CV-only — VLM HTTP request to http:\/\/192\.168\.8\.176:9931/,
     );
     assert.match(describeBackendVlmProblem({}, stages), /VLM status unknown \(missing\)/);
+  });
+});
+
+describe("build-time endpoints (TRAILGRAPH_* environment variables)", () => {
+  it("defaults to same-origin backend and the backend's default VLM", () => {
+    assert.deepEqual(resolveBuildEndpoints({}), {
+      backendUrl: "",
+      vlmUrl: "http://192.168.8.176:9931/v1/chat/completions",
+      vlmModel: "gemma-3-12b-it-Q4_K_M",
+    });
+  });
+
+  it("reads, normalizes and clears values from the environment", () => {
+    const endpoints = resolveBuildEndpoints({
+      TRAILGRAPH_BACKEND_URL: "192.168.1.20:3000/",
+      TRAILGRAPH_VLM_URL: "https://vlm.example.org/v1",
+      TRAILGRAPH_VLM_MODEL: " qwen2.5-vl ",
+    });
+    assert.deepEqual(endpoints, {
+      backendUrl: "http://192.168.1.20:3000",
+      vlmUrl: "https://vlm.example.org/v1/chat/completions",
+      vlmModel: "qwen2.5-vl",
+    });
+    assert.equal(resolveBuildEndpoints({ TRAILGRAPH_VLM_URL: "" }).vlmUrl, "");
+    assert.equal(resolveBuildEndpoints({ TRAILGRAPH_VLM_MODEL: "" }).vlmModel, "gemma-3-12b-it-Q4_K_M");
+    assert.throws(() => resolveBuildEndpoints({ TRAILGRAPH_VLM_URL: "ftp://x" }), /^Error: TRAILGRAPH_VLM_URL: /);
+    assert.throws(() => resolveBuildEndpoints({ TRAILGRAPH_BACKEND_URL: "ftp://x" }), /^Error: TRAILGRAPH_BACKEND_URL: /);
+    assert.deepEqual(listCleartextHosts(endpoints), ["192.168.1.20"]);
+    assert.match(describeBuildEndpoints(endpoints), /backend http:\/\/192\.168\.1\.20:3000 · VLM https:/);
+  });
+
+  it("renders an importable module with the resolved values", async () => {
+    const source = renderBuildEndpointsModule({ backendUrl: "", vlmUrl: "http://10.0.0.5:8080/v1/chat/completions", vlmModel: "gemma" });
+    const loaded = await import("data:text/javascript," + encodeURIComponent(source));
+    assert.equal(loaded.BUILD_BACKEND_URL, "");
+    assert.equal(loaded.BUILD_VLM_URL, "http://10.0.0.5:8080/v1/chat/completions");
+    assert.equal(loaded.BUILD_VLM_MODEL, "gemma");
   });
 });

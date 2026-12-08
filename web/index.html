@@ -118,7 +118,6 @@
       box-shadow: 0 0 0 6px rgba(45, 212, 191, 0.28), 0 4px 12px rgba(2, 6, 23, 0.45);
     }
     #transpose-view { display: none; flex-direction: column; }
-    #endpoint-settings > summary::-webkit-details-marker { display: none; }
     #transpose-view.open { display: flex; flex-direction: column; }
     .glass-backdrop {
       background:
@@ -460,50 +459,6 @@
           <span class="material-symbols-outlined text-[18px]">close</span>
         </button>
       </header>
-
-      <section class="px-3 pt-3 flex flex-col gap-2" aria-label="Server and VLM endpoint">
-        <details id="endpoint-settings" class="ios-glass-card group">
-          <summary class="list-none cursor-pointer p-3 flex items-center justify-between gap-2">
-            <span class="flex items-center gap-2 min-w-0">
-              <span class="material-symbols-outlined text-[18px] text-accent-cyan" aria-hidden="true">dns</span>
-              <span class="font-label text-label-lg text-ink-primary">Server / VLM Endpoint</span>
-            </span>
-            <span id="endpoint-badge" class="ios-glass inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-mono-sm ios-metric text-ink-secondary min-w-0">
-              <span id="endpoint-badge-dot" class="w-2 h-2 rounded-full bg-white/40 shrink-0" aria-hidden="true"></span>
-              <span id="endpoint-badge-text" class="truncate">Same origin</span>
-            </span>
-          </summary>
-          <div class="px-3 pb-3 flex flex-col gap-2.5">
-            <label class="flex flex-col gap-1">
-              <span class="font-label text-label-sm text-ink-secondary">TrailGraph Backend URL</span>
-              <input id="endpoint-backend-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://192.168.8.176:3000" class="ios-glass-input px-3 py-1.5 font-mono text-mono-sm" />
-              <span class="font-body text-body-sm text-ink-muted">Full scan: CV extraction, RelateDB and the backend's VLM. Required in the Android app; leave empty in a browser served by the backend.</span>
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-label text-label-sm text-ink-secondary">Direct llama-server VLM URL (optional, standalone)</span>
-              <input id="endpoint-vlm-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://192.168.8.176:8080/v1/chat/completions" class="ios-glass-input px-3 py-1.5 font-mono text-mono-sm" />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-label text-label-sm text-ink-secondary">VLM model</span>
-              <input id="endpoint-vlm-model" type="text" list="endpoint-vlm-model-options" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="gemma-3-12b-it-Q4_K_M" class="ios-glass-input px-3 py-1.5 font-mono text-mono-sm" />
-              <datalist id="endpoint-vlm-model-options"></datalist>
-              <span class="font-body text-body-sm text-ink-muted">Used only when no backend is reachable: the app sends the photo to llama-server itself and draws the POIs and paths it returns (not saved to History).</span>
-            </label>
-            <div class="flex items-center gap-2">
-              <button id="btn-endpoint-save" type="button" class="ios-glass-btn flex-1 min-h-9 px-3 py-1.5 font-label text-label-sm">
-                <span class="material-symbols-outlined text-[14px] text-accent-cyan" aria-hidden="true">save</span>
-                Save
-              </button>
-              <button id="btn-endpoint-test" type="button" class="ios-glass-btn ios-glass-btn-primary flex-1 min-h-9 px-3 py-1.5 font-label text-label-sm">
-                <span id="endpoint-test-icon" class="material-symbols-outlined text-[14px]" aria-hidden="true">network_check</span>
-                Test Connection
-              </button>
-            </div>
-            <p id="endpoint-backend-status" class="font-mono text-mono-sm ios-metric text-ink-muted break-words">Backend: not tested</p>
-            <p id="endpoint-vlm-status" class="font-mono text-mono-sm ios-metric text-ink-muted break-words">VLM: not tested</p>
-          </div>
-        </details>
-      </section>
 
       <section class="p-3 flex flex-col gap-2" aria-label="Step 1 Source Selection">
         <span class="font-label text-label-sm uppercase tracking-wide text-ink-muted px-1">Step 1 • Select Map Source</span>

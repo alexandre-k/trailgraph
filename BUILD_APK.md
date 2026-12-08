@@ -26,17 +26,25 @@ toolbox run -c toolbox-network npm run build:apk          # -> android/app/build
 toolbox run -c toolbox-network npm run build:apk:release  # -> android/app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-Cleartext `http://` from the app is limited to local-network hosts (`android/app/src/main/res/xml/network_security_config.xml`). The build adds this machine's private IPv4 addresses automatically and prints the list (`Cleartext http:// allowed to: …`); add other LAN hosts with:
+Cleartext `http://` from the app is limited to local-network hosts (`android/app/src/main/res/xml/network_security_config.xml`). The build adds this machine's private IPv4 addresses and the hosts of `TRAILGRAPH_VLM_URL` / `TRAILGRAPH_BACKEND_URL` automatically and prints the list (`Cleartext http:// allowed to: …`); add other LAN hosts with:
 ```bash
 TRAILGRAPH_LAN_HOSTS=192.168.8.176,nas.lan toolbox run -c toolbox-network npm run build:apk
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 For the backend's self-signed HTTPS (`https://<lan-ip>:3443`), install `$DATA_DIR/tls/` certificate on the phone (Settings → Security → Install certificate → CA certificate); debug builds trust user CAs.
 
-## 3. Server / VLM Endpoint Configuration (Android app)
-Open **Transpose a Map → Server / VLM Endpoint**:
-- **TrailGraph Backend URL** (e.g. `http://192.168.8.176:3000`): full scans (CV extraction, RelateDB, the backend's VLM). Stored in `localStorage.tg_api`.
-- **Direct llama-server VLM URL** (optional, e.g. `http://192.168.8.176:8080/v1/chat/completions`) and model: used only when no backend answers; the app sends the photo to llama-server itself and draws the POIs and path traces it returns (not saved).
-- **Test Connection** checks `GET /health` and `GET /v1/models` and shows `Connected · HTTP 200 · <ms>` or the exact error (cleartext blocked, TLS, timeout, unreachable).
+## 3. Endpoint Configuration (build-time environment variables)
+There is no settings screen: external URLs are baked in when the web bundle or APK is built (`scripts/endpoint-env.mjs` writes `js/build-endpoints.js` into `dist/` or the APK's assets; defaults in `web/js/build-endpoints.js`).
+
+| Variable | Default | Used by |
+|---|---|---|
+| `TRAILGRAPH_VLM_URL` | `http://192.168.8.176:9931/v1/chat/completions` (backend's `DEFAULT_VLM_URL`) | Android app: map scans go straight to this llama-server (server root, `/v1` or full chat URL accepted; empty = no VLM) |
+| `TRAILGRAPH_VLM_MODEL` | `gemma-3-12b-it-Q4_K_M` | Model name sent with those requests |
+| `TRAILGRAPH_BACKEND_URL` | empty: same origin in a browser, no backend in the app | Optional backend for full scans (CV extraction, RelateDB, History) from the app |
+
+```bash
+TRAILGRAPH_VLM_URL=http://192.168.1.20:8080 toolbox run -c toolbox-network npm run build:apk
+```
+The build prints `Endpoints: backend … · VLM …` and allows cleartext `http://` to the hosts of these URLs automatically. In the browser served by the backend nothing needs to be set: the page talks to its own origin, and the backend uses its own `VLM_URL`. Without a backend the app's scans are not saved to History.
 
 All requests from the app to these endpoints go through native `CapacitorHttp`, so WebView Mixed Content, CORS and Private Network Access rules do not apply. Without any backend, the bundled `web/sample-graph.json` and client-side affine math remain operational for demo scenarios.

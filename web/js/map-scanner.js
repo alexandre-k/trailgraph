@@ -1,6 +1,6 @@
 /**
- * Map scan: load photo, encode JPEG, POST /api/maps to the configured backend (or, with no
- * backend reachable, a standalone scan against the direct llama-server endpoint), update history.
+ * Map scan: load photo, encode JPEG, POST /api/maps to the backend (or, in the Android app with
+ * no backend reachable, a standalone scan against the build's llama-server endpoint), update history.
  */
 
 import {
@@ -32,12 +32,8 @@ import {
 } from "./coord-math.js";
 import { clearRouteDestination } from "./route-sync.js";
 import { describeBackendVlmProblem } from "./endpoint-config.js";
-import {
-  getBackendAssetUrl,
-  getVlmEndpoint,
-  hasBackendTarget,
-  revealEndpointSettings,
-} from "./endpoint-settings.js";
+import { getBackendAssetUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
+import { isNativeApp } from "./http-client.js";
 import { clearStandaloneVlmLayer, runStandaloneTranspose } from "./standalone-transpose.js";
 import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
 import {
@@ -334,9 +330,9 @@ export async function runMapScan() {
     const backendFailure = getLastBackendFailure();
     const backendReason = hasBackendTarget()
       ? (backendFailure && backendFailure.message) || "TrailGraph backend unreachable"
-      : "TrailGraph backend URL not set";
-    console.error("[scan] backend scan unavailable:", backendReason);
-    if (callsVlm && vlmEndpoint.url) {
+      : "no TrailGraph backend in this app build";
+    if (hasBackendTarget()) console.error("[scan] backend scan unavailable:", backendReason);
+    if (callsVlm && vlmEndpoint.url && isNativeApp()) {
       await runStandaloneScan(
         {
           imageDataUrl: scanPayload.image_base64,
@@ -357,13 +353,15 @@ export async function runMapScan() {
       );
       return;
     }
-    const remedy = callsVlm
-      ? " — set a backend URL, or a direct llama-server VLM URL for a standalone scan"
-      : " — CV extraction needs the backend (VLM stages are off, so no standalone scan)";
+    let remedy = "";
+    if (!callsVlm && isNativeApp()) {
+      remedy = " — turn on VLM POI Detection or VLM Path Extraction (CV-only transposition needs the backend)";
+    } else if (callsVlm && isNativeApp() && !vlmEndpoint.url) {
+      remedy = " — rebuild the APK with TRAILGRAPH_VLM_URL or TRAILGRAPH_BACKEND_URL";
+    }
     setScanMessage(backendReason + remedy, SCAN_MESSAGE_TONES.ERROR);
     setStatusLine(backendReason);
     if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
-    if (!hasBackendTarget() || (backendFailure && backendFailure.kind !== "timeout")) revealEndpointSettings();
     return;
   }
 
@@ -486,7 +484,7 @@ export async function runMapScan() {
 }
 
 /**
- * Standalone scan through the direct llama-server endpoint (no backend reachable): overlay the
+ * Standalone scan through the build's llama-server endpoint (app without a reachable backend): overlay the
  * photo from the two anchors and draw the VLM's POIs and path traces. Every failure is shown
  * with the endpoint URL; a reply without any POI or path is reported, never shown as success.
  */
@@ -498,7 +496,7 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
       "standalone · " + stageNote + " via " + vlmEndpoint.url + " (" + Math.round((Date.now() - startedAt) / 1000) + "s)",
     );
   }, 1000);
-  setScanMessage(backendReason + " → standalone scan via " + vlmEndpoint.url);
+  setScanMessage((hasBackendTarget() ? backendReason + " → " : "") + "standalone scan via " + vlmEndpoint.url);
   let summary;
   try {
     summary = await runStandaloneTranspose(scan, appState.vlmStages, vlmEndpoint);

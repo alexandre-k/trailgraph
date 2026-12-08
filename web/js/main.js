@@ -102,12 +102,7 @@ import {
   saveVlmStages,
   usesAnyVlmStage,
 } from "./vlm-stages.js";
-import {
-  ENDPOINTS_CHANGED_EVENT,
-  getBackendAssetUrl,
-  hasBackendTarget,
-  initEndpointSettings,
-} from "./endpoint-settings.js";
+import { getBackendAssetUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -1250,8 +1245,6 @@ function boot() {
   wireLocationMode();
   wireCalibration();
   wireVlmStageToggles();
-  initEndpointSettings();
-  window.addEventListener(ENDPOINTS_CHANGED_EVENT, () => refreshHistoryFromServer());
   initPoiActions();
   initShareSheet();
   initMapCompass(map);
@@ -1265,7 +1258,12 @@ function boot() {
   renderHistoryList();
   refreshHistoryFromServer();
   if (!hasBackendTarget()) {
-    setStatusLine("TrailGraph backend URL not set — open Transpose a Map → Server / VLM Endpoint");
+    const vlmEndpoint = getVlmEndpoint();
+    setStatusLine(
+      vlmEndpoint.url
+        ? "Standalone app · map scans use the VLM at " + new URL(vlmEndpoint.url).host
+        : "Standalone app · no VLM endpoint in this build (TRAILGRAPH_VLM_URL)",
+    );
   }
 
   if (liveGpsUnavailableReason()) {

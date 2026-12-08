@@ -12,7 +12,7 @@ import {
 } from "./state.js";
 import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
-import { BACKEND_STATUS_EVENT, getBackendBaseUrl } from "./endpoint-settings.js";
+import { getBackendBaseUrl } from "./endpoints.js";
 import { isNativeApp, sendHttpRequest } from "./http-client.js";
 import {
   findNearestPoiTarget,
@@ -54,11 +54,6 @@ export function getLastBackendFailure() {
 
 function reportBackendReachability(failure) {
   lastBackendFailure = failure;
-  window.dispatchEvent(
-    new CustomEvent(BACKEND_STATUS_EVENT, {
-      detail: failure ? { reachable: false, message: failure.message } : { reachable: true },
-    }),
-  );
 }
 
 /**
