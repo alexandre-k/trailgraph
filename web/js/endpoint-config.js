@@ -105,6 +105,47 @@ export function resolveBackendAssetUrl(path, backendBaseUrl) {
 }
 
 /**
+ * True when `hostname` is this device or a private network: loopback, RFC 1918 IPv4, link-local,
+ * IPv6 unique-local, or an mDNS `.local` name. Used to pick a lossless upload for nearby servers.
+ */
+export function isLocalNetworkHostname(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+  if (host === "::1" || /^f[cd][0-9a-f]{2}:/.test(host) || /^fe80:/.test(host)) return true;
+  const octets = host.split(".");
+  if (octets.length !== 4 || !octets.every((octet) => /^\d{1,3}$/.test(octet))) return false;
+  const [first, second] = octets.map(Number);
+  return (
+    first === 127 ||
+    first === 10 ||
+    (first === 192 && second === 168) ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 169 && second === 254)
+  );
+}
+
+/** Lossless (PNG) map uploads, for a server on this device or the LAN where size is no concern. */
+export const SCAN_UPLOAD_FORMAT_PNG = Object.freeze({ mimeType: "image/png", quality: undefined });
+/** Lossy map uploads for servers across the internet: a 2048 px PNG photo is several MB. */
+export const SCAN_UPLOAD_FORMAT_JPEG = Object.freeze({ mimeType: "image/jpeg", quality: 0.92 });
+
+/**
+ * Encoding for the scan upload. The backend sniffs the image type from its bytes, so both work;
+ * PNG keeps the colour of thin lines that JPEG chroma subsampling smears. `backendBaseUrl` `""`
+ * means same origin, judged by `pageOrigin`.
+ */
+export function chooseScanUploadFormat({ backendBaseUrl, pageOrigin }) {
+  let hostname = "";
+  try {
+    hostname = new URL(backendBaseUrl || pageOrigin).hostname;
+  } catch {
+    hostname = "";
+  }
+  return isLocalNetworkHostname(hostname) ? SCAN_UPLOAD_FORMAT_PNG : SCAN_UPLOAD_FORMAT_JPEG;
+}
+
+/**
  * True when a request must go through native `CapacitorHttp`: inside the app, to an absolute
  * http(s) URL on another origin than the WebView page (WebView `fetch` would hit Mixed Content,
  * cleartext, CORS and Private Network Access checks).

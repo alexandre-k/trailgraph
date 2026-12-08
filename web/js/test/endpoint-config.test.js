@@ -2,9 +2,13 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   BACKEND_URL_STORAGE_KEY,
+  SCAN_UPLOAD_FORMAT_JPEG,
+  SCAN_UPLOAD_FORMAT_PNG,
   TRANSPORT_FAILURE_KINDS,
+  chooseScanUploadFormat,
   classifyTransportFailure,
   describeBackendVlmProblem,
+  isLocalNetworkHostname,
   normalizeBackendUrl,
   normalizeVlmEndpointUrl,
   resolveBackendAssetUrl,
@@ -138,5 +142,32 @@ describe("build-time endpoints (TRAILGRAPH_* environment variables)", () => {
     assert.equal(loaded.BUILD_BACKEND_URL, "");
     assert.equal(loaded.BUILD_VLM_URL, "http://10.0.0.5:8080/v1/chat/completions");
     assert.equal(loaded.BUILD_VLM_MODEL, "gemma");
+  });
+});
+
+describe("scan upload format", () => {
+  it("treats loopback, private IPv4, link-local, unique-local IPv6 and .local as local", () => {
+    for (const hostname of ["localhost", "127.0.0.1", "10.0.0.5", "192.168.8.176", "172.16.0.1", "172.31.255.1", "169.254.1.1", "[::1]", "fd12:3456::1", "trailgraph.local"]) {
+      assert.equal(isLocalNetworkHostname(hostname), true, hostname);
+    }
+  });
+
+  it("treats public hosts as remote", () => {
+    for (const hostname of ["", "trailgraph.fly.dev", "8.8.8.8", "172.32.0.1", "192.169.0.1", "2001:db8::1"]) {
+      assert.equal(isLocalNetworkHostname(hostname), false, hostname);
+    }
+  });
+
+  it("uploads PNG to the server embedded in the app or on the LAN", () => {
+    assert.equal(chooseScanUploadFormat({ backendBaseUrl: "http://127.0.0.1:39731", pageOrigin: "https://localhost" }), SCAN_UPLOAD_FORMAT_PNG);
+    assert.equal(chooseScanUploadFormat({ backendBaseUrl: "http://192.168.8.176:3000", pageOrigin: "https://localhost" }), SCAN_UPLOAD_FORMAT_PNG);
+    assert.equal(chooseScanUploadFormat({ backendBaseUrl: "", pageOrigin: "http://localhost:3000" }), SCAN_UPLOAD_FORMAT_PNG);
+    assert.equal(SCAN_UPLOAD_FORMAT_PNG.mimeType, "image/png");
+  });
+
+  it("uploads JPEG to a server across the internet", () => {
+    assert.equal(chooseScanUploadFormat({ backendBaseUrl: "https://trailgraph.fly.dev", pageOrigin: "https://localhost" }), SCAN_UPLOAD_FORMAT_JPEG);
+    assert.equal(chooseScanUploadFormat({ backendBaseUrl: "", pageOrigin: "https://trailgraph.fly.dev" }), SCAN_UPLOAD_FORMAT_JPEG);
+    assert.equal(SCAN_UPLOAD_FORMAT_JPEG.mimeType, "image/jpeg");
   });
 });
