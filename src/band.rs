@@ -6,9 +6,10 @@
 //! loses wide, low-contrast bands to text and badges. This module finds them directly:
 //!
 //! 1. Estimate the local paper colour with a masked mean that ignores inked pixels.
-//! 2. Threshold the CIE Lab ΔE to that background adaptively (Otsu, clamped), separately
-//!    for ink darker than the paper and for lighter, near-neutral ink (white roads).
-//!    Water-blue and park-green fills are excluded.
+//! 2. Threshold the CIE Lab ΔE to that background adaptively (Otsu, clamped) for ink darker
+//!    than the paper. Lighter, near-neutral ink (white roads) is found by *whiteness*:
+//!    lightness gain plus chroma lost against a wide paper estimate, which must also stand
+//!    out from its surroundings (white top-hat). Water-blue and park-green fills are excluded.
 //! 3. Measure the dominant stroke half-width from the distance-transform values on the
 //!    medial axis of the ink, so the filter adapts to the map's scale, not its resolution.
 //! 4. Morphological opening removes strokes thinner than a road (text, hairlines); pixels
@@ -24,14 +25,34 @@ pub struct BandParams {
     pub background_radius_frac: f32,
     /// Masked-mean refinement rounds for the paper colour.
     pub background_rounds: usize,
+    /// Radius of the paper-colour window that light ink is judged against, as a fraction
+    /// of the longer image side.
+    pub light_background_radius_frac: f32,
+    /// Masked-mean refinement rounds for that paper colour.
+    pub light_background_rounds: usize,
     /// Pixels at least this ΔE from the current background estimate are ink and ignored.
     pub background_ink_delta_e: f32,
     /// Lower clamp for the adaptive dark-ink ΔE threshold.
     pub min_dark_contrast: f32,
     /// Upper clamp for the adaptive dark-ink ΔE threshold.
     pub max_dark_contrast: f32,
-    /// Lightness gain over the paper for light (white-road) ink.
+    /// Lightness gain over the paper above which a pixel is never dark ink.
     pub min_light_contrast: f32,
+    /// Whiteness over the paper for light (white-road) ink: lightness gain plus
+    /// `light_chroma_weight` times the chroma lost against the paper, smoothed over 3×3.
+    /// White roads on a tinted block fill differ from it more by losing the tint than by
+    /// getting lighter.
+    pub min_light_whiteness: f32,
+    /// Radius of the white top-hat that isolates light bands from smooth paper gradients,
+    /// as a fraction of the longer image side.
+    pub light_tophat_radius_frac: f32,
+    /// Weight of the chroma drop (paper chroma minus pixel chroma) in the whiteness.
+    pub light_chroma_weight: f32,
+    /// Light ink may not be darker than the paper by more than this (L units).
+    pub max_light_darkening: f32,
+    /// Smallest dominant half-width for light bands (px). White lanes between blocks are
+    /// thinner than dark roads, and text is rarely printed in white.
+    pub min_light_band_half_width: f32,
     /// Light ink must be near-neutral (Lab chroma below this).
     pub max_light_chroma: f32,
     /// Smallest dominant half-width considered a band (px); thinner strokes are text.
@@ -47,10 +68,17 @@ impl Default for BandParams {
         Self {
             background_radius_frac: 1.0 / 25.0,
             background_rounds: 2,
+            light_background_radius_frac: 1.0 / 6.0,
+            light_background_rounds: 3,
             background_ink_delta_e: 10.0,
             min_dark_contrast: 10.0,
             max_dark_contrast: 22.0,
             min_light_contrast: 6.0,
+            min_light_whiteness: 4.0,
+            light_tophat_radius_frac: 1.0 / 120.0,
+            light_chroma_weight: 1.0,
+            max_light_darkening: 1.0,
+            min_light_band_half_width: 1.6,
             max_light_chroma: 12.0,
             min_band_half_width: 2.6,
             max_band_half_width_frac: 1.0 / 40.0,
@@ -81,7 +109,25 @@ pub fn extract_ink_bands(
 ) -> InkBands {
     let pixel_count = width * height;
     let longer_side = width.max(height) as f32;
-    let background = estimate_paper_background(lab, width, height, params);
+    let background = estimate_paper_background(
+        lab,
+        width,
+        height,
+        params.background_radius_frac,
+        params.background_rounds,
+        params.background_ink_delta_e,
+    );
+    // White roads are judged against a wider paper estimate. In a small window the mean
+    // still carries a park's green or a building's grey into the nearby paper, which then
+    // reads as whiter than the paper around it; a wide window dilutes such fills.
+    let light_background = estimate_paper_background(
+        lab,
+        width,
+        height,
+        params.light_background_radius_frac,
+        params.light_background_rounds,
+        params.background_ink_delta_e,
+    );
 
     let mut delta_values = Vec::with_capacity(pixel_count);
     let mut delta_e = vec![0f32; pixel_count];
@@ -96,6 +142,23 @@ pub fn extract_ink_bands(
         .unwrap_or(params.max_dark_contrast)
         .clamp(params.min_dark_contrast, params.max_dark_contrast);
 
+    let mut whiteness = vec![0f32; pixel_count];
+    for index in 0..pixel_count {
+        let [lightness, green_red, blue_yellow] = lab[index];
+        let paper_chroma = light_background[index][1].hypot(light_background[index][2]);
+        whiteness[index] = lightness - light_background[index][0]
+            + params.light_chroma_weight * (paper_chroma - green_red.hypot(blue_yellow));
+    }
+    crate::classical::box_blur(&mut whiteness, width, height, 1);
+    // White top-hat: keep whiteness that stands out from its surroundings within a road's
+    // reach. Smooth paper gradients and halos beside coloured fills are wider than that and
+    // vanish; white lanes and streets between blocks keep their full contrast. Light ink
+    // must pass both this and the plain whiteness against the paper, so paper strips
+    // between dark roads are not mistaken for white roads either.
+    let tophat_radius = ((longer_side * params.light_tophat_radius_frac).round() as usize).max(2);
+    let opened = grey_dilate(&grey_erode(&whiteness, width, height, tophat_radius), width, height, tophat_radius);
+    let whiteness_tophat: Vec<f32> = whiteness.iter().zip(&opened).map(|(value, base)| value - base).collect();
+
     let mut dark_ink = vec![false; pixel_count];
     let mut light_ink = vec![false; pixel_count];
     for index in 0..pixel_count {
@@ -108,24 +171,31 @@ pub fn extract_ink_bands(
         let is_water = (200.0..290.0).contains(&hue_deg) && chroma > 8.0 && lightness > 45.0;
         let is_green_fill = (95.0..160.0).contains(&hue_deg) && chroma > 15.0;
         let lightness_gain = lightness - background[index][0];
-        let is_lighter = lightness_gain > params.min_light_contrast;
-        dark_ink[index] =
-            delta_e[index] > dark_contrast_threshold && !is_water && !is_green_fill && !is_lighter;
-        light_ink[index] = is_lighter && chroma < params.max_light_chroma;
+        dark_ink[index] = delta_e[index] > dark_contrast_threshold
+            && !is_water
+            && !is_green_fill
+            && lightness_gain <= params.min_light_contrast;
+        light_ink[index] = whiteness[index] > params.min_light_whiteness
+            && whiteness_tophat[index] > params.min_light_whiteness
+            && lightness - light_background[index][0] > -params.max_light_darkening
+            && chroma < params.max_light_chroma
+            && !is_water
+            && !is_green_fill;
     }
 
     let max_half_width = (longer_side * params.max_band_half_width_frac).max(params.min_band_half_width + 1.0);
     let min_extent = (longer_side * params.min_extent_frac) as usize;
     let mut mask = vec![false; pixel_count];
     let mut half_widths = [None, None];
+    let min_half_widths = [params.min_band_half_width, params.min_light_band_half_width];
     for (slot, ink) in [&dark_ink, &light_ink].into_iter().enumerate() {
         let Some(half_width) =
-            dominant_half_width(ink, width, height, params.min_band_half_width, max_half_width)
+            dominant_half_width(ink, width, height, min_half_widths[slot], max_half_width)
         else {
             continue;
         };
         half_widths[slot] = Some(half_width);
-        let band = filter_band_width(ink, width, height, half_width, min_extent);
+        let band = filter_band_width(ink, width, height, half_width, min_extent, slot == 1);
         for index in 0..pixel_count {
             mask[index] |= band[index];
         }
@@ -139,6 +209,75 @@ pub fn extract_ink_bands(
     }
 }
 
+/// Square-window minimum (`take_max` false) or maximum filter: separable van Herk /
+/// Gil–Werman passes, constant work per pixel whatever the radius.
+fn grey_extreme(values: &[f32], width: usize, height: usize, radius: usize, take_max: bool) -> Vec<f32> {
+    let mut horizontal = vec![0f32; values.len()];
+    let mut line = Vec::new();
+    let mut filtered = Vec::new();
+    for y in 0..height {
+        line.clear();
+        line.extend_from_slice(&values[y * width..(y + 1) * width]);
+        window_extreme_1d(&line, radius, take_max, &mut filtered);
+        horizontal[y * width..(y + 1) * width].copy_from_slice(&filtered);
+    }
+    let mut result = vec![0f32; values.len()];
+    for x in 0..width {
+        line.clear();
+        line.extend((0..height).map(|y| horizontal[y * width + x]));
+        window_extreme_1d(&line, radius, take_max, &mut filtered);
+        for (y, value) in filtered.iter().enumerate() {
+            result[y * width + x] = *value;
+        }
+    }
+    result
+}
+
+/// `output[i]` = min or max of `input[i - radius ..= i + radius]`, clipped to the line.
+fn window_extreme_1d(input: &[f32], radius: usize, take_max: bool, output: &mut Vec<f32>) {
+    let pick = |left: f32, right: f32| if take_max { left.max(right) } else { left.min(right) };
+    let length = input.len();
+    output.clear();
+    if length == 0 {
+        return;
+    }
+    let block = 2 * radius + 1;
+    // Running extreme from each block start forwards (prefix) and from each block end
+    // backwards (suffix); any window of `block` samples spans one boundary.
+    let mut prefix = input.to_vec();
+    let mut suffix = input.to_vec();
+    for index in 1..length {
+        if index % block != 0 {
+            prefix[index] = pick(prefix[index - 1], input[index]);
+        }
+    }
+    for index in (0..length - 1).rev() {
+        if (index + 1) % block != 0 {
+            suffix[index] = pick(suffix[index + 1], input[index]);
+        }
+    }
+    output.extend((0..length).map(|center| {
+        let start = center.saturating_sub(radius);
+        let end = (center + radius).min(length - 1);
+        if start / block != end / block {
+            pick(suffix[start], prefix[end])
+        } else if start % block == 0 {
+            // A window inside one block is clipped at the line start or at the line end.
+            prefix[end]
+        } else {
+            suffix[start]
+        }
+    }));
+}
+
+fn grey_erode(values: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
+    grey_extreme(values, width, height, radius, false)
+}
+
+fn grey_dilate(values: &[f32], width: usize, height: usize, radius: usize) -> Vec<f32> {
+    grey_extreme(values, width, height, radius, true)
+}
+
 fn lab_distance(left: [f32; 3], right: [f32; 3]) -> f32 {
     ((left[0] - right[0]).powi(2) + (left[1] - right[1]).powi(2) + (left[2] - right[2]).powi(2)).sqrt()
 }
@@ -148,13 +287,15 @@ fn estimate_paper_background(
     lab: &[[f32; 3]],
     width: usize,
     height: usize,
-    params: &BandParams,
+    radius_frac: f32,
+    rounds: usize,
+    ink_delta_e: f32,
 ) -> Vec<[f32; 3]> {
     let pixel_count = width * height;
-    let radius = ((width.max(height) as f32 * params.background_radius_frac) as usize).max(4);
+    let radius = ((width.max(height) as f32 * radius_frac) as usize).max(4);
     let mut weight = vec![1f32; pixel_count];
     let mut background = lab.to_vec();
-    for _ in 0..params.background_rounds.max(1) {
+    for _ in 0..rounds.max(1) {
         let mut weight_sum = weight.clone();
         crate::classical::box_blur(&mut weight_sum, width, height, radius);
         let mut channel_means = [vec![0f32; pixel_count], vec![0f32; pixel_count], vec![0f32; pixel_count]];
@@ -175,7 +316,7 @@ fn estimate_paper_background(
         }
         for index in 0..pixel_count {
             weight[index] =
-                if lab_distance(lab[index], background[index]) < params.background_ink_delta_e { 1.0 } else { 0.0 };
+                if lab_distance(lab[index], background[index]) < ink_delta_e { 1.0 } else { 0.0 };
         }
     }
     background
@@ -389,17 +530,24 @@ pub(crate) fn dilate_disk(mask: &[bool], width: usize, height: usize, radius: i3
 
 /// Keep strokes about `half_width` thick: open away thinner strokes, remove area fills
 /// (anything near a core thicker than ~2.2× the road), and drop components spanning
-/// less than `min_extent` px.
+/// less than `min_extent` px. Light bands (`is_light`) skip the opening, since white lanes
+/// are thin and white text is rare, and tolerate cores up to 3.5× the lane width, since
+/// main white streets are several times wider than the lanes between blocks.
 fn filter_band_width(
     ink: &[bool],
     width: usize,
     height: usize,
     half_width: f32,
     min_extent: usize,
+    is_light: bool,
 ) -> Vec<bool> {
-    let opening_radius = ((half_width * 0.6).floor() as i32).max(1);
-    let fill_half_width = (half_width * 2.2).ceil() as i32 + 1;
-    let mut band = dilate_disk(&erode_disk(ink, width, height, opening_radius), width, height, opening_radius);
+    let opening_radius = if is_light { 0 } else { ((half_width * 0.6).floor() as i32).max(1) };
+    let fill_half_width = (half_width * if is_light { 3.5 } else { 2.2 }).ceil() as i32 + 1;
+    let mut band = if opening_radius > 0 {
+        dilate_disk(&erode_disk(ink, width, height, opening_radius), width, height, opening_radius)
+    } else {
+        ink.to_vec()
+    };
     for index in 0..band.len() {
         band[index] &= ink[index];
     }
@@ -564,5 +712,86 @@ mod tests {
         assert!(canvas.at(&bands.mask, 100, 144));
         assert!(canvas.at(&bands.mask, 200, 60));
         assert!(!canvas.at(&bands.mask, 100, 60));
+    }
+
+    /// A dense city map: tinted blocks separated by thin, neutral lanes that are only ~3 L
+    /// lighter than the blocks, each edged by a faint grey casing.
+    fn city_block_grid(lane_width: usize) -> Canvas {
+        // Lab: block L 77.5 / chroma 10, lane L 80.6 / chroma 2 (as on the Monzen photo).
+        let block = [198, 191, 173];
+        let lane = [201, 200, 196];
+        let casing = [175, 173, 165];
+        let mut canvas = Canvas::new(480, 360, block);
+        for line in 0..6 {
+            let offset = 30 + line * 60;
+            for (start, color) in [(offset - 1, casing), (offset, lane), (offset + lane_width, casing)] {
+                let end = if color == lane { start + lane_width } else { start + 1 };
+                canvas.fill_rect(start, 10, end, 350, color);
+                if offset < 330 {
+                    canvas.fill_rect(10, start, 470, end, color);
+                }
+            }
+        }
+        canvas
+    }
+
+    #[test]
+    fn thin_neutral_lanes_between_tinted_blocks_are_found() {
+        for lane_width in [4usize, 6] {
+            let canvas = city_block_grid(lane_width);
+            let bands = extract_ink_bands(
+                &canvas.lab(),
+                &vec![false; canvas.width * canvas.height],
+                canvas.width,
+                canvas.height,
+                &BandParams::default(),
+            );
+            let middle = lane_width / 2;
+            for line in 0..5 {
+                let offset = 30 + line * 60;
+                assert!(canvas.at(&bands.mask, offset + middle, 200), "vertical lane {line} (width {lane_width})");
+                assert!(canvas.at(&bands.mask, 240, offset + middle), "horizontal lane {line} (width {lane_width})");
+            }
+            assert!(!canvas.at(&bands.mask, 60, 60), "block interior rejected (width {lane_width})");
+            assert!(!canvas.at(&bands.mask, 300, 120), "block interior rejected (width {lane_width})");
+        }
+    }
+
+    #[test]
+    fn paper_beside_coloured_fills_is_not_a_white_road() {
+        let mut canvas = Canvas::new(480, 360, PAPER);
+        canvas.fill_rect(40, 40, 220, 220, [150, 190, 110]);
+        canvas.fill_rect(280, 60, 420, 200, [150, 150, 150]);
+        canvas.fill_rect(20, 280, 460, 288, [170, 160, 140]);
+        let bands = extract_ink_bands(
+            &canvas.lab(),
+            &vec![false; canvas.width * canvas.height],
+            canvas.width,
+            canvas.height,
+            &BandParams::default(),
+        );
+        assert!(canvas.at(&bands.mask, 240, 284), "grey road kept");
+        for (x, y) in [(230, 130), (130, 230), (30, 130), (130, 30), (270, 130), (350, 210), (430, 130)] {
+            assert!(!canvas.at(&bands.mask, x, y), "paper at ({x}, {y}) beside a fill is not a band");
+        }
+    }
+
+    #[test]
+    fn window_extreme_matches_brute_force() {
+        let input: Vec<f32> = (0..53).map(|index| ((index * 37 % 23) as f32) - 11.0).collect();
+        let mut output = Vec::new();
+        for radius in [1usize, 2, 5, 30] {
+            for take_max in [false, true] {
+                window_extreme_1d(&input, radius, take_max, &mut output);
+                for center in 0..input.len() {
+                    let window = &input[center.saturating_sub(radius)..(center + radius + 1).min(input.len())];
+                    let expected = window.iter().copied().fold(
+                        if take_max { f32::NEG_INFINITY } else { f32::INFINITY },
+                        |left, right| if take_max { left.max(right) } else { left.min(right) },
+                    );
+                    assert_eq!(output[center], expected, "radius {radius}, max {take_max}, at {center}");
+                }
+            }
+        }
     }
 }
