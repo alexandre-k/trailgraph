@@ -4,6 +4,8 @@ import { createPixelToGpsTransform, applyPixelToGpsTransform } from "../coord-ma
 import {
   dominantHalfWidth,
   euclideanDistanceToBackground,
+  fitDimensionsWithin,
+  resampleRgbaTriangle,
   fillHoles,
   labelComponents,
   otsuThreshold,
@@ -358,5 +360,42 @@ describe("Standalone scan assembly", () => {
   it("fits photos within the normalized size", () => {
     assert.deepEqual(fitWithinSide(4032, 3024, 4096), { width: 4032, height: 3024 });
     assert.deepEqual(fitWithinSide(8064, 6048, 4096), { width: 4096, height: 3072 });
+  });
+
+  it("downscales with the backend's Triangle filter (image crate weights)", () => {
+    // 4 × 1 → 2 × 1: taps 0.75 / 0.75 / 0.25 around each output centre, normalized.
+    const source = new Uint8ClampedArray([0, 0, 0, 255, 100, 100, 100, 255, 200, 200, 200, 255, 255, 255, 255, 255]);
+    const output = resampleRgbaTriangle(source, 4, 1, 2, 1);
+    assert.deepEqual(Array.from(output), [71, 71, 71, 255, 209, 209, 209, 255]);
+    assert.deepEqual(fitDimensionsWithin(2048, 1536, 1280), { width: 1280, height: 960 });
+    assert.deepEqual(fitDimensionsWithin(1024, 768, 1280), { width: 1024, height: 768 });
+  });
+
+  it("long park bridges continue the walkway instead of cutting sideways", () => {
+    // Walkway A runs east and ends at (100, 100). B lies 90 px ahead (east); C 70 px to the side.
+    const graph = {
+      nodes: [
+        { id: 0, x: 0, y: 100 },
+        { id: 1, x: 100, y: 100 },
+        { id: 2, x: 190, y: 40 },
+        { id: 3, x: 190, y: 160 },
+        { id: 4, x: 60, y: 170 },
+        { id: 5, x: 140, y: 170 },
+      ],
+      edges: [
+        { id: 0, from: 0, to: 1, points: [[0, 100], [100, 100]] },
+        { id: 1, from: 2, to: 3, points: [[190, 40], [190, 160]] },
+        { id: 2, from: 4, to: 5, points: [[60, 170], [140, 170]] },
+      ],
+    };
+    const facing = { freeDistance: 50, maxAngleDeg: 38 };
+    const bridged = bridgeComponents(graph, 200, facing);
+    const bridges = bridged.edges.filter((edge) => edge.bridged);
+    const fromWalkwayEnd = bridges.filter((edge) => edge.points.some((point) => point[0] === 100 && point[1] === 100));
+    assert.equal(fromWalkwayEnd.length, 1, JSON.stringify(bridges));
+    assert.deepEqual(fromWalkwayEnd[0].points.find((point) => !(point[0] === 100 && point[1] === 100)), [190, 100]);
+    // Without the facing rule the nearer, sideways component wins first.
+    const unconstrained = bridgeComponents(graph, 200).edges.filter((edge) => edge.bridged);
+    assert.ok(unconstrained.some((edge) => edge.points.some((point) => point[1] === 170 && point[0] === 100)));
   });
 });

@@ -427,19 +427,38 @@ export function snapDeadEnds(graph, snapDistance) {
  * dead end of one component to the nearest point of another, shortest first (Kruskal), so each
  * pair of components gets at most one bridge.
  */
-export function bridgeComponents(graph, maxBridgeDistance) {
+/**
+ * Join components: each dead end bridges to the nearest other component, shortest bridges first,
+ * at most one per component pair. Bridges up to `maxBridgeDistance`; those longer than
+ * `facing.freeDistance` must leave the dead end within `facing.maxAngleDeg` of the walkway's own
+ * direction (the backend's `max_angle_deviation_deg`), so long bridges continue a path instead of
+ * cutting across a lawn.
+ */
+export function bridgeComponents(graph, maxBridgeDistance, facing = null) {
   const working = { nodes: graph.nodes.map((node) => ({ ...node })), edges: graph.edges.map((edge) => ({ ...edge })) };
   const components = connectedComponentIds(working);
   const degrees = nodeDegrees(working);
+  const cosMaxAngle = facing ? Math.cos((facing.maxAngleDeg * Math.PI) / 180) : -1;
+  const isFacing = (node, direction, point, distance) => {
+    if (!facing || distance <= facing.freeDistance) return true;
+    if (!direction) return false;
+    return ((point[0] - node.x) * direction[0] + (point[1] - node.y) * direction[1]) / distance >= cosMaxAngle;
+  };
   const candidates = [];
   for (const node of working.nodes) {
     if (degrees.get(node.id) !== 1) continue;
     const nodeRoot = components.find(node.id);
+    const direction = facing ? deadEndDirection(working, node.id) : null;
+    const bestByComponent = new Map();
     for (const edge of working.edges) {
-      if (components.find(edge.from) === nodeRoot) continue;
+      const edgeRoot = components.find(edge.from);
+      if (edgeRoot === nodeRoot) continue;
       const projection = projectOntoPolyline([node.x, node.y], edge.points);
-      if (projection.distance <= maxBridgeDistance) candidates.push({ nodeId: node.id, edge, projection });
+      if (projection.distance > maxBridgeDistance || !isFacing(node, direction, projection.point, projection.distance)) continue;
+      const previous = bestByComponent.get(edgeRoot);
+      if (!previous || projection.distance < previous.projection.distance) bestByComponent.set(edgeRoot, { nodeId: node.id, edge, projection, direction });
     }
+    candidates.push(...bestByComponent.values());
   }
   candidates.sort((left, right) => left.projection.distance - right.projection.distance);
   for (const candidate of candidates) {
@@ -452,6 +471,7 @@ export function bridgeComponents(graph, maxBridgeDistance) {
     for (const edge of working.edges) {
       if (components.find(edge.from) !== targetRoot) continue;
       const projection = projectOntoPolyline([node.x, node.y], edge.points);
+      if (!isFacing(node, candidate.direction, projection.point, projection.distance)) continue;
       if (!best || projection.distance < best.projection.distance) best = { edge, projection };
     }
     if (!best || best.projection.distance > maxBridgeDistance) continue;
@@ -494,8 +514,22 @@ export const VECTORIZE_PARAMS = Object.freeze({
   spurHalfWidthFactor: 4,
   minSnapDistancePx: 12,
   snapHalfWidthFactor: 2.5,
+  snapFraction: 0,
   bridgeFraction: 0.05,
+  facingBridge: null,
   minEdgeLengthPx: 3,
+});
+
+/**
+ * Park walkways (`SolveParams::for_evidence` with a map region): walkways end at plazas, lawns
+ * and the bare board between two map parts, so dead ends snap up to 2.5 % of the longer side and
+ * bridges reach 14 % of it; bridges longer than the plain 5 % must face along the walkway (38°).
+ */
+export const PARK_VECTORIZE_PARAMS = Object.freeze({
+  ...VECTORIZE_PARAMS,
+  snapFraction: 0.025,
+  bridgeFraction: 0.14,
+  facingBridge: Object.freeze({ freeFraction: 0.05, maxAngleDeg: 38 }),
 });
 
 /**
@@ -513,7 +547,17 @@ export function vectorizePathMask(mask, width, height, halfWidth, params = VECTO
       .filter((edge) => edge.from !== edge.to || polylineLength(edge.points) > params.minEdgeLengthPx * 4)
       .map((edge) => ({ ...edge, points: simplifyPolyline(edge.points, params.simplifyTolerancePx) })),
   });
-  graph = snapDeadEnds(graph, Math.max(params.minSnapDistancePx, strokeHalfWidth * 2 * params.snapHalfWidthFactor));
-  graph = bridgeComponents(graph, Math.max(width, height) * params.bridgeFraction);
+  const longerSide = Math.max(width, height);
+  graph = snapDeadEnds(
+    graph,
+    Math.max(params.minSnapDistancePx, strokeHalfWidth * 2 * params.snapHalfWidthFactor, longerSide * params.snapFraction),
+  );
+  const facing = params.facingBridge
+    ? {
+        freeDistance: longerSide * params.facingBridge.freeFraction,
+        maxAngleDeg: params.facingBridge.maxAngleDeg,
+      }
+    : null;
+  graph = bridgeComponents(graph, longerSide * params.bridgeFraction, facing);
   return graph;
 }

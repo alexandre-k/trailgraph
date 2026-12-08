@@ -15,7 +15,7 @@
 import { appState } from "./state.js";
 import { createPixelToGpsTransform } from "./coord-math.js";
 import { sendHttpRequest } from "./http-client.js";
-import { ANALYSIS_MAX_SIDE, analyzeMapImage } from "./map-analysis.js";
+import { analyzeUploadImage } from "./map-analysis.js";
 import {
   buildLabelStripPrompt,
   estimateBoxCharacters,
@@ -41,21 +41,14 @@ export function clearStandaloneMap() {
   appState.standaloneReport = null;
 }
 
-/** RGBA of `sourceCanvas` drawn at most `maxSide` px on its longest side. */
-function readCanvasPixels(sourceCanvas, maxSide) {
-  const scale = Math.min(1, maxSide / Math.max(sourceCanvas.width, sourceCanvas.height));
-  const width = Math.max(1, Math.round(sourceCanvas.width * scale));
-  const height = Math.max(1, Math.round(sourceCanvas.height * scale));
-  const targetCanvas = document.createElement("canvas");
-  targetCanvas.width = width;
-  targetCanvas.height = height;
-  const context = targetCanvas.getContext("2d", { willReadFrequently: true });
-  context.imageSmoothingQuality = "high";
-  context.drawImage(sourceCanvas, 0, 0, width, height);
+/** RGBA of the whole upload canvas (≤ 2048 px). */
+function readCanvasPixels(sourceCanvas) {
+  const context = sourceCanvas.getContext("2d", { willReadFrequently: true });
+  const { width, height } = sourceCanvas;
   return { rgba: context.getImageData(0, 0, width, height).data, width, height };
 }
 
-function analyzeInWorker(analysisPixels, labelPixels) {
+function analyzeInWorker(uploadPixels) {
   return new Promise((resolve, reject) => {
     let worker;
     try {
@@ -73,39 +66,27 @@ function analyzeInWorker(analysisPixels, labelPixels) {
       worker.terminate();
       reject(new Error(errorEvent.message || "map analysis worker failed"));
     };
-    const copyBuffer = (rgba) => rgba.buffer.slice(rgba.byteOffset, rgba.byteOffset + rgba.byteLength);
-    const rgbaBuffer = copyBuffer(analysisPixels.rgba);
-    const labelRgbaBuffer = copyBuffer(labelPixels.rgba);
-    worker.postMessage(
-      {
-        rgbaBuffer,
-        width: analysisPixels.width,
-        height: analysisPixels.height,
-        labelRgbaBuffer,
-        labelWidth: labelPixels.width,
-        labelHeight: labelPixels.height,
-      },
-      [rgbaBuffer, labelRgbaBuffer],
-    );
+    const rgba = uploadPixels.rgba;
+    const rgbaBuffer = rgba.buffer.slice(rgba.byteOffset, rgba.byteOffset + rgba.byteLength);
+    worker.postMessage({ rgbaBuffer, width: uploadPixels.width, height: uploadPixels.height }, [rgbaBuffer]);
   });
 }
 
 /**
- * On-device analysis of the upload canvas (≤ 2048 px, also the label image), in a worker when
- * possible, else on the main thread.
+ * On-device analysis of the upload canvas (≤ 2048 px: the label image, and the source of the
+ * Triangle-filtered analysis image), in a worker when possible, else on the main thread.
  */
 async function analyzeUploadCanvas(uploadCanvas) {
-  const analysisPixels = readCanvasPixels(uploadCanvas, ANALYSIS_MAX_SIDE);
-  const labelPixels = readCanvasPixels(uploadCanvas, Math.max(uploadCanvas.width, uploadCanvas.height));
+  const uploadPixels = readCanvasPixels(uploadCanvas);
   if (typeof Worker === "function") {
     try {
-      return await analyzeInWorker(analysisPixels, labelPixels);
+      return await analyzeInWorker(uploadPixels);
     } catch (workerError) {
       console.warn("[standalone] analysis worker unavailable, analysing on the main thread:", workerError.message || workerError);
     }
   }
   await new Promise((resolve) => setTimeout(resolve, 0));
-  return analyzeMapImage(analysisPixels.rgba, analysisPixels.width, analysisPixels.height, labelPixels);
+  return analyzeUploadImage(uploadPixels.rgba, uploadPixels.width, uploadPixels.height);
 }
 
 /**

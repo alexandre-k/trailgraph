@@ -376,7 +376,7 @@ async function main() {
     }
     check(scan.report && scan.report.parkRegion, "park map region detected on the device");
     check(scan.drawnPathLines >= 40, scan.drawnPathLines + " path lines drawn (walkway network, not a few VLM traces)");
-    check(scan.report && scan.report.connectedShare >= 0.6, Math.round((scan.report ? scan.report.connectedShare : 0) * 100) + "% of the walkway length in one network");
+    check(scan.report && scan.report.connectedShare >= 0.9, Math.round((scan.report ? scan.report.connectedShare : 0) * 100) + "% of the walkway length in one network");
     const uploadScale = Math.min(1, 2048 / Math.max(scan.imageWidth, scan.imageHeight));
     const uploadWidth = Math.round(scan.imageWidth * uploadScale);
     const uploadHeight = Math.round(scan.imageHeight * uploadScale);

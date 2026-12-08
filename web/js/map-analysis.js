@@ -13,11 +13,11 @@
  * Runs in `map-analysis-worker.js` when module workers are available, else on the main thread.
  */
 
-import { dilateDisk, labelComponents, resampleMask, rgbaToLabPlanes } from "./raster-ops.js";
+import { dilateDisk, fitDimensionsWithin, labelComponents, resampleMask, resampleRgbaTriangle, rgbaToLabPlanes } from "./raster-ops.js";
 import { detectLabelTextBoxes } from "./label-strips.js";
 import { detectMapRegion } from "./map-region.js";
-import { extractInkBands, extractParkPaths } from "./path-extract.js";
-import { largestComponentShare, vectorizePathMask } from "./skeleton-graph.js";
+import { extractInkBands, extractParkPaths, PATH_MASK_SOURCES } from "./path-extract.js";
+import { largestComponentShare, PARK_VECTORIZE_PARAMS, VECTORIZE_PARAMS, vectorizePathMask } from "./skeleton-graph.js";
 
 /** Longest side of the analysis image, as the backend's work image (`src/lib.rs`, 1280 px). */
 export const ANALYSIS_MAX_SIDE = 1280;
@@ -84,7 +84,9 @@ export function analyzeMapImage(rgbaData, width, height, labelImage = null) {
   const regionDoneAt = Date.now();
   const paths = region ? extractParkPaths(labPlanes, region) : extractInkBands(labPlanes, width, height);
   const pathsDoneAt = Date.now();
-  const pathGraph = paths.halfWidth === null ? { nodes: [], edges: [] } : vectorizePathMask(paths.mask, width, height, paths.halfWidth);
+  const vectorizeParams = paths.source === PATH_MASK_SOURCES.PARK_WALKWAYS ? PARK_VECTORIZE_PARAMS : VECTORIZE_PARAMS;
+  const pathGraph =
+    paths.halfWidth === null ? { nodes: [], edges: [] } : vectorizePathMask(paths.mask, width, height, paths.halfWidth, vectorizeParams);
   const graphDoneAt = Date.now();
   const labelBoxes = findLabelBoxes(paths.labelInk, width, height, region ? region.labelArea : null);
   const labelTextBoxes =
@@ -115,4 +117,20 @@ export function analyzeMapImage(rgbaData, width, height, labelImage = null) {
       labels: Date.now() - graphDoneAt,
     },
   };
+}
+
+/**
+ * Analyse the upload image (`width × height` RGBA, ≤ 2048 px, upright) the way the backend does:
+ * the ≤ 1280 px analysis image is made with the backend's Triangle filter
+ * (`resampleRgbaTriangle`; WebView canvas scaling measures thinner walkways and loses half of
+ * them), and the upload image itself is the label image.
+ */
+export function analyzeUploadImage(rgbaData, width, height) {
+  const startedAt = Date.now();
+  const analysisSize = fitDimensionsWithin(width, height, ANALYSIS_MAX_SIDE);
+  const analysisRgba = resampleRgbaTriangle(rgbaData, width, height, analysisSize.width, analysisSize.height);
+  const resampleMs = Date.now() - startedAt;
+  const analysis = analyzeMapImage(analysisRgba, analysisSize.width, analysisSize.height, { rgba: rgbaData, width, height });
+  analysis.timingsMs = { resample: resampleMs, ...analysis.timingsMs };
+  return analysis;
 }

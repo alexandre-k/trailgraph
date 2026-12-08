@@ -439,3 +439,70 @@ export function maskBounds(mask, width, height) {
   }
   return maxX >= 0 ? [minX, minY, maxX + 1, maxY + 1] : null;
 }
+
+/** Normalized triangle-filter taps for one axis (the `image` crate's `FilterType::Triangle`). */
+function triangleTaps(sourceLength, targetLength) {
+  const ratio = sourceLength / targetLength;
+  const supportScale = Math.max(1, ratio);
+  const sourceSupport = supportScale;
+  const taps = [];
+  for (let target = 0; target < targetLength; target += 1) {
+    const sourceCenter = (target + 0.5) * ratio;
+    const first = Math.min(Math.max(Math.floor(sourceCenter - sourceSupport), 0), sourceLength - 1);
+    const end = Math.min(Math.max(Math.ceil(sourceCenter + sourceSupport), first + 1), sourceLength);
+    const weights = [];
+    let weightSum = 0;
+    for (let source = first; source < end; source += 1) {
+      const weight = Math.max(0, 1 - Math.abs((source - (sourceCenter - 0.5)) / supportScale));
+      weights.push(weight);
+      weightSum += weight;
+    }
+    taps.push({ first, weights: weights.map((weight) => weight / weightSum) });
+  }
+  return taps;
+}
+
+/**
+ * RGBA resize with the backend's filter (`DynamicImage::resize(…, FilterType::Triangle)`: a
+ * vertical pass kept in floats, then a horizontal pass rounded to bytes). Canvas downscaling
+ * differs per WebView and changes the measured walkway width, which halves the walkway mask on
+ * the Gyoda board; this keeps the on-device analysis image identical to the backend's.
+ */
+export function resampleRgbaTriangle(rgbaData, width, height, targetWidth, targetHeight) {
+  if (targetWidth === width && targetHeight === height) return new Uint8ClampedArray(rgbaData);
+  const verticalTaps = triangleTaps(height, targetHeight);
+  const intermediate = new Float32Array(width * targetHeight * 4);
+  for (let targetY = 0; targetY < targetHeight; targetY += 1) {
+    const { first, weights } = verticalTaps[targetY];
+    const rowOffset = targetY * width * 4;
+    for (let tap = 0; tap < weights.length; tap += 1) {
+      const weight = weights[tap];
+      const sourceOffset = (first + tap) * width * 4;
+      for (let channel = 0; channel < width * 4; channel += 1) {
+        intermediate[rowOffset + channel] += rgbaData[sourceOffset + channel] * weight;
+      }
+    }
+  }
+  const horizontalTaps = triangleTaps(width, targetWidth);
+  const output = new Uint8ClampedArray(targetWidth * targetHeight * 4);
+  for (let y = 0; y < targetHeight; y += 1) {
+    const sourceRow = y * width * 4;
+    const targetRow = y * targetWidth * 4;
+    for (let targetX = 0; targetX < targetWidth; targetX += 1) {
+      const { first, weights } = horizontalTaps[targetX];
+      for (let channel = 0; channel < 4; channel += 1) {
+        let sum = 0;
+        for (let tap = 0; tap < weights.length; tap += 1) sum += intermediate[sourceRow + (first + tap) * 4 + channel] * weights[tap];
+        output[targetRow + targetX * 4 + channel] = Math.round(sum);
+      }
+    }
+  }
+  return output;
+}
+
+/** Size that fits `width × height` within `maxSide` (`resize_dimensions`, never upscaled). */
+export function fitDimensionsWithin(width, height, maxSide) {
+  if (Math.max(width, height) <= maxSide) return { width, height };
+  const ratio = Math.min(maxSide / width, maxSide / height);
+  return { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)) };
+}
