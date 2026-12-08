@@ -18,6 +18,12 @@ export const ROUTE_REFRESH_DEBOUNCE_MS = 250;
 
 let pendingRefreshTimer = null;
 let latestRouteRequestId = 0;
+/**
+ * True when the destination was picked from a Cypher results row/point: route updates
+ * then leave that results table and the Cypher input alone, and keep the map centered
+ * on the picked point instead of fitting the route.
+ */
+let destinationFromCypherHit = false;
 
 export function hasRouteDestination() {
   return Boolean(appState.selectedGoalId);
@@ -61,7 +67,8 @@ async function runDestinationRoute({ fitRouteToView }) {
     {
       isCurrent: () =>
         requestId === latestRouteRequestId && hasRouteDestination(),
-      fitRouteToView,
+      fitRouteToView: fitRouteToView && !destinationFromCypherHit,
+      keepResultsPanel: destinationFromCypherHit,
     },
   );
   if (requestId !== latestRouteRequestId || !resultJson) return;
@@ -92,14 +99,18 @@ export function refreshDestinationRoute({ immediate = false } = {}) {
   );
 }
 
-/** Select `nodeId` as the destination and route to it from the current position now. */
-export function setRouteDestination(nodeId) {
+/**
+ * Select `nodeId` as the destination and route to it from the current position now.
+ * With `fromCypherHit`, the Cypher results table it was picked from stays in place.
+ */
+export function setRouteDestination(nodeId, { fromCypherHit = false } = {}) {
   if (!nodeId) {
     clearRouteDestination();
     return;
   }
   appState.selectedGoalId = nodeId;
-  syncCypherInputToDestinationRoute();
+  destinationFromCypherHit = fromCypherHit;
+  if (!fromCypherHit) syncCypherInputToDestinationRoute();
   refreshDestinationRoute({ immediate: true });
 }
 
@@ -108,5 +119,6 @@ export function clearRouteDestination() {
   cancelPendingRefresh();
   latestRouteRequestId += 1;
   appState.selectedGoalId = "";
+  destinationFromCypherHit = false;
   clearActiveCypherRouteLayer();
 }

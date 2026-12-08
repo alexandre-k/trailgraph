@@ -54,11 +54,14 @@ function clampLatLon(latitude, longitude) {
     : null;
 }
 
-export function centerCrosshairToImagePixels(viewportSize, transform, image) {
+/**
+ * Where an `object-contain` image is drawn inside an unscaled stage of the
+ * given size: its drawn width/height and its offset from the stage's top-left.
+ */
+export function containDrawRect(viewportSize, image) {
   if (!image || !image.naturalWidth || !image.naturalHeight) return null;
   const { width: viewW, height: viewH } = viewportSize;
-  const { x, y, scale } = transform;
-  if (!(viewW > 0 && viewH > 0 && scale > 0)) return null;
+  if (!(viewW > 0 && viewH > 0)) return null;
 
   const imgAspect = image.naturalWidth / image.naturalHeight;
   const boxAspect = viewW / viewH;
@@ -71,16 +74,49 @@ export function centerCrosshairToImagePixels(viewportSize, transform, image) {
     drawH = viewH;
     drawW = viewH * imgAspect;
   }
+  return {
+    drawW,
+    drawH,
+    offsetX: (viewW - drawW) / 2,
+    offsetY: (viewH - drawH) / 2,
+  };
+}
 
-  const offsetX = (viewW - drawW) / 2;
-  const offsetY = (viewH - drawH) / 2;
-  const centerLocalX = (viewW / 2 - x) / scale;
-  const centerLocalY = (viewH / 2 - y) / scale;
+export function centerCrosshairToImagePixels(viewportSize, transform, image) {
+  const drawRect = containDrawRect(viewportSize, image);
+  if (!drawRect) return null;
+  const { width: viewW, height: viewH } = viewportSize;
+  const { x, y, scale } = transform;
+  if (!(scale > 0)) return null;
+  const { drawW, drawH, offsetX, offsetY } = drawRect;
+
+  // The stage is transformed with `translate(x, y) scale(scale)` around its
+  // center (`transform-origin: center`), so a stage-local point L lands on
+  // screen at center + (L - center) * scale + translate. Invert that for the
+  // viewport center to find the stage-local point under the crosshair.
+  const centerLocalX = viewW / 2 - x / scale;
+  const centerLocalY = viewH / 2 - y / scale;
   const relX = (centerLocalX - offsetX) / drawW;
   const relY = (centerLocalY - offsetY) / drawH;
   const px = Math.max(0, Math.min(1, relX)) * image.naturalWidth;
   const py = Math.max(0, Math.min(1, relY)) * image.naturalHeight;
   return [px, py];
+}
+
+/**
+ * Natural image pixels → position inside the stage, as percentages of the
+ * stage's width/height (what `left`/`top` of a stage child and the viewer's
+ * `centerOnPercent` expect). Accounts for `object-contain` letterboxing.
+ */
+export function imagePixelsToStagePercent(viewportSize, image, pixels) {
+  const drawRect = containDrawRect(viewportSize, image);
+  if (!drawRect || !pixels) return null;
+  const { width: viewW, height: viewH } = viewportSize;
+  const { drawW, drawH, offsetX, offsetY } = drawRect;
+  const [px, py] = pixels;
+  const localX = offsetX + (px / image.naturalWidth) * drawW;
+  const localY = offsetY + (py / image.naturalHeight) * drawH;
+  return { left: (localX / viewW) * 100, top: (localY / viewH) * 100 };
 }
 
 export function formatCypherForPoi(poiName) {

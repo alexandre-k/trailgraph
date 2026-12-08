@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   parseCoordinateText,
   centerCrosshairToImagePixels,
+  imagePixelsToStagePercent,
   formatCypherForPoi,
   mergeMapHistory,
   removeHistoryEntries,
@@ -54,13 +55,55 @@ describe("centerCrosshairToImagePixels", () => {
     assert.ok(Math.abs(px - 500) < 1);
     assert.ok(Math.abs(py - 250) < 1);
   });
-  it("scales consistently with zoom", () => {
+  it("keeps the image center under the crosshair when zooming around the center", () => {
     const [px, py] = centerCrosshairToImagePixels(viewport, { x: 0, y: 0, scale: 2 }, image);
-    assert.ok(px >= 0 && px <= 1000);
-    assert.ok(py >= 0 && py <= 500);
+    assert.ok(Math.abs(px - 500) < 1e-6);
+    assert.ok(Math.abs(py - 250) < 1e-6);
+  });
+  it("accounts for pan distance shrinking with zoom", () => {
+    // At 2x, panning the stage 100 CSS px left moves 50 stage px (= 125 natural px).
+    const [px, py] = centerCrosshairToImagePixels(viewport, { x: -100, y: 40, scale: 2 }, image);
+    assert.ok(Math.abs(px - 625) < 1e-6);
+    assert.ok(Math.abs(py - 200) < 1e-6);
+  });
+  it("accounts for letterboxing with a center-origin zoom", () => {
+    const tallImage = { naturalWidth: 500, naturalHeight: 1000 };
+    // Drawn 100x200 centered in the 400x200 viewport (offsetX = 150).
+    const [px, py] = centerCrosshairToImagePixels(viewport, { x: 60, y: -30, scale: 3 }, tallImage);
+    assert.ok(Math.abs(px - 150) < 1e-6);
+    assert.ok(Math.abs(py - 550) < 1e-6);
   });
   it("returns null without image dimensions", () => {
     assert.equal(centerCrosshairToImagePixels(viewport, { x: 0, y: 0, scale: 1 }, null), null);
+  });
+});
+
+describe("imagePixelsToStagePercent", () => {
+  const viewport = { width: 400, height: 200 };
+  it("maps pixels on a tall image into the letterboxed draw area", () => {
+    const tallImage = { naturalWidth: 500, naturalHeight: 1000 };
+    // Drawn 100x200 at offsetX = 150, so pixel x=150 → stage x=180 → 45%.
+    const { left, top } = imagePixelsToStagePercent(viewport, tallImage, [150, 550]);
+    assert.ok(Math.abs(left - 45) < 1e-6);
+    assert.ok(Math.abs(top - 55) < 1e-6);
+  });
+  it("round-trips with centerCrosshairToImagePixels after centering on a pin", () => {
+    const wideImage = { naturalWidth: 3000, naturalHeight: 1000 };
+    const pinPixels = [2400, 300];
+    const { left, top } = imagePixelsToStagePercent(viewport, wideImage, pinPixels);
+    const scale = 2.5;
+    // Same math as the crosshair viewer's centerOnPercent.
+    const transform = {
+      x: ((50 - left) / 100) * viewport.width * scale,
+      y: ((50 - top) / 100) * viewport.height * scale,
+      scale,
+    };
+    const [px, py] = centerCrosshairToImagePixels(viewport, transform, wideImage);
+    assert.ok(Math.abs(px - pinPixels[0]) < 1e-6);
+    assert.ok(Math.abs(py - pinPixels[1]) < 1e-6);
+  });
+  it("returns null without image dimensions", () => {
+    assert.equal(imagePixelsToStagePercent(viewport, null, [0, 0]), null);
   });
 });
 

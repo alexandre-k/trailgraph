@@ -10,12 +10,13 @@ import {
   PATH_KIND_COLORS,
   setStatusLine,
 } from "./state.js";
-import { map, puck } from "./map-view.js";
+import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
 import {
   describeOriginSnap,
   extractCypherRouteFromResult,
   anchorConnectorToUserPosition,
   extractOriginSnap,
+  findPoiNodeForPoint,
   injectPoiSnapThreshold,
   isRouteFromUserPosition,
   injectUserGpsParams,
@@ -153,8 +154,12 @@ export function clearCypherHighlightLayer() {
     map.removeLayer(appState.cypherHighlightLayer);
     appState.cypherHighlightLayer = null;
   }
+  activeCypherHitSelection = null;
   clearActiveCypherRouteLayer();
 }
+
+/** Row selection of the results table currently shown, if its rows have points. */
+let activeCypherHitSelection = null;
 
 const GPS_CONNECTOR_EDGE_TYPE = "GPS_CONNECTOR";
 const ORIGIN_CONNECTOR_STYLE = {
@@ -310,6 +315,7 @@ function extractCoordinatesFromValue(value, collector) {
       lat: value.lat,
       lon: value.lon,
       label: value.name || value.id || "Cypher hit",
+      nodeId: typeof value.id === "string" ? value.id : undefined,
     });
   }
 }
@@ -434,8 +440,10 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
 
   const tbody = document.createElement("tbody");
   const highlightedPoints = [];
+  const rowHits = [];
   rows.slice(0, 25).forEach((row) => {
     const tableRow = document.createElement("tr");
+    const firstPointIndex = highlightedPoints.length;
     if (Array.isArray(row)) {
       row.forEach((cell) => {
         const tableCell = document.createElement("td");
@@ -450,10 +458,12 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
         typeof row.lat === "number" &&
         typeof row.lon === "number"
       ) {
+        const rowNodeId = row.id || row.poi_id;
         highlightedPoints.push({
           lat: row.lat,
           lon: row.lon,
           label: row.poi || row.name || row.junction || "Cypher result",
+          nodeId: typeof rowNodeId === "string" ? rowNodeId : undefined,
         });
       }
       keys.forEach((columnKey) => {
@@ -464,50 +474,188 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
         extractCoordinatesFromValue(row[columnKey], highlightedPoints);
       });
     }
+    if (highlightedPoints.length > firstPointIndex) {
+      rowHits.push({
+        tableRow,
+        pointIndexes: Array.from(
+          { length: highlightedPoints.length - firstPointIndex },
+          (unused, offset) => firstPointIndex + offset,
+        ),
+      });
+    }
     tbody.appendChild(tableRow);
   });
   table.appendChild(tbody);
   container.appendChild(table);
 
-  const glowingRoute = extractCypherRouteFromResult(resultJson);
-  if (glowingRoute) {
-    renderGlowingCypherRoute({
-      ...glowingRoute,
-      fitRouteToView: renderOptions.fitRouteToView !== false,
-    });
-    const distPart =
-      typeof glowingRoute.totalDist === "number"
-        ? " · " + Math.round(glowingRoute.totalDist) + " m"
-        : "";
-    const originNote = describeOriginSnap(glowingRoute.originSnap, glowingRoute.endLabel);
-    setStatusLine(
-      "Cypher route: " +
-        glowingRoute.startLabel +
-        " → " +
-        glowingRoute.endLabel +
-        distPart +
-        (originNote ? " · " + originNote : ""),
-    );
-  } else if (highlightedPoints.length) {
+  const renderedRoute = renderCypherRouteResult(resultJson, renderOptions);
+  if (!renderedRoute && highlightedPoints.length) {
     appState.cypherHighlightLayer = L.layerGroup().addTo(map);
-    highlightedPoints.forEach((point) => {
+    const pointMarkers = highlightedPoints.map((point) => {
       const marker = L.circleMarker([point.lat, point.lon], {
-        radius: 9,
-        color: "#FACC15",
-        fillColor: "#FDE047",
-        fillOpacity: 0.75,
-        weight: 2.5,
+        ...CYPHER_HIT_STYLE,
+        pane: CYPHER_HITS_PANE,
       }).addTo(appState.cypherHighlightLayer);
       marker.bindPopup(String(point.label));
+      return marker;
     });
+    rowHits.forEach((hit) => {
+      const poiNode = hit.pointIndexes
+        .map((pointIndex) => findPoiNodeForPoint(appState.activeMapNodes, highlightedPoints[pointIndex]))
+        .find(Boolean);
+      hit.nodeId = poiNode ? poiNode.id : null;
+      hit.label = highlightedPoints[hit.pointIndexes[0]].label;
+    });
+    wireCypherRowSelection(rowHits, pointMarkers);
   }
+}
+
+/**
+ * Draw the route a Cypher result describes (if any) and report it on the status line.
+ * Returns whether a route was drawn.
+ */
+function renderCypherRouteResult(resultJson, renderOptions = {}) {
+  const glowingRoute = extractCypherRouteFromResult(resultJson);
+  if (!glowingRoute) return false;
+  renderGlowingCypherRoute({
+    ...glowingRoute,
+    fitRouteToView: renderOptions.fitRouteToView !== false,
+  });
+  const distPart =
+    typeof glowingRoute.totalDist === "number"
+      ? " · " + Math.round(glowingRoute.totalDist) + " m"
+      : "";
+  const originNote = describeOriginSnap(glowingRoute.originSnap, glowingRoute.endLabel);
+  setStatusLine(
+    "Cypher route: " +
+      glowingRoute.startLabel +
+      " → " +
+      glowingRoute.endLabel +
+      distPart +
+      (originNote ? " · " + originNote : ""),
+  );
+  return true;
+}
+
+/**
+ * If the results table lists `nodeId`, select its row (and point) without moving
+ * the map. Returns whether a row was selected.
+ */
+export function selectCypherHitForNode(nodeId) {
+  if (!nodeId || !activeCypherHitSelection) return false;
+  return activeCypherHitSelection.selectNode(nodeId);
+}
+
+function requestRouteToCypherHit(hit) {
+  if (!hit.nodeId) {
+    setStatusLine(hit.label + " is not a routable POI on this map");
+    return;
+  }
+  window.dispatchEvent(
+    new CustomEvent("trailgraph:destination-selected", {
+      detail: { nodeId: hit.nodeId, fromCypherHit: true },
+    }),
+  );
+}
+
+const CYPHER_HIT_STYLE = {
+  radius: 9,
+  color: "#FACC15",
+  fillColor: "#FDE047",
+  fillOpacity: 0.75,
+  weight: 2.5,
+};
+const CYPHER_SELECTED_HIT_STYLE = {
+  radius: 13,
+  color: "#FFFFFF",
+  fillColor: "#F97316",
+  fillOpacity: 0.95,
+  weight: 3.5,
+};
+const CYPHER_SELECTED_ROW_CLASSES = ["bg-accent-cyan/20", "text-ink-primary"];
+const CYPHER_SELECTED_MIN_ZOOM = 17;
+
+/**
+ * Make each result row that carries coordinates selectable: clicking or tapping it
+ * (or Enter/Space when focused) highlights its point(s) on the map, opens the popup,
+ * centers the map on it, and routes there from the user position when it is a POI.
+ * Clicking a highlighted marker selects its row and routes there too.
+ */
+function wireCypherRowSelection(rowHits, pointMarkers) {
+  let selectedHit = null;
+
+  function selectHit(hit, { centerMap }) {
+    if (selectedHit) {
+      selectedHit.tableRow.classList.remove(...CYPHER_SELECTED_ROW_CLASSES);
+      selectedHit.tableRow.setAttribute("aria-selected", "false");
+      selectedHit.pointIndexes.forEach((pointIndex) =>
+        pointMarkers[pointIndex].setStyle(CYPHER_HIT_STYLE),
+      );
+    }
+    selectedHit = hit;
+    hit.tableRow.classList.add(...CYPHER_SELECTED_ROW_CLASSES);
+    hit.tableRow.setAttribute("aria-selected", "true");
+    hit.tableRow.scrollIntoView({ block: "nearest" });
+
+    const selectedMarkers = hit.pointIndexes.map((pointIndex) => pointMarkers[pointIndex]);
+    selectedMarkers.forEach((marker) => {
+      marker.setStyle(CYPHER_SELECTED_HIT_STYLE);
+      marker.bringToFront();
+    });
+    if (!centerMap) return;
+    if (selectedMarkers.length === 1) {
+      const pointLatLng = selectedMarkers[0].getLatLng();
+      map.setView(pointLatLng, Math.max(map.getZoom(), CYPHER_SELECTED_MIN_ZOOM));
+      selectedMarkers[0].openPopup();
+    } else {
+      const bounds = L.latLngBounds(selectedMarkers.map((marker) => marker.getLatLng()));
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: CYPHER_SELECTED_MIN_ZOOM });
+    }
+  }
+
+  rowHits.forEach((hit) => {
+    const { tableRow } = hit;
+    tableRow.classList.add("cursor-pointer", "hover:bg-slate-border/40");
+    tableRow.tabIndex = 0;
+    tableRow.setAttribute("role", "button");
+    tableRow.setAttribute("aria-selected", "false");
+    const selectAndRoute = (centerMap) => {
+      selectHit(hit, { centerMap });
+      requestRouteToCypherHit(hit);
+    };
+    tableRow.addEventListener("click", () => selectAndRoute(true));
+    tableRow.addEventListener("keydown", (keyEvent) => {
+      if (keyEvent.key === "Enter" || keyEvent.key === " ") {
+        keyEvent.preventDefault();
+        selectAndRoute(true);
+      }
+    });
+    hit.pointIndexes.forEach((pointIndex) => {
+      pointMarkers[pointIndex].on("click", (clickEvent) => {
+        if (clickEvent && clickEvent.originalEvent) {
+          L.DomEvent.stopPropagation(clickEvent);
+        }
+        selectAndRoute(false);
+      });
+    });
+  });
+
+  activeCypherHitSelection = {
+    selectNode(nodeId) {
+      const matchingHit = rowHits.find((hit) => hit.nodeId === nodeId);
+      if (!matchingHit) return false;
+      selectHit(matchingHit, { centerMap: false });
+      return true;
+    },
+  };
 }
 
 /**
  * Run Cypher against `mapId` with `$user_lat`/`$user_lon` injected from the current
  * `appState.userPosition`. `options.isCurrent()` returning `false` once the response
  * arrives discards it unrendered (a newer request superseded it);
- * `options.fitRouteToView: false` keeps the map view when a route renders.
+ * `options.fitRouteToView: false` keeps the map view when a route renders;
+ * `options.keepResultsPanel: true` draws only the route, leaving the results table.
  */
 export async function executeMapCypher(
   mapId,
@@ -546,6 +694,20 @@ export async function executeMapCypher(
   );
   if (typeof options.isCurrent === "function" && !options.isCurrent()) {
     return null;
+  }
+  if (options.keepResultsPanel) {
+    // Background route refresh: draw the route but leave the results table (and its
+    // highlighted points) the user is working with untouched.
+    if (!response || !response.ok) {
+      setStatusLine(
+        !response
+          ? "Server unreachable"
+          : (response.json && response.json.error) || "Cypher error (" + response.status + ")",
+      );
+      return null;
+    }
+    renderCypherRouteResult(response.json, { fitRouteToView: options.fitRouteToView });
+    return response.json;
   }
   if (!response) {
     renderCypherResults(null, "Server unreachable");

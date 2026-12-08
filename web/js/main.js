@@ -12,6 +12,7 @@ import {
   saveHistoryToStorage,
   loadPendingMapDeletions,
   savePendingMapDeletions,
+  setScanMessage,
   setStatusLine,
 } from "./state.js";
 import {
@@ -33,6 +34,7 @@ import {
   executeMapCypher,
   clearActiveCypherRouteLayer,
   clearCypherHighlightLayer,
+  selectCypherHitForNode,
   clearDijkstraRouteLayer,
   deleteMapOnServer,
   deleteAllMapsOnServer,
@@ -48,6 +50,7 @@ import {
   updatePinSummaries,
   updateCalibrationStatus,
   viewportCenterToImagePixels,
+  imagePixelsToViewportPercent,
 } from "./calibration-ui.js";
 import {
   runMapScan,
@@ -299,9 +302,12 @@ function handleGraphMutationResult(cypherResult) {
  * A tapped blue point always becomes the destination (B), replacing any previous one,
  * and the route is recomputed at once from the current user position (the green dot).
  */
-function handleDestinationSelected(nodeId) {
+function handleDestinationSelected(nodeId, { fromCypherHit = false } = {}) {
   if (!nodeId) return;
-  setRouteDestination(nodeId);
+  // A graph POI dot that is also listed in the Cypher results selects that row too,
+  // so the results table stays up just as when the row itself is tapped.
+  const isCypherHit = fromCypherHit || selectCypherHitForNode(nodeId);
+  setRouteDestination(nodeId, { fromCypherHit: isCypherHit });
   loadRoute();
 }
 
@@ -872,7 +878,10 @@ function wireHistorySheet() {
     handleGraphMutationResult(event.detail && event.detail.cypherResult);
   });
   window.addEventListener("trailgraph:destination-selected", (event) => {
-    handleDestinationSelected(event.detail && event.detail.nodeId);
+    const detail = (event && event.detail) || {};
+    handleDestinationSelected(detail.nodeId, {
+      fromCypherHit: Boolean(detail.fromCypherHit),
+    });
   });
 }
 
@@ -944,9 +953,9 @@ function wireCalibration() {
       );
       if (!pixels) return;
       appState.photoPinPixels[pin - 1] = pixels;
-      const pos = photoViewer.getCenterPercent();
+      const pos = imagePixelsToViewportPercent($("photo-viewport"), img, pixels);
       const marker = $(pin === 1 ? "photo-pin1-marker" : "photo-pin2-marker");
-      if (marker) {
+      if (marker && pos) {
         marker.style.left = pos.left + "%";
         marker.style.top = pos.top + "%";
         marker.classList.remove("hidden");
@@ -962,16 +971,17 @@ function wireCalibration() {
     const px = appState.photoPinPixels[pin - 1];
     const img = $("calib-photo-img");
     if (px && img && img.naturalWidth && photoViewer) {
-      const leftPct = (px[0] / img.naturalWidth) * 100;
-      const topPct = (px[1] / img.naturalHeight) * 100;
-      photoViewer.centerOnPercent(leftPct, topPct);
+      const pos = imagePixelsToViewportPercent($("photo-viewport"), img, px);
+      if (pos) photoViewer.centerOnPercent(pos.left, pos.top);
     }
   }
 
-  const edit1 = $("edit-pin1-btn");
-  if (edit1) edit1.onclick = () => selectPinForPhotoEdit(1);
-  const edit2 = $("edit-pin2-btn");
-  if (edit2) edit2.onclick = () => selectPinForPhotoEdit(2);
+  // Tapping a pin's card makes it the pin the crosshair sets (and re-centers the
+  // photo on it if it is already placed).
+  const pinCard1 = $("pin1-card");
+  if (pinCard1) pinCard1.addEventListener("click", () => selectPinForPhotoEdit(1));
+  const pinCard2 = $("pin2-card");
+  if (pinCard2) pinCard2.addEventListener("click", () => selectPinForPhotoEdit(2));
 
   const resync = $("btn-resync-gps");
   if (resync)
@@ -998,10 +1008,43 @@ function wireCalibration() {
       );
     };
 
-  function wireSmartInput(inputId, pasteId, clearId, pinIndex) {
+  /** Capacitor's native Clipboard plugin when running inside the Android app. */
+  function nativeClipboardPlugin() {
+    const capacitor = window.Capacitor;
+    if (!capacitor || typeof capacitor.isNativePlatform !== "function") return null;
+    if (!capacitor.isNativePlatform()) return null;
+    return (capacitor.Plugins && capacitor.Plugins.Clipboard) || null;
+  }
+
+  function canReadWebClipboard() {
+    return Boolean(navigator.clipboard && typeof navigator.clipboard.readText === "function");
+  }
+
+  /** Clipboard text via the native plugin in the app, else the web Clipboard API. */
+  async function readClipboardText() {
+    const clipboardPlugin = nativeClipboardPlugin();
+    if (clipboardPlugin) {
+      const clipboardContent = await clipboardPlugin.read();
+      return clipboardContent && typeof clipboardContent.value === "string"
+        ? clipboardContent.value
+        : "";
+    }
+    return navigator.clipboard.readText();
+  }
+
+  function wireSmartInput(inputId, pasteId, pinIndex) {
+    const input = $(inputId);
+    const manualPasteHint = "Paste into the Pin " + (pinIndex + 1) + " field (long-press → Paste)";
+    let typingTimer = null;
     const apply = () => {
-      const el = $(inputId);
-      const text = (el && el.value) || "";
+      clearTimeout(typingTimer);
+      const text = ((input && input.value) || "").trim();
+      if (!text) {
+        // Emptying the field clears this pin's GPS.
+        appState.pinGps[pinIndex] = null;
+        updatePinSummaries();
+        return;
+      }
       const parsed = parseCoordinateText(text);
       if (parsed) {
         appState.pinGps[pinIndex] = parsed;
@@ -1009,49 +1052,54 @@ function wireCalibration() {
           setUserPosition(parsed, USER_POSITION_SOURCES.MAP_CENTER);
         }
         updatePinSummaries();
+        const scanMessage = $("scan-msg");
+        if (scanMessage && scanMessage.textContent === manualPasteHint) setScanMessage("");
       }
+    };
+    // When the page cannot read the clipboard itself (plain-HTTP pages have no
+    // Clipboard API; mobile browsers and WebViews often refuse it), put the cursor in
+    // the field so the keyboard's clipboard suggestion or long-press Paste is one tap
+    // away. Focus must happen inside the tap for mobile keyboards to open.
+    const focusFieldForManualPaste = () => {
+      if (!input) return;
+      input.focus();
+      input.select();
+      setScanMessage(manualPasteHint);
     };
     const pasteBtn = $(pasteId);
     if (pasteBtn)
       pasteBtn.onclick = async () => {
+        if (!nativeClipboardPlugin() && !canReadWebClipboard()) {
+          focusFieldForManualPaste();
+          return;
+        }
         try {
-          const text = await navigator.clipboard.readText();
-          if (text && $(inputId)) {
-            $(inputId).value = text.trim();
+          const text = await readClipboardText();
+          if (text && input) {
+            input.value = text.trim();
             apply();
+          } else {
+            focusFieldForManualPaste();
           }
         } catch {
-          setStatusLine("Clipboard blocked — paste into the field");
+          focusFieldForManualPaste();
         }
       };
-    const clearBtn = $(clearId);
-    if (clearBtn)
-      clearBtn.onclick = () => {
-        if ($(inputId)) $(inputId).value = "";
-        appState.pinGps[pinIndex] = null;
-        updatePinSummaries();
-      };
-    const input = $(inputId);
     if (input) {
       input.onchange = apply;
       input.onkeydown = (event) => {
         if (event.key === "Enter") apply();
       };
+      // Apply pasted or typed text shortly after it lands, without waiting for blur.
+      input.addEventListener("input", () => {
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(apply, 500);
+      });
     }
   }
 
-  wireSmartInput("pin1-smart", "btn-paste-pin1", "clear-pin1", 0);
-  wireSmartInput("pin2-smart", "btn-paste-pin2", "clear-pin2", 1);
-
-  const adv = $("btn-advanced");
-  if (adv)
-    adv.onclick = () => {
-      const panel = $("adv-panel");
-      const chev = $("adv-chev");
-      if (!panel) return;
-      const hidden = panel.classList.toggle("hidden");
-      if (chev) chev.textContent = hidden ? "expand_more" : "expand_less";
-    };
+  wireSmartInput("pin1-smart", "btn-paste-pin1", 0);
+  wireSmartInput("pin2-smart", "btn-paste-pin2", 1);
 
   const reset = $("btn-reset-all");
   if (reset)
@@ -1076,8 +1124,6 @@ function wireCalibration() {
       if ($("photo-status")) $("photo-status").textContent = "No image yet";
       if ($("pin1-smart")) $("pin1-smart").value = "";
       if ($("pin2-smart")) $("pin2-smart").value = "";
-      if ($("mpp")) $("mpp").value = "";
-      if ($("api-key")) $("api-key").value = "";
       if ($("scan-msg")) $("scan-msg").textContent = "";
       if (photoViewer) photoViewer.reset();
       if (appState.userPosition)

@@ -64,6 +64,35 @@ function routablePoiNodes(availableNodes) {
   );
 }
 
+const SAME_POINT_TOLERANCE_DEG = 1e-6;
+
+/**
+ * The routable POI node a Cypher result point refers to: by `nodeId` when the
+ * result carried one, else by identical coordinates (name breaks ties), else by a
+ * POI name that is unique on the map. `null` when the point is not a known POI.
+ */
+export function findPoiNodeForPoint(availableNodes = [], point = null) {
+  if (!point) return null;
+  const poiNodes = routablePoiNodes(availableNodes);
+  if (point.nodeId) {
+    const nodeById = poiNodes.find((node) => node.id === point.nodeId);
+    if (nodeById) return nodeById;
+  }
+  const pointName = typeof point.label === "string" ? point.label.trim() : "";
+  const nodesAtPoint = poiNodes.filter(
+    (node) =>
+      Number.isFinite(node.lat) &&
+      Number.isFinite(node.lon) &&
+      Math.abs(node.lat - point.lat) < SAME_POINT_TOLERANCE_DEG &&
+      Math.abs(node.lon - point.lon) < SAME_POINT_TOLERANCE_DEG,
+  );
+  if (nodesAtPoint.length) {
+    return nodesAtPoint.find((node) => node.name.trim() === pointName) || nodesAtPoint[0];
+  }
+  const nodesWithName = poiNodes.filter((node) => node.name.trim() === pointName);
+  return nodesWithName.length === 1 ? nodesWithName[0] : null;
+}
+
 /** The POI a GPS → POI route should target: the selected one, else a sensible default. */
 export function resolveRouteTargetNode(availableNodes = [], selectedGoalId = "") {
   const poiNodes = routablePoiNodes(availableNodes);

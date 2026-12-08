@@ -12,6 +12,7 @@ import {
   extractOriginSnap,
   describeOriginSnap,
   resolveRouteTargetNode,
+  findPoiNodeForPoint,
   buildRouteFilterParams,
   isCreatePoiCypher,
   injectPoiSnapThreshold,
@@ -329,6 +330,37 @@ describe("destination route helpers", () => {
       max_difficulty: "intermediate",
       step_free: true,
     });
+  });
+});
+
+describe("findPoiNodeForPoint", () => {
+  const nodes = [
+    { id: "j1", label: "Junction", hidden: true, name: "j1", lat: 35.7, lon: 139.9 },
+    { id: "p1", label: "POI", name: "行田公園", lat: 35.71, lon: 139.95 },
+    { id: "p2", label: "POI", name: "Cafe", lat: 35.72, lon: 139.96 },
+    { id: "p3", label: "POI", name: "Cafe", lat: 35.73, lon: 139.97 },
+  ];
+
+  it("prefers the node id a result carried", () => {
+    const point = { lat: 0, lon: 0, label: "Cafe", nodeId: "p3" };
+    assert.equal(findPoiNodeForPoint(nodes, point).id, "p3");
+  });
+
+  it("matches a Snapped POIs row by coordinates, even when names repeat", () => {
+    const point = { lat: 35.72, lon: 139.96, label: "Cafe" };
+    assert.equal(findPoiNodeForPoint(nodes, point).id, "p2");
+  });
+
+  it("falls back to a unique POI name", () => {
+    const point = { lat: 35.0, lon: 139.0, label: "行田公園" };
+    assert.equal(findPoiNodeForPoint(nodes, point).id, "p1");
+  });
+
+  it("returns null for junctions, ambiguous names, and missing input", () => {
+    assert.equal(findPoiNodeForPoint(nodes, { lat: 35.7, lon: 139.9, label: "j1" }), null);
+    assert.equal(findPoiNodeForPoint(nodes, { lat: 35.0, lon: 139.0, label: "Cafe" }), null);
+    assert.equal(findPoiNodeForPoint(nodes, null), null);
+    assert.equal(findPoiNodeForPoint(undefined, { lat: 35.72, lon: 139.96, label: "Cafe" }), null);
   });
 });
 

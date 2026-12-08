@@ -27,6 +27,11 @@ export const streetLayer = L.tileLayer(
 map.createPane("photo");
 map.getPane("photo").style.zIndex = 250;
 
+/** Cypher result points sit above the graph's POI dots (overlayPane, 400) so taps reach them. */
+export const CYPHER_HITS_PANE = "cypherHits";
+map.createPane(CYPHER_HITS_PANE);
+map.getPane(CYPHER_HITS_PANE).style.zIndex = 450;
+
 export const puck = L.marker(appState.userPosition, {
   icon: L.divIcon({
     className: "",

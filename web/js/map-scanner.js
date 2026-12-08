@@ -251,15 +251,11 @@ export async function runMapScan() {
     setScanMessage("Set Pin 1 on the photo (crosshair)");
     return;
   }
-  if (!appState.photoPinPixels[1] && !anchorGps2) {
-    const mpp = parseFloat(($("mpp") && $("mpp").value) || "");
-    if (!(mpp > 0)) {
-      setScanMessage("Set Pin 2 (photo + GPS) or provide scale m/px");
-      return;
-    }
+  if (!appState.photoPinPixels[1] || !anchorGps2) {
+    setScanMessage("Set Pin 2 (photo + GPS)");
+    return;
   }
 
-  const metersPerPixel = parseFloat(($("mpp") && $("mpp").value) || "");
   const imageScale = Math.min(1, 1024 / img.naturalWidth);
   const scalePixel = (pixel) =>
     pixel ? [pixel[0] * imageScale, pixel[1] * imageScale] : undefined;
@@ -280,16 +276,9 @@ export async function runMapScan() {
     map_type: requestedMapType !== "auto" ? requestedMapType : undefined,
     anchor1_px: scalePixel(appState.photoPinPixels[0]),
     anchor1_gps: anchorGps1,
-    anchor2_px:
-      appState.photoPinPixels[1] && anchorGps2
-        ? scalePixel(appState.photoPinPixels[1])
-        : undefined,
-    anchor2_gps:
-      appState.photoPinPixels[1] && anchorGps2 ? anchorGps2 : undefined,
-    scale_m_per_px:
-      metersPerPixel > 0 ? metersPerPixel / imageScale : undefined,
+    anchor2_px: scalePixel(appState.photoPinPixels[1]),
+    anchor2_gps: anchorGps2,
     goal: appState.preferredGoalKind || undefined,
-    api_key: ($("api-key") && $("api-key").value) || undefined,
     img_w: canvas.width,
     img_h: canvas.height,
     sample: appState.activeSampleId || undefined,

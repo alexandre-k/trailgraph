@@ -7,6 +7,8 @@ import { setUserPosition } from "./map-view.js";
 import {
   parseCoordinateText,
   centerCrosshairToImagePixels,
+  containDrawRect,
+  imagePixelsToStagePercent,
 } from "./coord-math.js";
 
 export { parseCoordinateText };
@@ -23,14 +25,15 @@ export function viewportCenterToImagePixels(viewport, stage, img, state) {
   );
 }
 
-/** object-contain draw size of the image inside the viewport (unscaled stage). */
-function containDrawSize(viewW, viewH, naturalW, naturalH) {
-  const imgAspect = naturalW / naturalH;
-  const boxAspect = viewW / viewH;
-  if (imgAspect > boxAspect) {
-    return { drawW: viewW, drawH: viewW / imgAspect };
-  }
-  return { drawH: viewH, drawW: viewH * imgAspect };
+/** Image pixels → stage-local percentages for the given viewport element. */
+export function imagePixelsToViewportPercent(viewport, img, pixels) {
+  if (!viewport || !img) return null;
+  const rect = viewport.getBoundingClientRect();
+  return imagePixelsToStagePercent(
+    { width: rect.width, height: rect.height },
+    { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight },
+    pixels,
+  );
 }
 
 /**
@@ -46,8 +49,13 @@ function updateLoupeSample(viewport, loupeImg, transform, img) {
 
   const naturalW = img.naturalWidth;
   const naturalH = img.naturalHeight;
-  const { drawW, drawH } = containDrawSize(viewW, viewH, naturalW, naturalH);
-  const { x, y, scale } = transform;
+  const drawRect = containDrawRect(
+    { width: viewW, height: viewH },
+    { naturalWidth: naturalW, naturalHeight: naturalH },
+  );
+  if (!drawRect) return;
+  const { drawW } = drawRect;
+  const { scale } = transform;
   if (!(scale > 0)) return;
 
   const pixels = centerCrosshairToImagePixels(
@@ -85,7 +93,6 @@ export function initCrosshairViewer(opts) {
 
   if (!viewport || !stage) {
     return {
-      getCenterPercent: () => ({ left: 50, top: 50 }),
       getState: () => ({ x: 0, y: 0, scale: 1 }),
       centerOnPercent: () => {},
       setImage: () => {},
@@ -176,25 +183,6 @@ export function initCrosshairViewer(opts) {
   apply();
 
   return {
-    getCenterPercent() {
-      const rect = viewport.getBoundingClientRect();
-      return {
-        left: Math.min(
-          95,
-          Math.max(
-            5,
-            50 - (state.x / Math.max(1, rect.width * state.scale)) * 100,
-          ),
-        ),
-        top: Math.min(
-          95,
-          Math.max(
-            5,
-            50 - (state.y / Math.max(1, rect.height * state.scale)) * 100,
-          ),
-        ),
-      };
-    },
     getState() {
       return { x: state.x, y: state.y, scale: state.scale };
     },
