@@ -1,6 +1,7 @@
 /**
- * Map scan: load photo, encode JPEG, POST /api/maps to the backend (or, in the Android app with
- * no backend reachable, a standalone scan against the build's llama-server endpoint), update history.
+ * Map scan: load photo, encode it (PNG for a server on the device or LAN, JPEG for a remote one),
+ * POST /api/maps to the backend (or, in the Android app with no backend reachable, a standalone
+ * scan against the build's llama-server endpoint), update history.
  */
 
 import {
@@ -31,8 +32,8 @@ import {
   computeRotatedDimensions,
 } from "./coord-math.js";
 import { clearRouteDestination } from "./route-sync.js";
-import { describeBackendVlmProblem } from "./endpoint-config.js";
-import { getBackendAssetUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
+import { chooseScanUploadFormat, describeBackendVlmProblem } from "./endpoint-config.js";
+import { getBackendAssetUrl, getBackendBaseUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
 import { isNativeApp } from "./http-client.js";
 import { clearStandaloneMap, runStandaloneTranspose } from "./standalone-transpose.js";
 import { loadUprightPhoto } from "./image-orientation.js";
@@ -51,6 +52,8 @@ const MAX_WORKING_DIMENSION = 2048;
 // Longest side of the uploaded photo: the server reads small map labels from it
 // (`LABEL_IMAGE_MAX_SIDE` in src/lib.rs) and runs path extraction on a smaller copy.
 const MAX_UPLOAD_DIMENSION = 2048;
+/** JPEG quality of the photo sent straight to llama-server when no TrailGraph server answers. */
+const STANDALONE_VLM_JPEG_QUALITY = 0.85;
 let cachedOriginalImage = null;
 let cachedOriginalSrc = null;
 let rotationRenderSeq = 0;
@@ -211,20 +214,18 @@ export async function applyPhotoRotation(rawDegrees, options = {}) {
     img.src = nextUrl;
   };
 
+  // PNG, not JPEG: the scan upload is drawn from this preview at the same size, so a lossy
+  // preview would halve colour detail (chroma subsampling) before the upload is even encoded.
   if (typeof canvas.toBlob === "function") {
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          applyRotatedUrl(canvas.toDataURL("image/jpeg", 0.92), false);
-          return;
-        }
-        applyRotatedUrl(URL.createObjectURL(blob), true);
-      },
-      "image/jpeg",
-      0.92,
-    );
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        applyRotatedUrl(canvas.toDataURL("image/png"), false);
+        return;
+      }
+      applyRotatedUrl(URL.createObjectURL(blob), true);
+    }, "image/png");
   } else {
-    applyRotatedUrl(canvas.toDataURL("image/jpeg", 0.92), false);
+    applyRotatedUrl(canvas.toDataURL("image/png"), false);
   }
 }
 
@@ -292,8 +293,12 @@ export async function runMapScan() {
   const requestedName = mapNameInput ? mapNameInput.value.trim() : "";
   const requestedMapType = mapTypeSelect ? mapTypeSelect.value : "auto";
 
+  const uploadFormat = chooseScanUploadFormat({
+    backendBaseUrl: getBackendBaseUrl(),
+    pageOrigin: window.location.origin,
+  });
   const scanPayload = {
-    image_base64: canvas.toDataURL("image/jpeg", 0.85),
+    image_base64: canvas.toDataURL(uploadFormat.mimeType, uploadFormat.quality),
     name: requestedName || undefined,
     map_type: requestedMapType !== "auto" ? requestedMapType : undefined,
     anchor1_px: scalePixel(appState.photoPinPixels[0]),
@@ -344,7 +349,11 @@ export async function runMapScan() {
       await runStandaloneScan(
         {
           uploadCanvas: canvas,
-          imageDataUrl: scanPayload.image_base64,
+          // The VLM resizes the image itself, so it gets a smaller JPEG rather than the PNG upload.
+          imageDataUrl:
+            uploadFormat.mimeType === "image/jpeg"
+              ? scanPayload.image_base64
+              : canvas.toDataURL("image/jpeg", STANDALONE_VLM_JPEG_QUALITY),
           imageWidth: canvas.width,
           imageHeight: canvas.height,
           anchor1Pixel: scanPayload.anchor1_px,
