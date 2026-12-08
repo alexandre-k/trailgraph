@@ -88,6 +88,8 @@ export const appState = {
   poiPlacementActive: false,
   poiDraftLatLng: null,
   poiDraftMarker: null,
+  /** Rendered POI dots for finger-tap resolution: `[{ nodeId, latLng, dotMarker }]` (graph-api.js). */
+  poiTapTargets: [],
   poiRefreshInFlight: false,
 };
 

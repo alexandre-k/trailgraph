@@ -1,14 +1,18 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
 
 buildscript {
-    
+    // One Kotlin Gradle plugin for every module; Kotlin-based Capacitor plugins
+    // (@capacitor/filesystem) read rootProject.ext.kotlin_version. 2.3 runs on JDK 25.
+    ext.kotlin_version = '2.3.21'
+
     repositories {
         google()
         mavenCentral()
     }
     dependencies {
-        classpath 'com.android.tools.build:gradle:8.7.2'
+        classpath 'com.android.tools.build:gradle:9.5.3'
         classpath 'com.google.gms:google-services:4.4.2'
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
 
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
@@ -24,6 +28,27 @@ allprojects {
     }
 }
 
-task clean(type: Delete) {
-    delete rootProject.buildDir
+// Kotlin-based Capacitor plugins (@capacitor/filesystem) call kotlin { jvmToolchain(21) }, which would
+// need a separately installed JDK 21 next to the JDK that runs Gradle (25 in the toolbox). Such modules
+// compile with the running JDK instead and still emit Java 21 bytecode (jvmTarget 21, their
+// compileOptions 21). The hook is registered here, before each module's build script applies AGP, so
+// it runs ahead of AGP's and KGP's own afterEvaluate hooks: after the plugin's jvmToolchain(21) call,
+// before anything reads (and freezes) the toolchain.
+def runningJavaLanguage = JavaLanguageVersion.of(JavaVersion.current().majorVersion)
+def kotlinPluginIds = ['kotlin-android', 'org.jetbrains.kotlin.android']
+subprojects { subproject ->
+    subproject.afterEvaluate {
+        if (!kotlinPluginIds.any { subproject.plugins.hasPlugin(it) }) return
+        def javaToolchain = subproject.extensions.getByType(JavaPluginExtension).toolchain
+        if (javaToolchain.languageVersion.getOrNull() == runningJavaLanguage) return
+        subproject.logger.info("${subproject.path}: Java toolchain ${javaToolchain.languageVersion.getOrNull()} -> running JDK ${runningJavaLanguage}")
+        javaToolchain.languageVersion.set(runningJavaLanguage)
+        subproject.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile).configureEach {
+            compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+        }
+    }
+}
+
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
 }

@@ -282,6 +282,34 @@ body.placing-poi #placement-helper {
   will-change: transform;
 }
 
+/* POI tap feedback: a ring that grows and fades where the finger selected a destination. */
+.leaflet-interactive.poi-hit-target {
+  cursor: pointer;
+}
+
+path.poi-tap-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: poi-tap-pulse 0.65s ease-out forwards;
+}
+
+@keyframes poi-tap-pulse {
+  from {
+    opacity: 1;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  path.poi-tap-pulse {
+    animation: none;
+  }
+}
+
 /* Compass */
 .map-compass-needle {
   transition: transform 0.08s linear;

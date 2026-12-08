@@ -9,8 +9,16 @@ import {
   EDGE_TYPE_COLORS,
   PATH_KIND_COLORS,
   setStatusLine,
+  showToast,
 } from "./state.js";
 import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
+import {
+  findNearestPoiTarget,
+  isTapGesture,
+  isTrailingClickOfTap,
+  POI_HIT_TARGET_RADIUS_PX,
+  POI_NEAREST_TAP_RADIUS_PX,
+} from "./poi-tap.js";
 import {
   describeOriginSnap,
   extractCypherRouteFromResult,
@@ -132,6 +140,108 @@ export async function fetchMapDetail(mapId) {
     return result.json;
   }
   return null;
+}
+
+/**
+ * Select the rendered POI whose dot is nearest `containerPoint` (map container px) within
+ * `maxRadiusPx`. Returns true when a POI was selected. Used by the POI hit circles and as the
+ * map-tap fallback, so dense or slightly off-centre taps pick the dot nearest the finger.
+ */
+export function selectPoiNearContainerPoint(containerPoint, maxRadiusPx = POI_NEAREST_TAP_RADIUS_PX) {
+  if (!containerPoint || !appState.poiTapTargets.length) return false;
+  const candidates = appState.poiTapTargets.map((target) => ({
+    nodeId: target.nodeId,
+    point: map.latLngToContainerPoint(target.latLng),
+  }));
+  const nearest = findNearestPoiTarget(containerPoint, candidates, maxRadiusPx);
+  if (!nearest) return false;
+  selectPoiDestination(nearest.nodeId);
+  return true;
+}
+
+let lastPoiTap = null;
+
+/**
+ * True when a click at `containerPoint` is the browser's trailing click of a pointer tap that
+ * already selected a POI (same spot, just after), so it is not handled twice.
+ */
+export function wasPoiJustTapped(containerPoint, nowMs = performance.now()) {
+  return isTrailingClickOfTap(lastPoiTap, containerPoint, nowMs);
+}
+
+/**
+ * Select POIs on touch taps detected from pointer events, not only from `click`: browsers drop
+ * the click when the finger rolls more than a few px, while a tap here allows `TAP_SLOP_PX`.
+ * A tap within `POI_NEAREST_TAP_RADIUS_PX` of a dot selects it and suppresses the trailing click,
+ * so it neither starts a second route request nor moves an unlocked user pin.
+ */
+export function wirePoiTapGestures(targetMap = map) {
+  const container = targetMap.getContainer();
+  const activePointers = new Map();
+  let maxActivePointers = 0;
+  container.addEventListener(
+    "pointerdown",
+    (pointerEvent) => {
+      if (pointerEvent.pointerType === "mouse") return;
+      if (!activePointers.size) maxActivePointers = 0;
+      activePointers.set(pointerEvent.pointerId, {
+        x: pointerEvent.clientX,
+        y: pointerEvent.clientY,
+        timeMs: pointerEvent.timeStamp,
+      });
+      maxActivePointers = Math.max(maxActivePointers, activePointers.size);
+    },
+    { capture: true, passive: true },
+  );
+  const finishPointer = (pointerEvent, isCancelled) => {
+    const pointerDown = activePointers.get(pointerEvent.pointerId);
+    activePointers.delete(pointerEvent.pointerId);
+    if (isCancelled || !pointerDown || appState.poiPlacementActive) return;
+    const pointerUp = { x: pointerEvent.clientX, y: pointerEvent.clientY, timeMs: pointerEvent.timeStamp };
+    if (!isTapGesture(pointerDown, pointerUp, maxActivePointers)) return;
+    // Taps on controls, popups or markers floating over the map are theirs, not the map's.
+    const tappedElement = pointerEvent.target;
+    if (tappedElement && tappedElement.closest && tappedElement.closest(".leaflet-marker-icon, .leaflet-popup, .leaflet-control")) {
+      return;
+    }
+    const tapPoint = targetMap.mouseEventToContainerPoint(pointerEvent);
+    if (selectPoiNearContainerPoint(tapPoint)) {
+      lastPoiTap = { x: tapPoint.x, y: tapPoint.y, timeMs: performance.now() };
+    }
+  };
+  container.addEventListener("pointerup", (pointerEvent) => finishPointer(pointerEvent, false), { capture: true, passive: true });
+  container.addEventListener("pointercancel", (pointerEvent) => finishPointer(pointerEvent, true), { capture: true, passive: true });
+}
+
+/**
+ * Immediate feedback (goal styling, pulse ring, "B · name" toast), then route to the POI as B.
+ * A toast rather than a popup: a popup would cover neighbouring dots and swallow the next tap.
+ */
+export function selectPoiDestination(nodeId) {
+  const target = appState.poiTapTargets.find((entry) => entry.nodeId === nodeId);
+  if (target) {
+    appState.poiTapTargets.forEach((entry) => {
+      if (entry.nodeId !== nodeId && entry.dotMarker.options.radius === 8 && entry.isTapSelected) {
+        entry.dotMarker.setStyle({ radius: 6, color: "#38BDF8", fillColor: "#7DD3FC" });
+        entry.isTapSelected = false;
+      }
+    });
+    target.dotMarker.setStyle({ radius: 8, color: "#06B6D4", fillColor: "#22D3EE" });
+    target.isTapSelected = true;
+    const pulseRing = L.circleMarker(target.latLng, {
+      radius: 16,
+      color: "#22D3EE",
+      weight: 3,
+      fill: false,
+      interactive: false,
+      className: "poi-tap-pulse",
+    }).addTo(map);
+    setTimeout(() => map.removeLayer(pulseRing), 700);
+    map.closePopup();
+    showToast("B · " + target.name);
+    if (typeof navigator.vibrate === "function") navigator.vibrate(12);
+  }
+  window.dispatchEvent(new CustomEvent("trailgraph:destination-selected", { detail: { nodeId } }));
 }
 
 export function clearDijkstraRouteLayer() {
@@ -264,6 +374,8 @@ export function renderGlowingCypherRoute(routeInfo) {
         iconAnchor: [13, 13],
       }),
       zIndexOffset: 900,
+      // Badges sit on top of POI dots; taps go through to the POI hit targets (nearest dot wins).
+      interactive: false,
     }).addTo(routeLayerGroup);
     startMarker.bindPopup("A • " + routeInfo.startLabel + distanceNote);
   }
@@ -276,6 +388,8 @@ export function renderGlowingCypherRoute(routeInfo) {
       iconAnchor: [13, 13],
     }),
     zIndexOffset: 900,
+    // The B badge covers its POI dot; taps go through to the POI hit targets (nearest dot wins).
+    interactive: false,
   }).addTo(routeLayerGroup);
   endMarker.bindPopup("B • " + routeInfo.endLabel + distanceNote);
 
@@ -866,6 +980,7 @@ export async function loadRoute() {
   }
   clearDijkstraRouteLayer();
   appState.routeLayer = L.layerGroup().addTo(map);
+  appState.poiTapTargets = [];
   appState.dijkstraRouteLayer = L.layerGroup().addTo(map);
   appState.activeMapNodes = routeJson.all_nodes || routeJson.nodes || [];
   const activeStartNodeId = routeJson.start_id || null;
@@ -913,24 +1028,40 @@ export async function loadRoute() {
     const isGoal = Boolean(node.goal) || node.id === appState.selectedGoalId;
     const isPoi = node.label === "POI" || node.hidden === false;
     if (!isStart && !isGoal && !isPoi) return;
+    // Compact visible dot; taps go to the invisible 44×44 px hit circle drawn above it.
     const marker = L.circleMarker([node.lat, node.lon], {
       radius: isGoal || isStart ? 8 : 6,
       color: isGoal ? "#06B6D4" : isStart ? "#F97316" : "#38BDF8",
       fillColor: isGoal ? "#22D3EE" : isStart ? "#FB923C" : "#7DD3FC",
       fillOpacity: 0.92,
       weight: 2,
+      interactive: false,
     }).addTo(appState.routeLayer);
     const categoryNote = node.category || node.kind ? " [" + (node.category || node.kind) + "]" : "";
     marker.bindPopup((node.name || node.id) + categoryNote + (isGoal ? " (goal)" : ""));
-    marker.on("click", (clickEvent) => {
-      if (clickEvent && clickEvent.originalEvent) {
-        L.DomEvent.stopPropagation(clickEvent);
+    appState.poiTapTargets.push({
+      nodeId: node.id,
+      name: node.name || node.id,
+      latLng: marker.getLatLng(),
+      dotMarker: marker,
+    });
+    const hitTarget = L.circleMarker([node.lat, node.lon], {
+      radius: POI_HIT_TARGET_RADIUS_PX,
+      stroke: false,
+      fill: true,
+      fillColor: "#000000",
+      fillOpacity: 0,
+      className: "poi-hit-target",
+    }).addTo(appState.routeLayer);
+    hitTarget.on("click", (clickEvent) => {
+      // While a new POI is being placed, the tap belongs to the placement (map click handler).
+      if (appState.poiPlacementActive) return;
+      if (clickEvent && clickEvent.originalEvent) L.DomEvent.stopPropagation(clickEvent);
+      const tapPoint = clickEvent && clickEvent.containerPoint;
+      if (wasPoiJustTapped(tapPoint)) return; // the pointer tap handler already selected it
+      if (!selectPoiNearContainerPoint(tapPoint, POI_HIT_TARGET_RADIUS_PX + 1)) {
+        selectPoiDestination(node.id);
       }
-      window.dispatchEvent(
-        new CustomEvent("trailgraph:destination-selected", {
-          detail: { nodeId: node.id },
-        }),
-      );
     });
   };
 

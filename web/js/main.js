@@ -36,6 +36,9 @@ import {
   clearActiveCypherRouteLayer,
   clearCypherHighlightLayer,
   selectCypherHitForNode,
+  selectPoiNearContainerPoint,
+  wasPoiJustTapped,
+  wirePoiTapGestures,
   clearDijkstraRouteLayer,
   deleteMapOnServer,
   deleteAllMapsOnServer,
@@ -337,6 +340,9 @@ function wireCypherDrawer() {
     const clickedPair = [mapEvent.latlng.lat, mapEvent.latlng.lng];
     appState.lastClickedLatLng = clickedPair;
     if (handlePoiPlacementTap(clickedPair)) return;
+    // A tap that just misses a POI dot selects that POI rather than moving the user pin;
+    // a click trailing a pointer tap that already selected a POI is ignored.
+    if (wasPoiJustTapped(mapEvent.containerPoint) || selectPoiNearContainerPoint(mapEvent.containerPoint)) return;
     if (drawer && !drawer.classList.contains("hidden") && cypherInput) {
       const updatedQuery = updateCreatePoiCoordinatesInQuery(cypherInput.value, clickedPair);
       if (updatedQuery) {
@@ -1239,6 +1245,7 @@ function boot() {
   initPoiActions();
   initShareSheet();
   initMapCompass(map);
+  wirePoiTapGestures(map);
   trackBottomOverlayHeight();
 
   appState.mapHistory = removeHistoryEntries(

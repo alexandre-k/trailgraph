@@ -9,17 +9,27 @@ import {
   createPixelToGpsTransform,
 } from "./coord-math.js";
 
+import { installRotationRenderSync, ROTATION_SAFE_RENDERER_PADDING } from "./rotation-render-sync.js";
+import { chooseClickTolerancePx } from "./poi-tap.js";
+
 /** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
 const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
 
+// Must run before the map (and its default renderer) is created.
+if (ROTATION_PLUGIN_LOADED) installRotationRenderSync(L);
+
 export const map = L.map("main-map", {
   zoomControl: false,
+  // Paths stay drawn into the corners while the map turns mid-gesture (see rotation-render-sync.js).
+  renderer: L.svg({ padding: ROTATION_PLUGIN_LOADED ? ROTATION_SAFE_RENDERER_PADDING : 0.1 }),
   attributionControl: true,
   rotate: ROTATION_PLUGIN_LOADED,
   bearing: 0,
   touchRotate: ROTATION_PLUGIN_LOADED,
   shiftKeyRotate: ROTATION_PLUGIN_LOADED,
   rotateControl: false,
+  // A finger may roll a few px during a tap; Leaflet's default 3 px tolerance turned that into a drag.
+  clickTolerance: chooseClickTolerancePx(window.matchMedia("(pointer: coarse)").matches),
 }).setView(appState.userPosition, 17);
 
 export function supportsMapRotation(targetMap = map) {

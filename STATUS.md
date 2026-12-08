@@ -25,7 +25,7 @@
   - LocalSend: in the app, Share / Save writes the bundle to the cache and opens Android's share sheet (`@capacitor/filesystem` + `@capacitor/share`, previously it only pointed to the clipboard); in browsers the file variant is chosen with `canShare` (`application/json` `.trailgraph.json`, then `text/plain`, then `.trailgraph.json.txt` for Chrome on Android's allowlist), only the file is shared, and failures fall back to a download. Copy to Clipboard refuses copies above 900 KB in the app (Android clipboard limit) instead of failing silently.
   - Verified (2026-12-08): `./gradlew assembleDebug lintDebug testDebugUnitTest` succeeds (JDK 21; no lint findings in app code; `GnssSatelliteSummaryTest` 4/4); Export sheet driven in Firefox with mocked Chrome-Android, Safari and no-file-share browsers (`….trailgraph.json.txt` / `….trailgraph.json` shared, download respectively); Copy to Clipboard with a real pointer click copied 1.9 MB of light JSON for 6 maps.
   - Not verified: no Android device or emulator image was available, so the plugin and LocalSend have not run on a phone. Device checklist:
-    1. `npm run build && npx cap sync android`, build with JDK 21 (`npm run build:apk`), `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
+    1. `npm run build && npx cap sync android`, build with JDK 21–25 (`npm run build:apk`), `adb install -r android/app/build/outputs/apk/debug/app-debug.apk`.
     2. GNSS: open the app outdoors, turn on Live GPS and allow precise location. Within a few seconds the pill changes from `Sats: waiting for GNSS…` to `Sats: used/inView`; tap it and check per-constellation lines (compare with a GNSS test app). Deny the permission once: the pill reads `Sats: N/A (no permission)`. Turn Live GPS off and background the app; `adb shell dumpsys location | grep -i gnss` should show no TrailGraph status listener.
     3. LocalSend (app): History → Export → Share / Save → LocalSend → send to a second device; on the receiver open TrailGraph → Import → choose the received `.trailgraph.json` and check the toast counts and that the map opens. Repeat with images on and off.
     4. LocalSend (Chrome on Android, served over HTTPS): Share / Save shows the share sheet with LocalSend and sends `….trailgraph.json.txt`; importing that file works the same.
@@ -57,6 +57,25 @@
   - `toolbox run -c toolbox-network node scripts/check-js.mjs`: all 27 JS files passed; `npm test`: **88 passed, 0 failed** (new: `gps-signal`, `map-orientation`, `share-bundle`, `vlm-stages`, native GNSS payloads, LocalSend file candidates); `npm run build` builds `dist/`.
   - Android (`android/`, JDK 21): `./gradlew assembleDebug lintDebug testDebugUnitTest` succeeds; 5 JVM unit tests pass.
 
+- **Mid-gesture overlay lock, reliable POI taps, JDK 25 Android build (2026-12-08)**:
+  - Bug: during a two-finger pinch with rotation, POI dots and route lines drifted up to 320 px off the photo until the fingers lifted (leaflet-rotate redrew paths at the new zoom before they were re-projected). Fixed by `web/js/rotation-render-sync.js`: on `rotate`, the SVG renderer re-bases only when its paths match the current zoom and pixel origin, and otherwise applies the zoom transform, as on `zoom`. Rotation-safe renderer padding (0.7) keeps turned paths unclipped. Mid-gesture worst gap now ≤ 2.2 px for pinch-out, rotate and pinch-in + rotate with fingers down, ≤ 1.4 px during zoom animations (details: `ARCHITECTURE.md` → Overlay & Transform Alignment Audit).
+  - Bug: POI taps on phones often missed, panned, or moved an unlocked user pin. Now:
+    - each POI has a 44×44 px invisible hit target behind a compact dot;
+    - taps resolve to the nearest POI within 28 px;
+    - pointer-based tap detection accepts up to 10 px finger roll;
+    - the trailing click is deduplicated, so no double route and no pin move;
+    - `clickTolerance` is 8 px on touch screens;
+    - the A/B badges no longer swallow taps;
+    - selection feedback is the goal styling, a pulse ring, a `B · name` toast, haptics and the route.
+  - Android: debug and release APKs build on JDK 25 (Gradle 9.8.2, AGP 9.5.3 with `android.builtInKotlin=false` / `android.newDsl=false`, Kotlin 2.3.21; a root `subprojects` hook redirects `@capacitor/filesystem`'s `jvmToolchain(21)` to the running JDK with `jvmTarget` 21). `npm run build:apk` checks for Java ≥ 21. Details: `ARCHITECTURE.md` → Android, `BUILD_APK.md`.
+  - Verified (2026-12-08):
+    - `npm run verify:interactions` (new) passes in two consecutive runs: mid-gesture alignment within 3 px; 30/30 POI checks per location mode; 0 pin moves from POI taps.
+    - `npm run verify:rotated`: 0.83 px, 0 seam pixels at 0°/45°/135°/270°.
+    - `check-js`: 31 modules. `npm test`: **97 passed, 0 failed** (new: `poi-tap`, `rotation-render-sync`). `npm run build` passes.
+    - `cargo test --no-fail-fast`: 67 passed, 1 failed (the known `DEFAULT_VLM_URL` funabashi expectation, unchanged).
+    - On JDK 25: `./gradlew assembleDebug`, `assembleRelease` (`app-release-unsigned.apk`), `lintDebug` and `testDebugUnitTest` (5 tests) succeed.
+  - Not verified on a phone: no Android device or emulator was available. Taps were driven as WebDriver touch input in Firefox with a coarse pointer. Checklist: install the debug APK, then at zoom 15–17 tap POI dots with a fingertip, including slightly beside the dot and between two close POIs. The intended POI should turn cyan and toast `B · name` on the first tap, and the user pin should stay put in manual-unlocked mode. Then pinch and twist with two fingers and watch that the dots and route stay on the photo.
+
 - **Next Steps**:
   - Android: run the device checklist above (GNSS plugin and LocalSend) on a phone.
   - Park labels: split boxes that hold two labels, skip 現在位置 fragments, and reconnect the west lawn loop on the Gyoda board.
@@ -79,7 +98,7 @@
   - Long VLM scans no longer report "server unreachable" (`web/js/graph-api.js`, `web/js/map-scanner.js`): the scan request aborted after 180 s while the server allows the VLM 240 s (`DEFAULT_VLM_TIMEOUT_SECONDS`), so slow local models (e.g. gemma-3-12b at ~10 tokens/s generating ~1300 tokens) finished after the browser had given up. Map scans and POI refreshes now wait `VLM_REQUEST_TIMEOUT_MS` (240 s + 90 s for extraction and persistence), and a client timeout is reported as such instead of as an unreachable server.
   - Road-following routes to new POIs (`src/graph/poi_snap.rs`, `web/js/main.js`, `web/js/cypher-helpers.js`): Create POI used to snap to the nearest *major-component* edge however far away it was. A POI 5 m from a small road fragment on the Gyoda map was joined to a junction 244 m away, so routes ended in a straight line across blocks. Manual POIs now split the nearest road edge within `$snap_threshold_m` (`appState.poiSnapThresholdMeters`, default 80 m), and out-of-reach POIs are reported instead of being connected by a long straight line. The new POI becomes the reactive route destination at once. Create POI ids now get a per-session suffix (`poi-custom-N-<base36 time>`) so they no longer collide after a reload.
   - `scripts/build-web.mjs` builds `dist/` cleanly (`npm run build`).
-  - `npx cap add android` and `npx cap sync android` succeed and populate `android/`; Gradle APK compilation requires JDK 17/21 rather than the container's OpenJDK 25 (`Unsupported class file major version 69`).
+  - `npx cap add android` and `npx cap sync android` succeed and populate `android/`; Gradle APK compilation runs on JDK 21–25, including the container's OpenJDK 25 (Gradle 9.8.2 / AGP 9.5.3, see the 2026-12-08 entry).
 
 - **Documentation & Reproducible Walkthrough**:
   - Architecture & Theory: `ARCHITECTURE.md`, `THEORETICAL_BACKGROUND.md`, `BUILD_APK.md`.

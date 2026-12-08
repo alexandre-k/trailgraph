@@ -10,7 +10,8 @@
     "test": "node --test web/js/test/**/*.test.js",
     "check:js": "node scripts/check-js.mjs",
     "test:all": "npm run check:js && npm test",
-    "verify:rotated": "node scripts/verify-rotated-map.mjs"
+    "verify:rotated": "node scripts/verify-rotated-map.mjs",
+    "verify:interactions": "node scripts/verify-map-interactions.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^7.0.0",
