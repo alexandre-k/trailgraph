@@ -1,7 +1,10 @@
 // npm run build:apk [debug|release]: add the Android platform once, keep the manifest to GPS /
 // location + network permissions (Nearby devices, Bluetooth and camera stripped from merged
 // libraries), sync web/ and the Capacitor plugins, run Gradle with the current JDK, then fail if
-// the merged manifest asks for any permission outside that set.
+// the merged manifest asks for any permission outside that set or lost the network security
+// config (cleartext http:// only to LAN hosts, see android/app/src/main/res/xml/
+// network_security_config.xml; Gradle adds this machine's LAN IPv4 addresses and
+// TRAILGRAPH_LAN_HOSTS to it, e.g. `TRAILGRAPH_LAN_HOSTS=192.168.8.176 npm run build:apk`).
 //
 // Toolchain (android/): Gradle 9.8.2, Android Gradle Plugin 9.5.3, Kotlin 2.3.21. Gradle 9
 // runs on JDK 21–25, so the toolbox's JDK 25 builds directly; Capacitor modules emit Java 21
@@ -49,6 +52,10 @@ const FORBIDDEN_PERMISSIONS = [
 ];
 const TOOLS_NAMESPACE = 'xmlns:tools="http://schemas.android.com/tools"';
 const GPS_FEATURE = '<uses-feature android:name="android.hardware.location.gps" android:required="false" />';
+const NETWORK_SECURITY_ATTRIBUTE = 'android:networkSecurityConfig="@xml/network_security_config"';
+const NETWORK_SECURITY_CONFIG_PATH = 'android/app/src/main/res/xml/network_security_config.xml';
+const GENERATED_NETWORK_SECURITY_CONFIG_PATH =
+  'android/app/build/generated/trailgraph/lanNetworkSecurity/res/xml/network_security_config.xml';
 
 function ensureManifestPermissions(manifestPath) {
   let manifestXml = readFileSync(manifestPath, 'utf8');
@@ -77,6 +84,11 @@ function ensureManifestPermissions(manifestPath) {
   if (additions.length) {
     manifestXml = manifestXml.replace('</manifest>', additions.map((line) => `    ${line}\n`).join('') + '</manifest>');
   }
+  if (!manifestXml.includes(NETWORK_SECURITY_ATTRIBUTE)) {
+    manifestXml = manifestXml
+      .replace(/\s*android:usesCleartextTraffic="[^"]*"/, '')
+      .replace(/<application\b/, `<application\n        ${NETWORK_SECURITY_ATTRIBUTE}`);
+  }
   writeFileSync(manifestPath, manifestXml);
 }
 
@@ -104,6 +116,16 @@ function verifyMergedManifestPermissions(variantName) {
     (match) => match[1],
   );
   console.log(`Merged manifest permissions: ${requestedPermissions.join(', ')}`);
+  if (!mergedXml.includes(NETWORK_SECURITY_ATTRIBUTE)) {
+    console.error('Merged manifest lost android:networkSecurityConfig; LAN cleartext would be blocked.');
+    process.exit(1);
+  }
+  if (existsSync(GENERATED_NETWORK_SECURITY_CONFIG_PATH)) {
+    const cleartextHosts = [
+      ...readFileSync(GENERATED_NETWORK_SECURITY_CONFIG_PATH, 'utf8').matchAll(/<domain includeSubdomains="(true|false)">([^<]+)<\/domain>/g),
+    ].map((match) => (match[1] === 'true' ? `*.${match[2]}` : match[2]));
+    console.log(`Cleartext http:// allowed to: ${cleartextHosts.join(', ')} (other hosts: HTTPS only)`);
+  }
 }
 
 const javaMajorVersion = detectJavaMajorVersion();
@@ -117,6 +139,10 @@ if (javaMajorVersion == null || javaMajorVersion < MINIMUM_JAVA_MAJOR) {
 console.log(`Java ${javaMajorVersion}: ${process.env.JAVA_HOME || 'java on PATH'}`);
 
 if (!existsSync('android')) runCommand('npx cap add android');
+if (!existsSync(NETWORK_SECURITY_CONFIG_PATH)) {
+  console.error(`${NETWORK_SECURITY_CONFIG_PATH} is missing; restore it from git (the manifest references it).`);
+  process.exit(1);
+}
 ensureManifestPermissions('android/app/src/main/AndroidManifest.xml');
 runCommand('npx cap sync android');
 runCommand(`./gradlew assemble${buildVariant}`, { cwd: 'android' });

@@ -5,7 +5,6 @@
 import {
   $,
   appState,
-  API_BASE,
   DEFAULT_SCENARIO,
   SCENARIO_STARTS,
   loadHistoryFromStorage,
@@ -94,6 +93,7 @@ import {
   stopGpsTelemetry,
 } from "./gps-telemetry.js";
 import { initMapCompass } from "./map-compass.js";
+import { clearStandaloneVlmLayer } from "./standalone-transpose.js";
 import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
 import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
 import {
@@ -102,6 +102,12 @@ import {
   saveVlmStages,
   usesAnyVlmStage,
 } from "./vlm-stages.js";
+import {
+  ENDPOINTS_CHANGED_EVENT,
+  getBackendAssetUrl,
+  hasBackendTarget,
+  initEndpointSettings,
+} from "./endpoint-settings.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -515,7 +521,7 @@ function buildHistoryThumbnail(item) {
   const thumbSource = item.thumbnail
     ? item.thumbnail
     : item.imageUrl
-      ? API_BASE + item.imageUrl
+      ? getBackendAssetUrl(item.imageUrl)
       : null;
   if (thumbSource) {
     const thumbImage = document.createElement("img");
@@ -555,6 +561,7 @@ function buildHistoryCard(item) {
   if (item.poiCount) metaParts.push(item.poiCount + " POIs");
   if (item.mapType && item.mapType !== "auto") metaParts.push(item.mapType);
   if (item.vlmStatus === "vlm_disabled") metaParts.push("no VLM");
+  if (item.vlmStatus === "offline_cv_only") metaParts.push("VLM failed · CV only");
   const textColumn = document.createElement("div");
   textColumn.className = "flex-1 min-w-0";
   textColumn.innerHTML =
@@ -734,6 +741,7 @@ async function selectHistoryItem(item) {
   const sheet = $("history-sheet");
   if (sheet) sheet.classList.add("hidden");
 
+  clearStandaloneVlmLayer();
   const detail = await fetchMapDetail(item.id);
   appState.activeMapDetail = detail;
   if (detail && detail.bounds) {
@@ -743,13 +751,13 @@ async function selectHistoryItem(item) {
     }
     if (detail.image_url) {
       const placedExactly = showTransformedPhotoOverlay(
-        API_BASE + detail.image_url,
+        getBackendAssetUrl(detail.image_url),
         detail.transform,
         detail.image_width,
         detail.image_height,
       );
       if (!placedExactly) {
-        showBoundsPhotoOverlay(API_BASE + detail.image_url, detail.bounds);
+        showBoundsPhotoOverlay(getBackendAssetUrl(detail.image_url), detail.bounds);
       }
     } else {
       clearPhotoOverlay();
@@ -763,7 +771,7 @@ async function selectHistoryItem(item) {
       $("cypher-input").value = detail.suggested_cypher[0];
     }
   } else if (item.imageUrl && item.bounds) {
-    showBoundsPhotoOverlay(API_BASE + item.imageUrl, item.bounds);
+    showBoundsPhotoOverlay(getBackendAssetUrl(item.imageUrl), item.bounds);
     if (!hasRealUserPosition()) {
       setUserPositionWithSync(
         [item.bounds.center_lat, item.bounds.center_lon],
@@ -1242,6 +1250,8 @@ function boot() {
   wireLocationMode();
   wireCalibration();
   wireVlmStageToggles();
+  initEndpointSettings();
+  window.addEventListener(ENDPOINTS_CHANGED_EVENT, () => refreshHistoryFromServer());
   initPoiActions();
   initShareSheet();
   initMapCompass(map);
@@ -1254,6 +1264,9 @@ function boot() {
   );
   renderHistoryList();
   refreshHistoryFromServer();
+  if (!hasBackendTarget()) {
+    setStatusLine("TrailGraph backend URL not set — open Transpose a Map → Server / VLM Endpoint");
+  }
 
   if (liveGpsUnavailableReason()) {
     setUserPositionWithSync(

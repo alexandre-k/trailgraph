@@ -989,7 +989,7 @@ pub(crate) async fn post_vlm_chat(
     let status = http_response.status();
     if !status.is_success() {
         let error_text = http_response.text().await.unwrap_or_default();
-        return Err(format!("VLM HTTP {status}: {error_text}"));
+        return Err(format!("VLM endpoint {endpoint} returned HTTP {status}: {error_text}"));
     }
     let response_json: JsonValue = http_response
         .json()

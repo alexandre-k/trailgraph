@@ -31,7 +31,6 @@ export const PATH_KIND_COLORS = {
   exit: "#F27D52",
 };
 
-export const API_BASE = window.TG_API || localStorage.tg_api || "";
 export const HISTORY_STORAGE_KEY = "trailgraph_map_history_v2";
 export const PENDING_MAP_DELETIONS_STORAGE_KEY =
   "trailgraph_pending_map_deletions_v1";
@@ -91,11 +90,24 @@ export const appState = {
   /** Rendered POI dots for finger-tap resolution: `[{ nodeId, latLng, dotMarker }]` (graph-api.js). */
   poiTapTargets: [],
   poiRefreshInFlight: false,
+  /** Standalone (direct llama-server) POIs and path traces, not persisted (standalone-transpose.js). */
+  standaloneVlmLayer: null,
 };
 
-export function setScanMessage(text) {
+export const SCAN_MESSAGE_TONES = Object.freeze({ NEUTRAL: "neutral", ERROR: "error", SUCCESS: "success" });
+const SCAN_MESSAGE_TONE_CLASSES = {
+  neutral: "text-ink-muted",
+  error: "text-coral-north",
+  success: "text-gps-emerald",
+};
+
+/** Transpose-sheet status text; `tone` colours it (`error` #FB7185, `success` #10B981). */
+export function setScanMessage(text, tone = SCAN_MESSAGE_TONES.NEUTRAL) {
   const el = $("scan-msg");
-  if (el) el.textContent = text || "";
+  if (!el) return;
+  el.textContent = text || "";
+  Object.values(SCAN_MESSAGE_TONE_CLASSES).forEach((className) => el.classList.remove(className));
+  el.classList.add(SCAN_MESSAGE_TONE_CLASSES[tone] || SCAN_MESSAGE_TONE_CLASSES.neutral);
 }
 
 export function setStatusLine(text) {

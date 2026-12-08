@@ -1,16 +1,19 @@
 /**
- * Map scan: load photo, encode JPEG, POST /api/scan-map, update history.
+ * Map scan: load photo, encode JPEG, POST /api/maps to the configured backend (or, with no
+ * backend reachable, a standalone scan against the direct llama-server endpoint), update history.
  */
 
 import {
   $,
   appState,
-  API_BASE,
   setScanMessage,
+  setStatusLine,
+  SCAN_MESSAGE_TONES,
   loadHistoryFromStorage,
   saveHistoryToStorage,
 } from "./state.js";
 import {
+  getLastBackendFailure,
   postJson,
   VLM_REQUEST_TIMEOUT_MS,
   loadRoute,
@@ -28,6 +31,14 @@ import {
   computeRotatedDimensions,
 } from "./coord-math.js";
 import { clearRouteDestination } from "./route-sync.js";
+import { describeBackendVlmProblem } from "./endpoint-config.js";
+import {
+  getBackendAssetUrl,
+  getVlmEndpoint,
+  hasBackendTarget,
+  revealEndpointSettings,
+} from "./endpoint-settings.js";
+import { clearStandaloneVlmLayer, runStandaloneTranspose } from "./standalone-transpose.js";
 import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
 import {
   map,
@@ -309,27 +320,66 @@ export async function runMapScan() {
     );
   }, 1000);
 
-  let scanResponse;
+  const vlmEndpoint = getVlmEndpoint();
+  let scanResponse = null;
   try {
-    scanResponse = await postJson("/api/maps", scanPayload, VLM_REQUEST_TIMEOUT_MS);
+    if (hasBackendTarget()) {
+      scanResponse = await postJson("/api/maps", scanPayload, VLM_REQUEST_TIMEOUT_MS);
+    }
   } finally {
     clearInterval(progressTimer);
   }
 
   if (!scanResponse) {
-    setScanMessage("server unreachable");
+    const backendFailure = getLastBackendFailure();
+    const backendReason = hasBackendTarget()
+      ? (backendFailure && backendFailure.message) || "TrailGraph backend unreachable"
+      : "TrailGraph backend URL not set";
+    console.error("[scan] backend scan unavailable:", backendReason);
+    if (callsVlm && vlmEndpoint.url) {
+      await runStandaloneScan(
+        {
+          imageDataUrl: scanPayload.image_base64,
+          imageWidth: canvas.width,
+          imageHeight: canvas.height,
+          anchor1Pixel: scanPayload.anchor1_px,
+          anchor1Gps: anchorGps1,
+          anchor2Pixel: scanPayload.anchor2_px,
+          anchor2Gps: anchorGps2,
+          displayImageUrl: img.src,
+          displayImageWidth: img.naturalWidth,
+          displayImageHeight: img.naturalHeight,
+          displayAnchor1Pixel: appState.photoPinPixels[0],
+          displayAnchor2Pixel: appState.photoPinPixels[1],
+        },
+        vlmEndpoint,
+        backendReason,
+      );
+      return;
+    }
+    const remedy = callsVlm
+      ? " — set a backend URL, or a direct llama-server VLM URL for a standalone scan"
+      : " — CV extraction needs the backend (VLM stages are off, so no standalone scan)";
+    setScanMessage(backendReason + remedy, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine(backendReason);
     if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
+    if (!hasBackendTarget() || (backendFailure && backendFailure.kind !== "timeout")) revealEndpointSettings();
     return;
   }
 
   appState.isOffline = false;
   const scanJson = scanResponse.json;
   if (!scanResponse.ok) {
-    setScanMessage(scanJson.error || "scan failed");
+    const failureText = scanJson.error || "scan failed (HTTP " + scanResponse.status + ")";
+    console.error("[scan] backend scan failed:", failureText);
+    setScanMessage(failureText, SCAN_MESSAGE_TONES.ERROR);
     if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
     refreshCredits();
     return;
   }
+  clearStandaloneVlmLayer();
+  const vlmProblem = describeBackendVlmProblem(scanJson, appState.vlmStages);
+  if (vlmProblem) console.error("[vlm] " + vlmProblem);
 
   const scenarioId =
     scanJson.id ||
@@ -351,9 +401,7 @@ export async function runMapScan() {
     scanJson.node_count ||
     0;
   const poiCount = stats.poi_count || scanJson.poi_count || 0;
-  const resolvedImageUrl = scanJson.image_url
-    ? API_BASE + scanJson.image_url
-    : null;
+  const resolvedImageUrl = getBackendAssetUrl(scanJson.image_url);
 
   const historyItem = {
     id: scenarioId,
@@ -380,16 +428,17 @@ export async function runMapScan() {
   appState.mapHistory = filtered.slice(0, 30);
   appState.activeHistoryId = historyItem.id;
 
-  setScanMessage(
-    "done · " +
-      (historyItem.nodeCount || "?") +
-      " nodes · " +
-      poiCount +
-      " POIs · " +
-      (scanJson.vlm_status || "?") +
-      " · " +
-      scenarioId,
-  );
+  const doneSummary =
+    (historyItem.nodeCount || "?") + " nodes · " + poiCount + " POIs · " + scenarioId;
+  if (vlmProblem) {
+    setScanMessage("saved CV-only · " + doneSummary + " · " + vlmProblem, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine(vlmProblem);
+  } else {
+    setScanMessage(
+      "done · " + doneSummary + " · " + (scanJson.vlm_status || "?"),
+      SCAN_MESSAGE_TONES.SUCCESS,
+    );
+  }
   if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
 
   let overlayApplied = resolvedImageUrl
@@ -434,6 +483,59 @@ export async function runMapScan() {
   window.dispatchEvent(
     new CustomEvent("trailgraph:history-updated", { detail: historyItem }),
   );
+}
+
+/**
+ * Standalone scan through the direct llama-server endpoint (no backend reachable): overlay the
+ * photo from the two anchors and draw the VLM's POIs and path traces. Every failure is shown
+ * with the endpoint URL; a reply without any POI or path is reported, never shown as success.
+ */
+async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
+  const stageNote = describeVlmStages(appState.vlmStages);
+  const startedAt = Date.now();
+  const progressTimer = setInterval(() => {
+    setScanMessage(
+      "standalone · " + stageNote + " via " + vlmEndpoint.url + " (" + Math.round((Date.now() - startedAt) / 1000) + "s)",
+    );
+  }, 1000);
+  setScanMessage(backendReason + " → standalone scan via " + vlmEndpoint.url);
+  let summary;
+  try {
+    summary = await runStandaloneTranspose(scan, appState.vlmStages, vlmEndpoint);
+  } catch (standaloneError) {
+    const message = standaloneError && standaloneError.message ? standaloneError.message : String(standaloneError);
+    console.error("[vlm] standalone scan failed:", message);
+    setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine(message);
+    return;
+  } finally {
+    clearInterval(progressTimer);
+    if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
+  }
+
+  showPhotoOverlay(
+    scan.displayImageUrl,
+    scan.displayAnchor1Pixel,
+    scan.anchor1Gps,
+    scan.displayAnchor2Pixel,
+    scan.anchor2Gps,
+    scan.displayImageWidth,
+    scan.displayImageHeight,
+  );
+  if (!hasRealUserPosition()) setUserPosition(scan.anchor1Gps, USER_POSITION_SOURCES.MAP_CENTER);
+  const resultText =
+    summary.poiCount + " POIs · " + summary.pathCount + " paths · " + Math.round(summary.latencyMs / 1000) + " s via " + summary.endpointUrl;
+  const foundNothing =
+    (!appState.vlmStages.pois || summary.poiCount === 0) && (!appState.vlmStages.paths || summary.pathCount === 0);
+  if (foundNothing) {
+    const message = "VLM at " + summary.endpointUrl + " replied but found no POIs or paths";
+    setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine(message);
+    return;
+  }
+  setScanMessage("standalone done · " + resultText + " · not saved (no backend)", SCAN_MESSAGE_TONES.SUCCESS);
+  setStatusLine("Standalone VLM result · " + resultText + " · not saved to History (" + backendReason + ")");
+  closeTransposeView();
 }
 
 export function loadDemoSample(sampleId) {

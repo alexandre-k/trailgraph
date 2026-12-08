@@ -5,13 +5,15 @@
 import {
   $,
   appState,
-  API_BASE,
   EDGE_TYPE_COLORS,
   PATH_KIND_COLORS,
   setStatusLine,
   showToast,
 } from "./state.js";
 import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
+import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
+import { BACKEND_STATUS_EVENT, getBackendBaseUrl } from "./endpoint-settings.js";
+import { isNativeApp, sendHttpRequest } from "./http-client.js";
 import {
   findNearestPoiTarget,
   isTapGesture,
@@ -39,68 +41,82 @@ import {
  */
 export const VLM_REQUEST_TIMEOUT_MS = (240 + 90) * 1000;
 
+let lastBackendFailure = null;
+
 /**
- * POST JSON. Resolves to `{ ok, status, json }`; when `timeoutMs` elapses first it resolves
- * to `{ ok: false, status: 0, timedOut: true, json: { error } }` (the server may still be
- * working), and to `null` only when the server cannot be reached at all.
+ * Why the last backend request got no reply (`{ kind, message, url }`), or `null` after a reply.
+ * The JSON helpers below resolve `null` in that case so callers keep their offline handling;
+ * this keeps the exact reason (not configured, cleartext blocked, timeout, refused, TLS).
  */
-export async function postJson(path, body, timeoutMs = 30000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+export function getLastBackendFailure() {
+  return lastBackendFailure;
+}
+
+function reportBackendReachability(failure) {
+  lastBackendFailure = failure;
+  window.dispatchEvent(
+    new CustomEvent(BACKEND_STATUS_EVENT, {
+      detail: failure ? { reachable: false, message: failure.message } : { reachable: true },
+    }),
+  );
+}
+
+/**
+ * Send one backend request (`path` relative to the configured backend URL). Resolves
+ * `{ ok, status, json }` for any HTTP reply, `{ ok: false, status: 0, timedOut: true, json }`
+ * when `timeoutMs` elapsed (the server may still be working), and `null` when there is no
+ * backend to talk to or it cannot be reached (`getLastBackendFailure()` says why).
+ */
+async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 30000 } = {}) {
+  const target = resolveBackendRequestUrl(path, {
+    backendBaseUrl: getBackendBaseUrl(),
+    isNativeApp: isNativeApp(),
+  });
+  if (target.error) {
+    reportBackendReachability({ kind: target.kind, message: target.error, url: path });
+    return null;
+  }
   try {
-    const response = await fetch(API_BASE + path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const json = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, json };
-  } catch {
-    if (controller.signal.aborted) {
+    const reply = await sendHttpRequest({ url: target.url, method, jsonBody, timeoutMs });
+    reportBackendReachability(null);
+    return { ok: reply.ok, status: reply.status, json: reply.json || {} };
+  } catch (transportError) {
+    if (transportError.kind === TRANSPORT_FAILURE_KINDS.TIMEOUT && method !== "GET") {
+      lastBackendFailure = null;
       return {
         ok: false,
         status: 0,
         timedOut: true,
         json: {
           error:
-            "no response after " +
+            "no response from " +
+            target.url +
+            " after " +
             Math.round(timeoutMs / 1000) +
             " s — the server may still be finishing; check History shortly",
         },
       };
     }
+    reportBackendReachability({
+      kind: transportError.kind,
+      message: transportError.message,
+      url: target.url,
+    });
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-export async function getJson(path) {
-  try {
-    const response = await fetch(API_BASE + path);
-    const json = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, json };
-  } catch {
-    return null;
-  }
+/** POST JSON to the backend; see `requestBackendJson` for the result shape. */
+export async function postJson(path, body, timeoutMs = 30000) {
+  return requestBackendJson(path, { method: "POST", jsonBody: body, timeoutMs });
+}
+
+export async function getJson(path, timeoutMs = 60000) {
+  return requestBackendJson(path, { timeoutMs });
 }
 
 export async function deleteJson(path, timeoutMs = 30000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetch(API_BASE + path, {
-      method: "DELETE",
-      signal: controller.signal,
-    });
-    const json = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, json };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  return requestBackendJson(path, { method: "DELETE", timeoutMs });
 }
 
 /**
@@ -942,6 +958,11 @@ export async function loadRoute() {
   if (appState.stepFreeOnly) params.set("step_free", "true");
 
   let routeResponse = await getJson("/api/route?" + params.toString());
+  if (!routeResponse && appState.standaloneVlmLayer) {
+    // A standalone (direct VLM) result is on the map; the demo sample graph would hide it.
+    appState.isOffline = true;
+    return null;
+  }
   if (!routeResponse) {
     appState.isOffline = true;
     if (!appState.cachedSampleGraph) {
@@ -961,7 +982,11 @@ export async function loadRoute() {
     } else {
       routeResponse = {
         ok: false,
-        json: { error: "server unreachable — is cargo run active?" },
+        json: {
+          error:
+            "server unreachable — " +
+            ((lastBackendFailure && lastBackendFailure.message) || "is cargo run active?"),
+        },
       };
     }
   } else {

@@ -24,6 +24,69 @@ android {
     }
 }
 
+// Cleartext http:// to the LAN backend / llama-server (ARCHITECTURE.md → Android → LAN server and
+// VLM endpoints). Network security config cannot match IP subnets, so this copies
+// src/main/res/xml/network_security_config.xml and lists, at its `trailgraph:lan-hosts` marker:
+//   - every host in TRAILGRAPH_LAN_HOSTS (env) or -PtrailgraphLanHosts (comma/space separated),
+//   - the build machine's private IPv4 addresses (the usual backend host), unless
+//     TRAILGRAPH_LAN_HOSTS_AUTODETECT=false.
+// The copy overrides the main file in debug and release; public hosts stay HTTPS-only.
+def lanNetworkSecurityTemplate = file("src/main/res/xml/network_security_config.xml")
+def lanNetworkSecurityResDir = layout.buildDirectory.dir("generated/trailgraph/lanNetworkSecurity/res")
+def lanHostsMarker = "<!-- trailgraph:lan-hosts -->"
+
+def generateLanNetworkSecurityConfig = tasks.register("generateLanNetworkSecurityConfig") {
+    description = "Writes network_security_config.xml with the LAN hosts allowed to use cleartext HTTP."
+    def configuredLanHosts = providers.environmentVariable("TRAILGRAPH_LAN_HOSTS")
+        .orElse(providers.gradleProperty("trailgraphLanHosts"))
+        .orElse("")
+    def autodetectLanHosts = providers.environmentVariable("TRAILGRAPH_LAN_HOSTS_AUTODETECT").orElse("true")
+    inputs.file(lanNetworkSecurityTemplate)
+    inputs.property("configuredLanHosts", configuredLanHosts)
+    inputs.property("autodetectLanHosts", autodetectLanHosts)
+    outputs.dir(lanNetworkSecurityResDir)
+    // The build machine's LAN address can change between builds without any input changing.
+    outputs.upToDateWhen { false }
+    doLast {
+        def lanHosts = new LinkedHashSet<String>()
+        configuredLanHosts.get().split(/[\s,]+/).each { hostName ->
+            if (hostName.trim()) lanHosts << hostName.trim()
+        }
+        if (autodetectLanHosts.get().trim().toLowerCase() != "false") {
+            Collections.list(NetworkInterface.getNetworkInterfaces()).each { networkInterface ->
+                if (!networkInterface.isUp() || networkInterface.isLoopback()) return
+                Collections.list(networkInterface.getInetAddresses()).each { address ->
+                    if (address instanceof Inet4Address && address.isSiteLocalAddress()) {
+                        lanHosts << address.getHostAddress()
+                    }
+                }
+            }
+        }
+        lanHosts.each { hostName ->
+            if (!(hostName ==~ /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/)) {
+                throw new GradleException("Invalid TRAILGRAPH_LAN_HOSTS entry '${hostName}': use an IPv4 address or host name")
+            }
+        }
+        def templateText = lanNetworkSecurityTemplate.getText("UTF-8")
+        if (!templateText.contains(lanHostsMarker)) {
+            throw new GradleException("${lanNetworkSecurityTemplate} lost its ${lanHostsMarker} marker")
+        }
+        def domainLines = lanHosts.collect { hostName -> "<domain includeSubdomains=\"false\">${hostName}</domain>" }
+        def outputFile = lanNetworkSecurityResDir.get().file("xml/network_security_config.xml").asFile
+        outputFile.parentFile.mkdirs()
+        outputFile.setText(
+            templateText.replace(lanHostsMarker, ([lanHostsMarker] + domainLines).join("\n        ")),
+            "UTF-8"
+        )
+        logger.lifecycle("Cleartext LAN hosts: localhost, 127.0.0.1, 10.0.2.2, *.local" +
+            (lanHosts ? ", " + lanHosts.join(", ") : " (no LAN address found; set TRAILGRAPH_LAN_HOSTS)"))
+    }
+}
+
+android.sourceSets.debug.res.srcDirs += [lanNetworkSecurityResDir.get().asFile]
+android.sourceSets.release.res.srcDirs += [lanNetworkSecurityResDir.get().asFile]
+tasks.named("preBuild") { dependsOn(generateLanNetworkSecurityConfig) }
+
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
