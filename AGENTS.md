@@ -11,8 +11,6 @@
 Single-letter or cryptic abbreviations are **forbidden** in new or refactored code (except idiomatic loop indices in tiny pure numeric snippets when truly clearer).
 
 ### JavaScript / TypeScript (`web/`)
-- Frontend lives as ES modules under `web/js/` with `web/js/main.js` as the entry (`type="module"` in `index.html`).
-- Module files are named by responsibility: `state.js`, `map-view.js`, `graph-api.js`, `calibration-ui.js`, `map-scanner.js`, `main.js`.
 - Variables, parameters, and object keys in application logic: **`camelCase`** descriptive names  
   (e.g. `activeScenario`, `userPosition`, `anchorGps1`, `routeJson`, `metersPerPixel`).
 - Module-level constants: **`UPPER_SNAKE_CASE`** (e.g. `SCENARIO_STARTS`, `EDGE_TYPE_COLORS`, `API_BASE`).
@@ -22,11 +20,7 @@ Single-letter or cryptic abbreviations are **forbidden** in new or refactored co
 - Do not reintroduce monolithic `app.js` or numbered `app.part*.js` shims.
 
 ### Rust (`src/`)
-- Graph code lives under `src/graph/` (`types_and_helpers`, `seed_demo`, `routing`, `scan_insert`); `src/graph.rs` only re-exports.
-- Follow the Rust API Guidelines:
-  - `snake_case` — functions, methods, variables, modules, struct fields  
-  - `UpperCamelCase` — types, traits, enums  
-  - `SCREAMING_SNAKE_CASE` — `const` / `static`
+- Graph code goes under `src/graph/`; `src/graph.rs` only re-exports.
 - Prefer domain words: `pixel_coord`, `geo_coordinate`, `meters_per_pixel`, `http_response`, `scan_request`.
 - Avoid `cfg`, `ctx`, `buf`, `req`, `res`, `pos`, `idx` unless the scope is a one-line closure where the type is obvious.
 - When renaming serde fields, keep the **JSON wire format** stable with `#[serde(rename = "...")]` or `rename_all`.

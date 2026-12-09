@@ -91,7 +91,8 @@ Distances on the ground are in metres, on the image in pixels (px). "Work image"
   - 23. Data structures, complexity and numerical guards
   - 24. The HTTP and Cypher API
   - 25. Sharing maps offline
-  - 26. How the claims in this guide are tested
+  - 26. Giving back: the two-way OpenStreetMap merge
+  - 27. How the claims in this guide are tested
 - **History: the roads not taken**
 - **Annotated bibliography**
 - **Appendix: regenerating figures and building a PDF**
@@ -1183,6 +1184,7 @@ The complete, current reference with every field is `ARCHITECTURE.md` (`src/serv
 - **`POST /api/maps/{id}/cypher`** with `{"query": "...", "params": {...}}`: `$map_id` and `$scn` are bound to `{id}` unless given; runs through `Connection::query_with_params` and returns `{map_id, query, columns, column_types, rows, row_count, stats, elapsed_ms}`. `CALL trailgraph.refresh_pois()` re-reads the places with the VLM; POIs created by a query are auto-snapped.
 - **`POST /api/maps/{id}/pois/refresh`**, **`POST /api/maps/{id}/reextract`** (rebuild the paths from the stored photo with the current extractor, keep the POIs; no VLM, no credit).
 - **`GET /api/maps/{id}/export`**, **`POST /api/maps/import`** (Chapter 25).
+- **`POST /api/maps/{id}/osm-seed`**, **`POST …/osm-diff`**, **`GET`/`POST …/osm-review`**, **`GET …/export-osc`**, **`GET …/export-osm?format=josm|geojson`**, **`POST …/osm-upload`** (Chapter 26).
 - **`GET /api/route?scenario=…&lat=…&lon=…&from=…&to=…&step_free=…&path_filter=…`**: weighted Dijkstra (§19), returning `edges`, `nodes`, `network`, `all_nodes`, `total_m`, `snap_m` and a display `cypher` string.
 
 ## 25. Sharing maps offline
@@ -1193,7 +1195,77 @@ A map can be exported as a **`.trailgraph.json` bundle** (`GET /api/maps/{id}/ex
 
 ![Offline map sharing: `.trailgraph.json` bundles and the merge-only import. A second import of the same bundle adds nothing.](assets/share_merge.png)
 
-## 26. How the claims in this guide are tested
+## 26. Giving back: the two-way OpenStreetMap merge
+
+A scan often knows something OpenStreetMap does not: a toilet's name on the park board, a new trail, a lift that was dismantled. The OSM merge turns those differences into proposed edits, and a person decides every one of them before anything leaves the phone.
+
+> **The Big Picture.** Think of two maps laid on top of each other: the one TrailGraph read from the signboard, and OSM's. Wherever they disagree, a coloured mark appears. Green: the board shows something OSM lacks. Amber: both have it, but the details differ. Dashed coral: OSM has it, the board does not *seem* to. Only you can turn a dashed coral mark into a crimson "really gone".
+
+### 26.1 Four states
+
+`POST /api/maps/{id}/osm-seed` fetches OSM inside the map's bounds from the Overpass API and stores it as `:OsmSeed` nodes. They are scoped by their own `osm_map_id` property, so routing, the map detail and share bundles never see them. Each element keeps its `version`, all its tags, and for a way its node ids, coordinates and versions. The comparison (`src/osm_diff.rs`, `conflate`) then sorts every feature into one of four states:
+
+| State | Meaning | Exported? |
+|---|---|---|
+| `new` (emerald `#24A148`) | on the map, not in OSM | after *Approve* |
+| `modified` (amber `#FF9500`) | in both, tags or a surveyed position differ | after *Approve* |
+| `candidate_removed` (dashed coral) | in OSM, not found on the map | **never** |
+| `confirmed_removed` (crimson `#FF3B30`) | a candidate the user deprecated or deleted | yes |
+
+Places pair one-to-one within a match distance $\tau$ (25 m by default, 3–200 m), nearest first, and a name that agrees wins over a slightly nearer stranger. Paths are compared by **coverage**. Sample the map's path every 5 m, giving points $\mathbf{p}_1, \dots, \mathbf{p}_n$, and let $d(\mathbf{p}, W)$ be the perpendicular distance to an OSM way $W$ (§18.1):
+
+$$
+\operatorname{cov}(P, W) = \frac{1}{n}\,\bigl|\{\, i : d(\mathbf{p}_i, W) \le \tau \,\}\bigr| .
+$$
+
+A path with coverage $\ge 0.6$ against some way is the same path. One below $0.2$ against every way, and at least 25 m long, is `new`. The same measure run the other way round, OSM's way sampled against the map's paths, finds removal candidates: below $0.25$, and at least 30 m long.
+
+> **The Math Room.** Why coverage and not the Hausdorff distance? The Hausdorff distance $\max_i d(\mathbf{p}_i, W)$ is ruled by the single worst point, and a traced trail almost always has one bad point, at a label it jumped over (§15). Coverage is a fraction, so one bad sample out of forty moves it by 0.025. The samples are looked up in a uniform grid of the OSM segments (`SegmentIndex`, cells at least $\tau$ across), so each lookup only visits the few cells within $\tau$ of $\mathbf{p}$. The whole comparison is $O(n)$ in samples rather than $O(n \cdot m)$ against every segment.
+
+### 26.2 Why a missing feature is only a candidate
+
+An unconfirmed miss never deletes anything. Computer vision misses things far more often than the world loses them. A trail hidden under a label, a pale walkway below the band threshold, a toilet icon the VLM read as decoration: each of these makes an OSM feature "missing from the map". Its real-world probability of being gone is small. Suppose a scan finds 90 % of the real features and 1 % of OSM's features are truly obsolete. Then among OSM features the scan did not find, Bayes' rule gives
+
+$$
+P(\text{gone} \mid \text{missed}) = \frac{0.01 \cdot 1}{0.01 \cdot 1 + 0.99 \cdot 0.10} \approx 0.09 .
+$$
+
+So nine in ten "missing" features are still there. Automatic deletion would vandalise OSM at that rate. So a candidate is drawn dashed, kept out of every export and upload, and the server refuses to *approve* one as it is (422). It becomes `confirmed_removed` only through a person's *Deprecate* or *Delete*. Candidates are also only raised where they can mean something:
+
+- inside the map's inner area, at least max(30 m, 5 % of the shorter side) from its edge, where the artwork usually ends;
+- for kinds of features the map draws at all: no ski-lift candidates on a town map, no restaurant candidates on a map that shows no restaurants.
+
+**Deprecate is the default** for removals. It keeps the element and moves its main tags behind OSM's lifecycle prefixes: `aerialway=chair_lift` becomes `disused:aerialway=chair_lift`, `highway=path` becomes `abandoned:highway=path`, with the user's note. History, relations and other mappers' work stay intact. *Delete* is offered only when nothing else depends on the element; it is greyed out, with the reason, for a member of a relation or a way whose nodes other ways share.
+
+### 26.3 Geometry is not moved on a hunch
+
+A signboard is a drawing, so its positions are not measurements. A place on the map that is 14 m from OSM's node is reported ("the map's position is 14 m from OSM's but comes from the signboard"), but OSM's geometry is moved only in two cases. The position may be a **survey**: *I am here* on the inspection card takes a fresh GPS fix of ±15 m or better, moves the TrailGraph POI there and marks it `source='survey'`. Or the user ticks *Move OSM's geometry*. A moved way only shifts its interior nodes that are untagged and unshared, by 0.5–60 m. Areas are never moved.
+
+### 26.4 From decisions to a changeset
+
+Only approved items reach `build_change_set` (`src/osm_export.rs`):
+
+- A **modify** keeps the element's id, its seed `version`, and every tag the user did not touch.
+- A **create** gets a negative placeholder id; a new path reuses an existing OSM node within 3 m at its ends.
+- A **delete** removes a way before its unshared, untagged nodes.
+
+If OSM changed an element since the seed (a version mismatch), the item is skipped, not forced. The result can be saved as an OsmChange `.osc`, a JOSM `.osm`, or a GeoJSON review layer. It can also be uploaded as one changeset: `create` → `upload` → `close` over the OSM API 0.6 with an OAuth2 token. The upload goes to the OSM **sandbox** unless the user picks *Live OSM* and confirms. The changeset comment (at least 10 characters) and the source `survey;signboard` say where the knowledge came from. The changeset id is stored on the map (`osm_changeset_id`). The review itself stays on the device that made it: share bundles strip it (Chapter 25).
+
+> **Under the Hood.** Overpass and the OSM API speak HTTPS through a small hyper + rustls client on the `ring` provider (`OsmHttpClient`). It needs no OpenSSL and no extra C toolchain, so it builds for the Android server too. The review state lives on the compared `:POI` nodes and path edges (`osm_status`, `osm_review_json`, …) and on `:OsmRemovalCandidate` nodes. Decisions carry over a re-comparison as long as OSM's version of the element is unchanged. They are written with one `MATCH … WHERE x.id IN $ids SET …` per 2 000 rows, because RelateDB runs a per-row `UNWIND … MATCH` as a separate scan for every row.
+
+### 26.5 Taking from OSM: the merge on scan and Paths refresh
+
+The comparison above only proposes edits *to* OSM. The **OSM Data Merge** switch on the Transpose a Map screen (Step 3, below *VLM Path Extraction*, on by default) works the other way: it folds OSM's paths and places into the map itself, so the routed map shows both what the board drew and what OSM knows. With the switch on, a scan fetches OSM for the map (Overpass) and the **Paths** refresh on the main screen merges again, from the map's cached OSM data when it has some. The rules (`src/osm_import.rs`):
+
+- **OSM only adds.** Nothing the scan traced or read is moved, renamed or removed. A failed fetch leaves the map as traced, and the reply says why.
+- **Paths fill gaps.** Every OSM footway, path, track, steps or road way (and on a ski map every run and lift) is cut at the nodes it shares with other OSM ways. Each piece is sampled every 5 m, and the samples within $	au$ of a traced path count as *covered*, exactly as in §26.1. A run of uncovered samples at least 20 m long, on the map image, becomes a new edge with `source='osm'`. A run is extended to the covered samples just before and after it, so it starts within $	au$ of the traced path it continues.
+- **New paths join the network.** An end on an OSM node that another imported piece also uses becomes one junction, so OSM's crossings stay crossings. Any other end attaches to the nearest traced junction within $	au$. Failing that, it cuts the nearest traced edge of its own family there into two (a footway never cuts a ski run), and failing that it is a dead end, as it is in OSM.
+- **Places are matched first.** An OSM place within $	au$ of a map POI with an agreeing name or a compatible kind is the same place. It keeps the board's position. OSM only fills its English name, or its name when the board's is a generic label like トイレ. An unmatched place becomes a POI with `source='osm'` and is snapped onto the paths like a hand-placed one. Unnamed places become pins only for a few useful kinds (toilets, parking, shelters, viewpoints, information offices, trailheads, lift stations), and street furniture never does (benches, vending machines, waste baskets). A map takes at most 150 places, most useful kinds first.
+- **The review stays honest.** A feature taken from OSM matches its own OSM element in §26.1's comparison, so it is `matched`, never `new`, and proposes no tag change back to OSM.
+
+Merging again is idempotent for places: an imported POI's id carries its OSM type and id (`{map}-osm-node-104`), so a second merge finds it and adds nothing. Imported paths are rebuilt with the traced network on every Paths refresh.
+
+## 27. How the claims in this guide are tested
 
 Every number in this guide comes from code that runs. The main checks:
 
@@ -1207,6 +1279,8 @@ Every number in this guide comes from code that runs. The main checks:
 | upload, History, Cypher, routing, background jobs, sharing end to end | `tests/api_integration.rs` |
 | VLM JSON repair and 25-POI routing on a real board | `tests/funabashi_poi_routing.rs` |
 | a dropped pin is reached along the user's own road, leaves from a reachable road, and is never stored | `temporary_destination_*` in `src/graph/routing.rs`; `temporary_destination_route_leaves_the_stored_map_untouched` (`tests/api_integration.rs`); `web/js/test/temporary-destination.test.js`, `web/js/test/long-press.test.js` |
+| the OSM Data Merge adds only what the traced map lacks, joins it to the network, matches its own POIs on a second merge, and reads the cache on a Paths refresh | `src/osm_import.rs` unit tests; `tests/osm_import.rs` (Gyoda scan against a mock Overpass server); `web/js/test/osm-merge-setting.test.js` |
+| a missing feature is never exported until confirmed; a modify keeps id, version and other tags; a deprecated lift becomes `disused:aerialway`; delete emits `<delete>`; the upload runs create → upload → close | `src/osm_diff.rs`, `src/osm_export.rs` unit tests; `tests/osm_merge.rs` (Gyoda scan against a mock OSM API); `web/js/test/osm-merge.test.js` |
 | photo, paths and markers stay aligned at every bearing and mid-gesture | `scripts/verify-rotated-map.mjs`, `scripts/verify-map-interactions.mjs` (Firefox over WebDriver BiDi) |
 | the standalone pipeline on the phone matches the server | `web/js/test/standalone-map.test.js`, `scripts/verify-standalone-scan.mjs` |
 | POI keywords, scan jobs, GPS heading, path filters, … | `npm test` (`web/js/test/*.test.js`) |
