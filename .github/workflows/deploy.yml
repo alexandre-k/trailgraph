@@ -1,0 +1,170 @@
+name: Deploy (APK + web container)
+
+# On every push to master, and on demand: test, build the Android APK (with the embedded
+# TrailGraph server for arm64) and the web-version container, then push the container to the
+# repository's GitHub Container Registry (ghcr.io/<owner>/<repo>).
+# On a version tag (v1.2.3) the same build also publishes a GitHub Release with the APK.
+#
+# Optional repository variables (Settings → Secrets and variables → Actions → Variables),
+# baked into the APK at build time (see BUILD_APK.md → Endpoint Configuration):
+#   TRAILGRAPH_VLM_URL, TRAILGRAPH_VLM_MODEL, TRAILGRAPH_BACKEND_URL, TRAILGRAPH_LAN_HOSTS
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (Rust + JS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: JS checks and unit tests
+        run: |
+          npm ci
+          npm run test:all
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Rust library tests
+        run: cargo test --locked --lib
+
+  apk:
+    name: Android APK
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      TRAILGRAPH_VLM_URL: ${{ vars.TRAILGRAPH_VLM_URL }}
+      TRAILGRAPH_VLM_MODEL: ${{ vars.TRAILGRAPH_VLM_MODEL }}
+      TRAILGRAPH_BACKEND_URL: ${{ vars.TRAILGRAPH_BACKEND_URL }}
+      TRAILGRAPH_LAN_HOSTS: ${{ vars.TRAILGRAPH_LAN_HOSTS }}
+      TRAILGRAPH_ANDROID_ABIS: arm64-v8a
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Rust toolchain for the embedded server
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/android"
+
+      - name: Android NDK
+        # The runner image ships the Android SDK and a current NDK.
+        run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        run: |
+          npm ci
+          npm run build:apk
+
+      - name: Name the APK after the build
+        id: apk
+        run: |
+          apk_name="trailgraph-${GITHUB_REF_NAME//\//-}-${GITHUB_SHA::7}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$apk_name"
+          echo "name=$apk_name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trailgraph-apk
+          path: ${{ steps.apk.outputs.name }}
+          retention-days: 30
+
+  container:
+    name: Web container → GHCR
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,format=short
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [apk, container]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trailgraph-apk
+
+      - name: Publish the release with the APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          image="${IMAGE,,}:${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" trailgraph-*.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "TrailGraph $GITHUB_REF_NAME" \
+            --generate-notes \
+            --notes "Web version: \`docker run -p 8080:8080 -v trailgraph-data:/data $image\`"

@@ -1,10 +1,29 @@
-# Deploy TrailGraph on Fly.io
+# Deploy TrailGraph
 
-## Prerequisites
+## GitHub Actions: APK + web container (`.github/workflows/deploy.yml`)
+
+Every push to `master` (and **Run workflow** in the Actions tab) runs:
+
+1. **Tests**: `npm run test:all` and `cargo test --lib`.
+2. **APK**: `npm run build:apk` on JDK 21, with the embedded server cross-compiled for `arm64-v8a` with the runner's NDK. The debug-signed APK is uploaded as the run artifact `trailgraph-apk`, named `trailgraph-<ref>-<sha>.apk`.
+3. **Container**: the `Dockerfile` image, pushed to `ghcr.io/alexandre-k/trailgraph` with the tags `master` and `sha-<short sha>`.
+
+Pushing a version tag also tags the image with the version and `latest` and publishes a **GitHub Release** with the APK attached:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+docker run --rm -p 8080:8080 -v trailgraph-data:/data ghcr.io/alexandre-k/trailgraph:0.2.0
+```
+
+Endpoints baked into the APK come from the repository variables `TRAILGRAPH_VLM_URL`, `TRAILGRAPH_VLM_MODEL`, `TRAILGRAPH_BACKEND_URL` and `TRAILGRAPH_LAN_HOSTS` (Settings → Secrets and variables → Actions → Variables). They are optional; without them the defaults in `BUILD_APK.md` apply. The GHCR package starts private: make it public under the package's settings to pull it without logging in. Each CI run signs the APK with a fresh debug key, so installing a newer build over an older one needs an uninstall first.
+
+## Fly.io
+
+### Prerequisites
 - [flyctl](https://fly.io/docs/hands-on/install-flyctl/) installed and logged in (`fly auth login`)
 - OpenRouter (or other) VLM API key
 
-## One-time setup
+### One-time setup
 
 ```bash
 cd trailgraph
@@ -22,7 +41,7 @@ fly secrets set \
   VLM_MODEL="nvidia/nemotron-nano-12b-v2-vl:free"
 ```
 
-## Deploy
+### Deploy
 
 ```bash
 fly deploy
@@ -32,7 +51,7 @@ fly open
 
 App URL: `https://<app-name>.fly.dev`
 
-## CORS / GitHub Pages / Capacitor
+### CORS / GitHub Pages / Capacitor
 
 The server allows browser origins from:
 - `localhost` / `127.0.0.1` (any port)
@@ -46,7 +65,7 @@ Point a static frontend at the API:
 window.TG_API = 'https://<app-name>.fly.dev';
 ```
 
-## Local check of production image
+### Local check of production image
 
 ```bash
 docker build -t trailgraph .
@@ -57,7 +76,7 @@ curl -s http://127.0.0.1:8080/health
 curl -s http://127.0.0.1:8080/api/billing/credits
 ```
 
-## Notes
+### Notes
 - Machine auto-stops when idle (`min_machines_running = 0`); first request may take a few seconds to wake.
 - VLM scans can take 30–120s; Fly proxy is usually fine with that.
 - DB lives on the volume at `/data/trailgraph.rl`.
