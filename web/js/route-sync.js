@@ -275,6 +275,16 @@ export function clearRouteDestination() {
   clearActiveCypherRouteLayer();
 }
 
+/**
+ * A new Smart Search replaces the previous one: a route to one of the previous search's results
+ * (picked by the search or from its results table) goes with it; a destination the user chose
+ * on the map stays.
+ */
+export function clearSearchResultDestination() {
+  const target = routeSession.target;
+  if (target && target.fromCypherHit) clearRouteDestination();
+}
+
 /** Stop Route: end whatever route is on screen, reactive or not, and say so. */
 export function stopRoute() {
   const hadRoute = routeSession.hasTarget() || Boolean(appState.activeCypherRouteLayer);

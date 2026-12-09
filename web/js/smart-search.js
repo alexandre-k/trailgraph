@@ -13,7 +13,9 @@
  * Cypher against RelateDB when a server answers; rows highlight their POI on touch), and routes to
  * the nearest one. A typed query that names no place but a grade or path type of this map's own
  * paths (`beginner`, `lift` on a ski map) still filters the paths (`appState.pathFilter`): only
- * matching paths are drawn and routed until `Clear Filter`.
+ * matching paths are routed and tappable, and they are drawn wide and opaque while the others fade
+ * to thin lines, until `Clear Filter`. Each search replaces the previous one: its result points,
+ * the route to one of its results and (for a place search) its path filter go.
  */
 
 import { $, appState, setStatusLine, showToast } from "./state.js";
@@ -44,7 +46,7 @@ import {
   poiRecordsFromCypherRows,
   poiRecordsFromGraph,
 } from "./poi-keywords.js";
-import { hasRouteDestination, refreshDestinationRoute } from "./route-sync.js";
+import { clearSearchResultDestination, hasRouteDestination, refreshDestinationRoute } from "./route-sync.js";
 import { MAP_CHANGING_EVENT } from "./route-target.js";
 
 const KEYWORD_LIMIT = 10;
@@ -286,7 +288,7 @@ async function applyPathFilterQuery(queryText) {
   await redrawForFilter();
   const drawnCount = countDrawnPaths();
   const filterLabel = describePathFilter(filter, activePathVocabulary());
-  const summary = filterLabel + ": " + drawnCount + " path(s) shown, " + (appState.hiddenEdgeCount || 0) + " hidden";
+  const summary = filterLabel + ": " + drawnCount + " path(s) highlighted, " + (appState.hiddenEdgeCount || 0) + " dimmed";
   const ignoredWords = [...absentKeywords.map((keyword) => keyword + " (not on this map)"), ...parsed.unknownWords];
   setSearchMessage(summary + (ignoredWords.length ? " (ignored: " + ignoredWords.join(", ") + ")" : ""));
   setStatusLine("Filter " + summary);
@@ -319,9 +321,19 @@ export async function applySmartSearch(queryText) {
     );
     return;
   }
+  // A new search replaces the previous one: its result points, its selected row and the route to
+  // one of its results go, so only what this search found stays highlighted.
+  clearCypherResults();
+  clearSearchResultDestination();
   const criteria = buildPoiSearchCriteria(query, poiKeywords);
   const matchingPois = findMatchingPois(criteria, poiKeywords);
   if (matchingPois.length) {
+    // Places replace a previous path filter too: every path is drawn (and routed) again.
+    if (appState.pathFilter) {
+      appState.pathFilter = null;
+      renderActiveFilterPill();
+      await redrawForFilter();
+    }
     await showPoiSearchResults(query, criteria, matchingPois);
     return;
   }

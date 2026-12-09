@@ -9,6 +9,8 @@ import {
   parsePathFilterQuery,
   restrictFilterToMapKeywords,
   pathFilterToWire,
+  pathFocusRole,
+  PATH_FOCUS_ROLES,
 } from "../path-filter.js";
 import { isEdgeAllowed } from "../standalone-graph.js";
 
@@ -53,6 +55,22 @@ describe("Smart Search path filter", () => {
     // Walkway grade `easy` is beginner; a missing path type comes from type / kind.
     assert.ok(edgeMatchesPathFilter({ type: "PATH_TO", kind: "road", difficulty: "easy" }, filter));
     assert.ok(edgeMatchesPathFilter({ type: "PATH_TO", kind: "road", difficulty: "easy" }, parsePathFilterQuery("roads").filter));
+  });
+
+  it("makes matching paths glow and the others faded context while a filter is active", () => {
+    const expertFilter = parsePathFilterQuery("expert").filter;
+    assert.deepEqual(
+      SKI_EDGES.map((edge) => pathFocusRole(edge, expertFilter)),
+      [
+        PATH_FOCUS_ROLES.CONTEXT,
+        PATH_FOCUS_ROLES.CONTEXT,
+        PATH_FOCUS_ROLES.CONTEXT,
+        PATH_FOCUS_ROLES.MATCH,
+        PATH_FOCUS_ROLES.CONTEXT,
+        PATH_FOCUS_ROLES.NORMAL,
+      ],
+    );
+    assert.ok(SKI_EDGES.every((edge) => pathFocusRole(edge, null) === PATH_FOCUS_ROLES.NORMAL));
   });
 
   it("filters the standalone router like the backend", () => {

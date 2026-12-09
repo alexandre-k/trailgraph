@@ -273,6 +273,18 @@ export function edgeMatchesPathFilter(edge, filter) {
   return true;
 }
 
+/**
+ * How a drawn edge shows while `filter` is active: `match` paths are drawn wide and opaque (the
+ * ones the search is about), `context` paths stay as thin faded lines (not tappable, not routed) so the map still
+ * reads, and `normal` covers connectors and every edge when no filter is active.
+ */
+export const PATH_FOCUS_ROLES = Object.freeze({ MATCH: "match", CONTEXT: "context", NORMAL: "normal" });
+
+export function pathFocusRole(edge, filter) {
+  if (isEmptyFilter(filter) || isConnectorEdge(edge)) return PATH_FOCUS_ROLES.NORMAL;
+  return edgeMatchesPathFilter(edge, filter) ? PATH_FOCUS_ROLES.MATCH : PATH_FOCUS_ROLES.CONTEXT;
+}
+
 /** Wire object for `path_filter` / `$path_filter`, or null without a filter. */
 export function pathFilterToWire(filter) {
   if (isEmptyFilter(filter)) return null;

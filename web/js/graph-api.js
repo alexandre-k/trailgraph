@@ -36,7 +36,7 @@ import {
 } from "./poi-tap.js";
 import { EDGE_TAP_RADIUS_PX, findNearestEdgeTarget, isSelectableEdge } from "./edge-tap.js";
 import { CYPHER_ROW_TARGET_KINDS, resolveCypherRowTarget } from "./cypher-row-targets.js";
-import { edgeMatchesPathFilter, pathFilterToWire } from "./path-filter.js";
+import { PATH_FOCUS_ROLES, pathFilterToWire, pathFocusRole } from "./path-filter.js";
 import { ROUTE_DISPLAY_CHANGED_EVENT } from "./route-target.js";
 import {
   describeOriginSnap,
@@ -1278,6 +1278,13 @@ export async function loadRoute() {
   return renderRouteGraph(routeJson, { isStandalone: false });
 }
 
+/**
+ * Smart Search path filter, one polyline per path and no CSS filters (memory-light on phones):
+ * matching paths are drawn wider and opaque, the others shrink to faded hairlines (`pathFocusRole`).
+ */
+const FILTER_MATCH_STYLE = { weight: 7, opacity: 1, lineCap: "round", lineJoin: "round" };
+const FILTER_CONTEXT_STYLE = { weight: 1.5, opacity: 0.25 };
+
 function renderRouteGraph(routeJson, { isStandalone }) {
   if (appState.routeLayer) {
     map.removeLayer(appState.routeLayer);
@@ -1296,12 +1303,12 @@ function renderRouteGraph(routeJson, { isStandalone }) {
   (routeJson.network || []).forEach((edge, edgeIndex) => {
     const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
     if (latlngs.length < 2) return;
-    // Smart Search: only matching paths are drawn (connectors to visible POIs stay).
-    if (appState.pathFilter && !edgeMatchesPathFilter(edge, appState.pathFilter)) {
-      hiddenByFilter += 1;
-      return;
-    }
-    if (isSelectableEdge(edge)) {
+    // Smart Search: matching paths are wide and opaque; the others stay as thin faded lines (not
+    // tappable, not routed) so it is plain where to look while the map still reads around them.
+    const focusRole = pathFocusRole(edge, appState.pathFilter);
+    const isContext = focusRole === PATH_FOCUS_ROLES.CONTEXT;
+    if (isContext) hiddenByFilter += 1;
+    if (!isContext && isSelectableEdge(edge)) {
       appState.edgeTapTargets.push({
         edgeKey: edgeKeyOf(edge, edgeIndex),
         edge,
@@ -1322,6 +1329,11 @@ function renderRouteGraph(routeJson, { isStandalone }) {
       weight: isSnapLink ? 2 : 4,
       opacity: isSnapLink ? 0.65 : 0.82,
     };
+    if (focusRole === PATH_FOCUS_ROLES.MATCH) {
+      Object.assign(options, FILTER_MATCH_STYLE);
+    } else if (isContext) {
+      Object.assign(options, FILTER_CONTEXT_STYLE);
+    }
     if (isSnapLink) options.dashArray = "2, 5";
     else if (isDashed) options.dashArray = "6, 6";
     // Taps are resolved geometrically (nearest line within EDGE_TAP_RADIUS_PX), not by the 4 px stroke.

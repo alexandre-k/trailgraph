@@ -18,6 +18,8 @@
   - The web client uploads photos at up to 2048 px on the longest side (was 1024 px wide) so small labels stay legible.
   - Live end-to-end scan of the Gyoda Park photo: 20 of 24 labels read and placed on their labels, 0 POIs on the title or table; walkway network 83% connected including the bridge. Details and known errors: `ARCHITECTURE.md` → Park Signboard Audit.
 
+- **Smart Search focus (2026-12-09)**: a path search such as `expert` on a ski map draws the matching runs 7 px wide and opaque. The other paths shrink to faded hairlines instead of vanishing, so the map still reads. Each path stays a single polyline, with no glow layer or CSS filter, so memory use is unchanged. Each new search replaces the previous one: the previous results' points, the row selection and a route to one of its results go, and a place search also clears an earlier path filter. A destination picked on the map stays. The filter message reads `Expert: 12 path(s) highlighted, 80 dimmed`. `npm test` 252/252; `check:js` 86 modules OK.
+
 - **Deploy workflow (2026-12-09)**: `.github/workflows/deploy.yml` runs on pushes to `master`, `v*` tags and on demand. It tests, builds the APK (embedded arm64 server, run artifact) and pushes the web container to `ghcr.io/alexandre-k/trailgraph`. A `v*` tag also publishes a GitHub Release with the APK. The `Dockerfile` now builds on current stable Rust (relate 1.5 needs 1.99+; it pinned 1.88) with `Cargo.lock` and `--locked`, and no longer installs OpenSSL headers.
 
 - **Park walkways stay continuous; one HTTP client; self-dismissing notices (2026-12-09)**:
