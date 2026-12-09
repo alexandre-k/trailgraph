@@ -11,6 +11,11 @@
  * Values of one field are alternatives, fields combine with AND. Connectors (`SNAPPED_TO`,
  * `poi_snap`) always pass so POIs stay reachable. Lifts carry the placeholder grade `easy`: a grade
  * never matches a lift unless `lift` is one of the requested path types.
+ *
+ * Keywords are per map: `buildMapKeywordSet` derives a map's keywords, its grade vocabulary (ski
+ * grades on a ski map, walking grades on a park or trail map) and its example query from that map's
+ * own edges only. The filter itself stays canonical (`beginner` | `intermediate` | `expert`), so
+ * the `path_filter` wire format is the same on every map.
  */
 
 /** Canonical grades and their stored synonyms (`easy` / `moderate` / `hard` on walkways). */
@@ -83,7 +88,23 @@ export const PATH_TYPE_KEYWORDS = Object.freeze({
   exit: "exit",
 });
 
-const DIFFICULTY_LABELS = Object.freeze({ beginner: "Beginner", intermediate: "Intermediate", expert: "Advanced" });
+/** Grade vocabularies: a map speaks `ski` when it has ski runs or lifts, `trail` otherwise. */
+export const KEYWORD_VOCABULARIES = Object.freeze({ SKI: "ski", TRAIL: "trail" });
+
+/** Chip keyword of each canonical grade, per vocabulary (every one is also a search word). */
+const GRADE_KEYWORDS = Object.freeze({
+  ski: Object.freeze({ beginner: "beginner", intermediate: "intermediate", expert: "expert" }),
+  trail: Object.freeze({ beginner: "easy", intermediate: "moderate", expert: "hard" }),
+});
+
+/** Pill labels of each canonical grade, per vocabulary. */
+const DIFFICULTY_LABELS = Object.freeze({
+  ski: Object.freeze({ beginner: "Beginner", intermediate: "Intermediate", expert: "Advanced" }),
+  trail: Object.freeze({ beginner: "Easy", intermediate: "Moderate", expert: "Hard" }),
+});
+
+/** Path types that make a map a ski map. */
+const SKI_PATH_TYPES = new Set(["ski_run", "lift"]);
 const PATH_TYPE_LABELS = Object.freeze({
   ski_run: "Ski runs",
   lift: "Lifts",
@@ -152,21 +173,60 @@ export function parsePathFilterQuery(queryText) {
   const pathTypes = [];
   let stepFreeOnly = false;
   const unknownWords = [];
+  const typedWords = {};
   for (const word of words) {
     const singular = word.endsWith("s") && !PATH_TYPE_SYNONYMS[word] ? word.slice(0, -1) : word;
+    const typedWord = word.replace(/_/g, " ");
     if (DIFFICULTY_SYNONYMS[word]) {
-      if (!difficulties.includes(DIFFICULTY_SYNONYMS[word])) difficulties.push(DIFFICULTY_SYNONYMS[word]);
+      const grade = DIFFICULTY_SYNONYMS[word];
+      if (!difficulties.includes(grade)) difficulties.push(grade);
+      typedWords[grade] = typedWords[grade] || typedWord;
     } else if (PATH_TYPE_SYNONYMS[word] || PATH_TYPE_SYNONYMS[singular]) {
       const pathType = PATH_TYPE_SYNONYMS[word] || PATH_TYPE_SYNONYMS[singular];
       if (!pathTypes.includes(pathType)) pathTypes.push(pathType);
+      typedWords[pathType] = typedWords[pathType] || typedWord;
     } else if (STEP_FREE_WORDS.has(word)) {
       stepFreeOnly = true;
+      typedWords["step-free"] = typedWords["step-free"] || typedWord;
     } else if (!FILLER_WORDS.has(word)) {
       unknownWords.push(word);
     }
   }
   const filter = { difficulties, pathTypes, stepFreeOnly };
-  return { filter: isEmptyFilter(filter) ? null : filter, unknownWords };
+  return { filter: isEmptyFilter(filter) ? null : filter, unknownWords, typedWords };
+}
+
+/** Canonical path type of a chip keyword (`ski run` → `ski_run`), or null. */
+function pathTypeOfKeyword(keyword) {
+  const entry = Object.entries(PATH_TYPE_KEYWORDS).find(([, label]) => label === keyword);
+  return entry ? entry[0] : PATH_TYPE_SYNONYMS[keyword] || null;
+}
+
+/** What one map keyword (`{ keyword, grade?, pathType?, stepFree? }` or a bare string) stands for. */
+function keywordTerm(entry) {
+  const keyword = typeof entry === "string" ? entry : entry.keyword;
+  if (entry && typeof entry === "object" && (entry.grade || entry.pathType || entry.stepFree)) {
+    return { keyword, grade: entry.grade || null, pathType: entry.pathType || null, stepFree: Boolean(entry.stepFree) };
+  }
+  if (keyword === "step-free") return { keyword, grade: null, pathType: null, stepFree: true };
+  return { keyword, grade: canonicalDifficulty(keyword), pathType: pathTypeOfKeyword(keyword), stepFree: false };
+}
+
+/** Grade vocabulary of a map's edges: `ski` when any edge is a ski run or a lift. */
+export function keywordVocabularyForEdges(edgeRecords) {
+  for (const record of edgeRecords || []) {
+    if (!record) continue;
+    const edge = { ...record, type: record.type || record.edge_type };
+    if (isConnectorEdge(edge) || NON_PATH_RELATIONSHIPS.has(edge.type)) continue;
+    if (SKI_PATH_TYPES.has(edgePathType(edge))) return KEYWORD_VOCABULARIES.SKI;
+  }
+  return KEYWORD_VOCABULARIES.TRAIL;
+}
+
+/** Grade vocabulary of a map's keyword list (the same rule, from the keywords). */
+export function keywordVocabularyForKeywords(mapKeywords) {
+  const isSki = (mapKeywords || []).some((entry) => SKI_PATH_TYPES.has(keywordTerm(entry).pathType));
+  return isSki ? KEYWORD_VOCABULARIES.SKI : KEYWORD_VOCABULARIES.TRAIL;
 }
 
 /**
@@ -175,23 +235,26 @@ export function parsePathFilterQuery(queryText) {
  * nothing is left) and the keywords that were asked for but are not on this map, so a search can
  * never select paths by another map's attributes.
  */
-export function restrictFilterToMapKeywords(filter, mapKeywords) {
+export function restrictFilterToMapKeywords(filter, mapKeywords, typedWords = {}) {
   if (isEmptyFilter(filter)) return { filter: null, absentKeywords: [] };
-  const available = new Set((mapKeywords || []).map((entry) => (typeof entry === "string" ? entry : entry.keyword)));
+  const terms = (mapKeywords || []).map(keywordTerm);
+  const availableGrades = new Set(terms.map((term) => term.grade).filter(Boolean));
+  const availablePathTypes = new Set(terms.map((term) => term.pathType).filter(Boolean));
+  const hasStepFree = terms.some((term) => term.stepFree);
+  const gradeKeywords = GRADE_KEYWORDS[keywordVocabularyForKeywords(mapKeywords)];
   const absentKeywords = [];
   const difficulties = filter.difficulties.filter((grade) => {
-    const isPresent = available.has(grade);
-    if (!isPresent) absentKeywords.push(grade);
+    const isPresent = availableGrades.has(grade);
+    if (!isPresent) absentKeywords.push(typedWords[grade] || gradeKeywords[grade] || grade);
     return isPresent;
   });
   const pathTypes = filter.pathTypes.filter((pathType) => {
-    const keyword = PATH_TYPE_KEYWORDS[pathType] || pathType;
-    const isPresent = available.has(keyword);
-    if (!isPresent) absentKeywords.push(keyword);
+    const isPresent = availablePathTypes.has(pathType);
+    if (!isPresent) absentKeywords.push(typedWords[pathType] || PATH_TYPE_KEYWORDS[pathType] || pathType);
     return isPresent;
   });
-  const stepFreeOnly = filter.stepFreeOnly && available.has("step-free");
-  if (filter.stepFreeOnly && !stepFreeOnly) absentKeywords.push("step-free");
+  const stepFreeOnly = filter.stepFreeOnly && hasStepFree;
+  if (filter.stepFreeOnly && !stepFreeOnly) absentKeywords.push(typedWords["step-free"] || "step-free");
   const narrowed = { difficulties, pathTypes, stepFreeOnly };
   return { filter: isEmptyFilter(narrowed) ? null : narrowed, absentKeywords };
 }
@@ -220,11 +283,12 @@ export function pathFilterToWire(filter) {
   return wire;
 }
 
-/** "Beginner · Ski runs · Step-free" */
-export function describePathFilter(filter) {
+/** "Beginner · Ski runs · Step-free" on a ski map, "Easy · Roads" on a park or trail map. */
+export function describePathFilter(filter, vocabulary = KEYWORD_VOCABULARIES.SKI) {
   if (isEmptyFilter(filter)) return "";
+  const gradeLabels = DIFFICULTY_LABELS[vocabulary] || DIFFICULTY_LABELS.ski;
   const parts = [];
-  if (filter.difficulties.length) parts.push(filter.difficulties.map((grade) => DIFFICULTY_LABELS[grade] || grade).join(" / "));
+  if (filter.difficulties.length) parts.push(filter.difficulties.map((grade) => gradeLabels[grade] || grade).join(" / "));
   if (filter.pathTypes.length) parts.push(filter.pathTypes.map((pathType) => PATH_TYPE_LABELS[pathType] || pathType).join(" / "));
   if (filter.stepFreeOnly) parts.push("Step-free");
   return parts.join(" · ");
@@ -263,32 +327,60 @@ export const RECURRING_KEYWORDS_CYPHER =
   "MATCH (a:Junction {map_id: $map_id})-[r]->(b:Junction {map_id: $map_id}) WHERE type(r) <> 'NEAR' RETURN type(r) AS edge_type, r.kind AS kind, r.path_type AS path_type, r.difficulty AS difficulty, r.step_free AS step_free, count(r) AS total";
 
 /**
- * Recurring Keywords from edge records (`{ type | edge_type, kind, path_type, difficulty | grade,
- * step_free, total? }`): the grades (lifts excluded), path types and `step-free` (only when some
- * paths are not step-free), most frequent first. Connectors are skipped.
+ * Recurring Keywords from one map's edge records (`{ type | edge_type, kind, path_type,
+ * difficulty | grade, step_free, total? }`): the grades (lifts excluded) in that map's vocabulary,
+ * path types and `step-free` (only when some paths are not step-free), most frequent first. Each
+ * entry is `{ keyword, count }` plus what it stands for (`grade`, `pathType` or `stepFree`).
+ * Connectors are skipped.
  */
 export function collectRecurringKeywords(edgeRecords, limit = 8) {
-  const counts = new Map();
+  const gradeKeywords = GRADE_KEYWORDS[keywordVocabularyForEdges(edgeRecords)];
+  const entries = new Map();
   let stepFreeCount = 0;
   let notStepFreeCount = 0;
-  const add = (keyword, weight) => counts.set(keyword, (counts.get(keyword) || 0) + weight);
+  const add = (keyword, weight, term) => {
+    const entry = entries.get(keyword) || { keyword, count: 0, ...term };
+    entry.count += weight;
+    entries.set(keyword, entry);
+  };
   for (const record of edgeRecords || []) {
     if (!record) continue;
     const edge = { ...record, type: record.type || record.edge_type };
     if (isConnectorEdge(edge) || NON_PATH_RELATIONSHIPS.has(edge.type)) continue;
     const weight = Number.isFinite(record.total) && record.total > 0 ? record.total : 1;
     const pathType = edgePathType(edge);
-    if (PATH_TYPE_KEYWORDS[pathType]) add(PATH_TYPE_KEYWORDS[pathType], weight);
+    if (PATH_TYPE_KEYWORDS[pathType]) add(PATH_TYPE_KEYWORDS[pathType], weight, { pathType });
     if (pathType !== "lift") {
       const grade = canonicalDifficulty(edgeDifficulty(edge));
-      if (grade) add(grade, weight);
+      if (grade) add(gradeKeywords[grade], weight, { grade });
     }
     const stepFree = edgeStepFree(edge);
     if (stepFree === true) stepFreeCount += weight;
     if (stepFree === false) notStepFreeCount += weight;
   }
-  if (stepFreeCount && notStepFreeCount) add("step-free", stepFreeCount);
-  return Array.from(counts, ([keyword, count]) => ({ keyword, count }))
+  if (stepFreeCount && notStepFreeCount) add("step-free", stepFreeCount, { stepFree: true });
+  return Array.from(entries.values())
     .sort((left, right) => right.count - left.count || left.keyword.localeCompare(right.keyword))
     .slice(0, limit);
+}
+
+/**
+ * Example query built from a map's own keywords: its most frequent grade and its most frequent
+ * path type other than lifts ("easy road" on a park, "beginner ski run" on a ski map); "" when the
+ * map has neither.
+ */
+export function exampleSearchQuery(mapKeywords) {
+  const terms = (mapKeywords || []).map(keywordTerm);
+  const topGrade = terms.find((term) => term.grade);
+  const topPathType = terms.find((term) => term.pathType && term.pathType !== "lift") || terms.find((term) => term.pathType);
+  return [topGrade, topPathType].filter(Boolean).map((term) => term.keyword).join(" ");
+}
+
+/**
+ * One map's Smart Search keyword set, derived from that map's edges only: `{ vocabulary, keywords,
+ * exampleQuery }`. Nothing in it comes from another map.
+ */
+export function buildMapKeywordSet(edgeRecords) {
+  const keywords = collectRecurringKeywords(edgeRecords, Number.POSITIVE_INFINITY);
+  return { vocabulary: keywordVocabularyForEdges(edgeRecords), keywords, exampleQuery: exampleSearchQuery(keywords) };
 }

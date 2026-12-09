@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildMapKeywordSet,
   buildPathFilterCypher,
   collectRecurringKeywords,
   describePathFilter,
@@ -106,8 +107,8 @@ describe("Smart Search keywords belong to the map on screen", () => {
   });
 
   it("refuses a search made only of another map's attributes", () => {
-    const { filter } = parsePathFilterQuery("expert ski runs");
-    const restricted = restrictFilterToMapKeywords(filter, parkKeywords);
+    const { filter, typedWords } = parsePathFilterQuery("expert ski runs");
+    const restricted = restrictFilterToMapKeywords(filter, parkKeywords, typedWords);
     assert.equal(restricted.filter, null);
     assert.deepEqual(restricted.absentKeywords, ["expert", "ski run"]);
   });
@@ -117,5 +118,71 @@ describe("Smart Search keywords belong to the map on screen", () => {
     assert.deepEqual(restrictFilterToMapKeywords(filter, parkKeywords).filter, { difficulties: [], pathTypes: ["walkway"], stepFreeOnly: true });
     const allStepFree = restrictFilterToMapKeywords(filter, ["walkway"]);
     assert.deepEqual(allStepFree.absentKeywords, ["step-free"]);
+  });
+});
+
+describe("Each map has its own keyword set", () => {
+  // RelateDB rows of the park and the ski map on the scratch server (`RECURRING_KEYWORDS_CYPHER`).
+  const PARK_ROWS = [
+    { edge_type: "PATH_TO", kind: "road", path_type: "road", difficulty: "easy", step_free: true, total: 168 },
+    { edge_type: "PATH_TO", kind: "trail", path_type: "hiking_trail", difficulty: "easy", step_free: false, total: 26 },
+  ];
+  const SKI_ROWS = [
+    { edge_type: "SKI_RUN", kind: "ski_run", path_type: "ski_run", difficulty: "expert", step_free: false, total: 62 },
+    { edge_type: "SKI_RUN", kind: "ski_run", path_type: "ski_run", difficulty: "intermediate", step_free: false, total: 68 },
+    { edge_type: "SKI_RUN", kind: "ski_run", path_type: "ski_run", difficulty: "beginner", step_free: false, total: 92 },
+    { edge_type: "LIFT_TO", kind: "lift", path_type: "lift", difficulty: "easy", step_free: false, total: 10 },
+  ];
+  const SKI_WORDS = ["ski run", "lift", "beginner", "intermediate", "expert"];
+
+  it("a park speaks walking grades, never a ski word", () => {
+    const park = buildMapKeywordSet(PARK_ROWS);
+    assert.equal(park.vocabulary, "trail");
+    assert.deepEqual(park.keywords.map((entry) => entry.keyword), ["easy", "road", "step-free", "trail"]);
+    assert.ok(!park.keywords.some((entry) => SKI_WORDS.includes(entry.keyword)));
+    assert.equal(park.exampleQuery, "easy road");
+  });
+
+  it("a ski map speaks ski grades", () => {
+    const ski = buildMapKeywordSet(SKI_ROWS);
+    assert.equal(ski.vocabulary, "ski");
+    assert.deepEqual(ski.keywords.map((entry) => entry.keyword), ["ski run", "beginner", "intermediate", "expert", "lift"]);
+    assert.equal(ski.exampleQuery, "beginner ski run");
+  });
+
+  it("the example query of each map filters that map", () => {
+    for (const rows of [PARK_ROWS, SKI_ROWS]) {
+      const keywordSet = buildMapKeywordSet(rows);
+      const parsed = parsePathFilterQuery(keywordSet.exampleQuery);
+      const restricted = restrictFilterToMapKeywords(parsed.filter, keywordSet.keywords, parsed.typedWords);
+      assert.deepEqual(restricted.absentKeywords, []);
+      assert.ok(restricted.filter.difficulties.length === 1 && restricted.filter.pathTypes.length === 1);
+    }
+  });
+
+  it("grade words of either vocabulary reach the same canonical filter", () => {
+    const park = buildMapKeywordSet(PARK_ROWS);
+    const fromEasy = restrictFilterToMapKeywords(parsePathFilterQuery("easy").filter, park.keywords).filter;
+    const fromBeginner = restrictFilterToMapKeywords(parsePathFilterQuery("beginner").filter, park.keywords).filter;
+    assert.deepEqual(fromEasy, fromBeginner);
+    assert.deepEqual(pathFilterToWire(fromEasy), { difficulty: ["beginner"] });
+  });
+
+  it("reports absent terms in the words that were typed", () => {
+    const park = buildMapKeywordSet(PARK_ROWS);
+    const parsed = parsePathFilterQuery("expert ski runs");
+    const restricted = restrictFilterToMapKeywords(parsed.filter, park.keywords, parsed.typedWords);
+    assert.equal(restricted.filter, null);
+    assert.deepEqual(restricted.absentKeywords, ["expert", "ski run"]);
+  });
+
+  it("labels the filter pill in the map's vocabulary", () => {
+    const filter = parsePathFilterQuery("easy roads").filter;
+    assert.equal(describePathFilter(filter, "trail"), "Easy · Roads");
+    assert.equal(describePathFilter(filter, "ski"), "Beginner · Roads");
+  });
+
+  it("a map without paths has no keywords and no example", () => {
+    assert.deepEqual(buildMapKeywordSet([]), { vocabulary: "trail", keywords: [], exampleQuery: "" });
   });
 });
