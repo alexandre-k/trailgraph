@@ -39,6 +39,7 @@ import { clearStandaloneMap, runStandaloneTranspose } from "./standalone-transpo
 import { loadUprightPhoto } from "./image-orientation.js";
 import { buildExtraAnchorsPayload, clearExtraPins } from "./extra-pins.js";
 import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
+import { buildOsmMergeFlag, describeOsmMergeResult } from "./osm-merge-setting.js";
 import {
   map,
   setUserPosition,
@@ -317,6 +318,7 @@ export async function runMapScan() {
     img_h: canvas.height,
     sample: appState.activeSampleId || undefined,
     ...buildVlmStageFlags(appState.vlmStages),
+    ...buildOsmMergeFlag(appState.osmMergeEnabled),
   };
 
   const callsVlm = usesAnyVlmStage(appState.vlmStages);
@@ -456,8 +458,9 @@ export async function runMapScan() {
   appState.mapHistory = filtered.slice(0, 30);
   appState.activeHistoryId = historyItem.id;
 
+  const osmMergeNote = describeOsmMergeResult(scanJson.osm_merge);
   const doneSummary =
-    (historyItem.nodeCount || "?") + " nodes · " + poiCount + " POIs · " + scenarioId;
+    (historyItem.nodeCount || "?") + " nodes · " + poiCount + " POIs · " + scenarioId + (osmMergeNote ? " · " + osmMergeNote : "");
   if (vlmProblem) {
     setScanMessage("saved CV-only · " + doneSummary + " · " + vlmProblem, SCAN_MESSAGE_TONES.ERROR);
     setStatusLine(vlmProblem);

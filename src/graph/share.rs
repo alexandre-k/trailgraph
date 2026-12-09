@@ -100,6 +100,27 @@ fn sanitize_map_id(raw_id: &str) -> String {
     }
 }
 
+/// Properties of the OpenStreetMap review (`osm_store.rs`): they belong to the device whose
+/// `:OsmSeed` cache they were compared with, so share bundles never carry them.
+const OSM_MERGE_PROPERTY_KEYS: [&str; 10] = [
+    "osm_status",
+    "osm_type",
+    "osm_id",
+    "osm_version",
+    "osm_diff_summary",
+    "removal_action",
+    "osm_review",
+    "osm_review_json",
+    "osm_tolerance_m",
+    "osm_changeset_id",
+];
+
+fn strip_osm_merge_properties(properties: &mut JsonMap<String, JsonValue>) {
+    for key in OSM_MERGE_PROPERTY_KEYS {
+        properties.remove(key);
+    }
+}
+
 fn node_properties_json(value: &Value) -> Option<(Vec<String>, JsonMap<String, JsonValue>)> {
     let node_json = relate_value_to_json(value);
     let labels = node_json
@@ -138,6 +159,7 @@ pub fn export_map_bundle_entry(database: &Database, map_id: &str) -> GraphResult
     else {
         return Ok(None);
     };
+    strip_osm_merge_properties(&mut record_properties);
     let image_path = record_properties
         .remove("image_path")
         .and_then(|path| path.as_str().map(str::to_string))
@@ -156,9 +178,10 @@ pub fn export_map_bundle_entry(database: &Database, map_id: &str) -> GraphResult
     let mut poi_count = 0usize;
     let mut junction_count = 0usize;
     for row in &node_rows {
-        let Some((labels, properties)) = row.get("node").and_then(node_properties_json) else {
+        let Some((labels, mut properties)) = row.get("node").and_then(node_properties_json) else {
             continue;
         };
+        strip_osm_merge_properties(&mut properties);
         if labels.iter().any(|label| label == MAP_RECORD_LABEL) {
             continue;
         }
@@ -188,10 +211,11 @@ pub fn export_map_bundle_entry(database: &Database, map_id: &str) -> GraphResult
         if relationship_type == NEAR_RELATIONSHIP_TYPE {
             continue;
         }
-        let properties = row
+        let mut properties = row
             .get("relationship")
             .map(relationship_properties_json)
             .unwrap_or_default();
+        strip_osm_merge_properties(&mut properties);
         relationships.push(json!({
             "type": relationship_type,
             "from": from_id,

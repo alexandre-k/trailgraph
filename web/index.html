@@ -417,6 +417,10 @@
             Import &amp; Merge
           </button>
         </div>
+        <button id="btn-open-osm-review" type="button" title="Compare the open map with OpenStreetMap" class="ios-glass-btn w-full min-h-10 px-3 py-2 font-label text-label-sm shrink-0">
+          <span class="material-symbols-outlined text-[16px] text-gps-emerald" aria-hidden="true">public</span>
+          OSM Merge Review
+        </button>
         <div id="history-list" class="flex flex-col gap-2.5 overflow-y-auto pb-2"></div>
         <div id="history-empty-state" class="hidden ios-glass-card py-8 px-4 flex-col items-center justify-center text-center gap-2">
           <div class="ios-glass w-11 h-11 rounded-full flex items-center justify-center text-ink-muted">
@@ -425,6 +429,107 @@
           <p class="font-headline text-title-md text-ink-primary">No transposed maps yet</p>
           <p class="font-body text-body-sm text-ink-muted max-w-[240px]">Upload or capture a trail map, or import a .trailgraph.json shared with you.</p>
         </div>
+      </div>
+    </div>
+
+    <div id="osm-review-sheet" class="hidden absolute inset-x-0 bottom-0 z-[1150] flex items-end pointer-events-none" role="dialog" aria-modal="false" aria-label="OSM Merge Review">
+      <div class="ios-glass-sheet osm-review-panel pointer-events-auto w-full max-h-[56vh] rounded-t-3xl px-4 pt-2.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-col gap-2.5 overflow-hidden">
+        <div class="ios-sheet-grabber" aria-hidden="true"></div>
+        <header class="flex items-center justify-between gap-2 shrink-0">
+          <div class="flex items-center gap-2 min-w-0">
+            <button id="btn-osm-review-back" type="button" aria-label="Back to the list" class="hidden ios-glass-btn w-9 h-9 shrink-0">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+            </button>
+            <h2 id="osm-review-title" class="font-headline text-headline-md text-ink-primary truncate">OSM Merge Review</h2>
+          </div>
+          <button id="btn-close-osm-review" type="button" aria-label="Close OSM Merge Review" class="ios-glass-btn w-9 h-9 shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </header>
+
+        <section id="osm-review-list-panel" class="flex flex-col gap-2.5 min-h-0 overflow-y-auto pb-1">
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <p id="osm-review-seed" class="font-mono text-mono-sm ios-metric text-ink-secondary">No OSM data yet: fetch it to compare</p>
+            <p id="osm-review-counts" class="font-body text-body-sm text-ink-primary"></p>
+            <div class="flex items-center gap-2">
+              <button id="btn-osm-fetch" type="button" class="ios-glass-btn ios-glass-btn-primary flex-1 min-h-10 px-3 py-2 font-label text-label-sm">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">cloud_download</span>
+                Fetch OSM &amp; compare
+              </button>
+              <button id="btn-osm-compare" type="button" class="ios-glass-btn min-h-10 px-3 py-2 font-label text-label-sm">
+                <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">compare_arrows</span>
+                Compare
+              </button>
+              <label class="flex items-center gap-1 font-mono text-mono-sm text-ink-secondary" title="Match distance between the map and OSM">
+                <input id="osm-tolerance" type="number" min="3" max="200" step="1" value="25" class="ios-glass-input w-14 px-1.5 py-1 font-mono text-mono-sm" aria-label="Match distance in metres" />m
+              </label>
+            </div>
+            <p class="font-body text-body-sm text-ink-muted">Nothing reaches OSM until you approve it. A feature missing from the map is only a candidate until you deprecate or delete it.</p>
+          </div>
+          <div id="osm-review-sections" class="flex flex-col gap-2"></div>
+
+          <div id="osm-review-export" class="ios-glass-card p-3 flex flex-col gap-2">
+            <p id="osm-review-approved" class="font-label text-label-lg">0 approved changes</p>
+            <div class="grid grid-cols-3 gap-2">
+              <button id="btn-osm-export-osc" type="button" class="ios-glass-btn min-h-10 px-2 py-2 font-label text-label-sm">.osc</button>
+              <button id="btn-osm-export-josm" type="button" class="ios-glass-btn min-h-10 px-2 py-2 font-label text-label-sm">JOSM .osm</button>
+              <button id="btn-osm-export-geojson" type="button" class="ios-glass-btn min-h-10 px-2 py-2 font-label text-label-sm">GeoJSON</button>
+            </div>
+            <details class="flex flex-col gap-2">
+              <summary class="font-label text-label-sm text-accent-cyan cursor-pointer">Upload a changeset to OSM…</summary>
+              <div class="flex flex-col gap-2 pt-2">
+                <div class="ios-glass inline-flex items-center p-0.5 rounded-full self-start" role="group" aria-label="OSM server">
+                  <button id="osm-target-sandbox" type="button" class="ios-glass-pill-active px-3 py-1 font-label text-label-sm">Sandbox</button>
+                  <button id="osm-target-production" type="button" class="px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm">Live OSM</button>
+                </div>
+                <input id="osm-access-token" type="password" autocomplete="off" placeholder="OAuth2 access token (write_api)" aria-label="OSM OAuth2 access token" class="ios-glass-input w-full px-3 py-2 font-mono text-mono-sm" />
+                <textarea id="osm-changeset-comment" rows="2" placeholder="Changeset comment: what you changed and how you know (e.g. survey of the park board, 2026-12)" aria-label="Changeset comment" class="ios-glass-input w-full px-3 py-2 font-body text-body-sm"></textarea>
+                <label id="osm-confirm-production-row" class="hidden items-center gap-2 font-body text-body-sm text-danger-red">
+                  <input id="osm-confirm-production" type="checkbox" /> I checked every change; upload to the live OpenStreetMap
+                </label>
+                <button id="btn-osm-upload" type="button" class="ios-glass-btn ios-glass-btn-primary min-h-11 px-4 py-2.5 font-label text-label-lg">
+                  <span class="material-symbols-outlined text-[18px]" aria-hidden="true">cloud_upload</span>
+                  Upload changeset
+                </button>
+                <p class="font-body text-body-sm text-ink-muted">The token is sent once to your TrailGraph server for this upload and never stored. Sandbox changes go to master.apis.dev.openstreetmap.org and never reach the real map.</p>
+              </div>
+            </details>
+          </div>
+          <p id="osm-review-message" class="font-mono text-mono-sm ios-metric text-ink-secondary min-h-[1.2em]" aria-live="polite"></p>
+        </section>
+
+        <section id="osm-review-item-panel" class="hidden flex-col gap-2.5 min-h-0 overflow-y-auto pb-1">
+          <div class="flex items-center gap-2">
+            <span id="osm-item-status" class="osm-status-chip"></span>
+            <span id="osm-item-osm-ref" class="font-mono text-mono-sm text-ink-secondary"></span>
+          </div>
+          <p id="osm-item-summary" class="font-body text-body-md text-ink-primary"></p>
+          <p id="osm-item-geometry" class="hidden font-body text-body-sm text-ink-secondary"></p>
+          <label id="osm-item-apply-geometry-row" class="hidden items-center gap-2 font-body text-body-sm">
+            <input id="osm-item-apply-geometry" type="checkbox" /> Move OSM's geometry to the map's
+          </label>
+          <button id="btn-osm-item-survey" type="button" class="hidden ios-glass-btn min-h-10 px-3 py-2 font-label text-label-sm">
+            <span class="material-symbols-outlined text-[16px] text-gps-emerald" aria-hidden="true">my_location</span>
+            I am here: use my GPS position (survey)
+          </button>
+          <table class="osm-tag-table w-full font-mono text-mono-sm">
+            <thead><tr><th scope="col">Tag</th><th scope="col">Current OSM</th><th scope="col">Proposed merge</th></tr></thead>
+            <tbody id="osm-item-tags"></tbody>
+          </table>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btn-osm-item-add-tag" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">+ Tag</button>
+            <div id="osm-item-presets" class="flex flex-wrap gap-1.5"></div>
+          </div>
+          <input id="osm-item-note" type="text" placeholder="Note for a deprecation (e.g. lift dismantled 2025)" aria-label="Note" class="ios-glass-input w-full px-3 py-2 font-body text-body-sm" />
+          <div class="grid grid-cols-2 gap-2">
+            <button id="btn-osm-item-approve" type="button" class="ios-glass-btn ios-glass-btn-primary min-h-10 px-2 py-2 font-label text-label-sm">Approve Update</button>
+            <button id="btn-osm-item-deprecate" type="button" class="ios-glass-btn min-h-10 px-2 py-2 font-label text-label-sm">Deprecate (disused:)</button>
+            <button id="btn-osm-item-delete" type="button" class="ios-glass-btn ios-glass-btn-danger min-h-10 px-2 py-2 font-label text-label-sm">Delete from OSM</button>
+            <button id="btn-osm-item-ignore" type="button" class="ios-glass-btn min-h-10 px-2 py-2 font-label text-label-sm">Ignore (Keep OSM as-is)</button>
+          </div>
+          <button id="btn-osm-item-reset" type="button" class="hidden self-start px-2 py-1 font-label text-label-sm text-coral-muted">Reset decision</button>
+          <p id="osm-item-message" class="font-mono text-mono-sm ios-metric text-ink-secondary min-h-[1.2em]" aria-live="polite"></p>
+        </section>
       </div>
     </div>
 
@@ -690,7 +795,21 @@
             </span>
             <span class="ios-switch"><input id="vlm-paths-toggle" type="checkbox" role="switch" checked /><span class="ios-switch-track" aria-hidden="true"></span></span>
           </label>
+          <span class="h-px bg-white/15" aria-hidden="true"></span>
+          <label class="flex items-center justify-between gap-3 cursor-pointer">
+            <span class="flex items-center gap-2.5 min-w-0">
+              <span class="ios-glass w-9 h-9 rounded-full flex items-center justify-center shrink-0">
+                <span class="material-symbols-outlined text-[18px] text-gps-emerald" aria-hidden="true">public</span>
+              </span>
+              <span class="flex flex-col min-w-0">
+                <span class="font-label text-label-lg">OSM Data Merge</span>
+                <span class="font-body text-body-sm text-ink-muted">Add OpenStreetMap paths and places the map lacks (also on Paths refresh)</span>
+              </span>
+            </span>
+            <span class="ios-switch"><input id="osm-merge-toggle" type="checkbox" role="switch" checked /><span class="ios-switch-track" aria-hidden="true"></span></span>
+          </label>
           <p id="vlm-stage-summary" class="font-mono text-mono-sm ios-metric text-accent-cyan">VLM: POIs + paths</p>
+          <p id="osm-merge-summary" class="font-mono text-mono-sm ios-metric text-gps-emerald">OSM: missing paths and places merged in</p>
         </div>
         <p id="scan-msg" class="font-mono text-mono-sm ios-metric text-ink-muted px-1 min-h-[1.2em]"></p>
       </section>

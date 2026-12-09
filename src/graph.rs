@@ -3,6 +3,7 @@
 //! Public types use full domain names (`GraphNode`, `GraphEdge`, `AffineTransform`).
 //! Cypher property keys and JSON wire fields remain stable.
 
+mod osm_store;
 mod path_filter;
 mod poi_snap;
 mod proximity;
@@ -35,6 +36,10 @@ pub use routing::{
 pub use proximity::{
     is_traversable_relationship, line_style_for, path_type_for, DEFAULT_NEAR_RADIUS_METERS,
     NEAR_LINKS_PER_NODE, NEAR_RELATIONSHIP_TYPE, TRAVERSABLE_RELATIONSHIP_TYPES,
+};
+pub use osm_store::{
+    list_osm_changesets, load_conflation_features, load_merge_review, load_osm_seed, merge_osm_pois_into_map, move_poi_to_survey_position,
+    osm_seed_summary, record_osm_upload, save_merge_review, save_reviewed_items, store_osm_seed, stored_osm_tolerance,
 };
 pub use path_filter::{canonical_difficulty, PathFilter};
 pub use seed_demo::seed_demo;

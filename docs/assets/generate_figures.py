@@ -1389,6 +1389,869 @@ def figure_vlm_sanitize() -> None:
     save_figure(figure, "vlm_sanitize.png")
 
 
+def figure_math_procrustes() -> None:
+    """Complex rotate-and-scale + 4-pin Procrustes centroid fit."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+
+    # Left: z -> c*z as rotation + stretch
+    z_vec = np.array([2.0, 1.0])
+    angle = np.radians(32.0)
+    scale = 1.45
+    c_mat = scale * np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+    cz_vec = c_mat @ z_vec
+
+    left.axhline(0, color=SLATE_LIGHT, lw=1)
+    left.axvline(0, color=SLATE_LIGHT, lw=1)
+    left.annotate("", xy=z_vec, xytext=(0, 0), arrowprops=dict(arrowstyle="->", lw=2.2, color=ACCENT_CYAN))
+    left.annotate("", xy=cz_vec, xytext=(0, 0), arrowprops=dict(arrowstyle="->", lw=2.2, color=ORANGE_LIFT))
+    arc_t = np.linspace(np.arctan2(1, 2), np.arctan2(1, 2) + angle, 30)
+    left.plot(1.2 * np.cos(arc_t), 1.2 * np.sin(arc_t), color=SLATE_INK, lw=1.3)
+    left.text(1.3, 1.05, "rotate θ", fontsize=8.5, color=SLATE_INK)
+    left.text(z_vec[0] + 0.1, z_vec[1] - 0.25, "z = 2 + i", color=ACCENT_CYAN, weight="bold", fontsize=9)
+    left.text(cz_vec[0] - 0.5, cz_vec[1] + 0.15, "c·z (stretched & spun!)", color=ORANGE_LIFT, weight="bold", fontsize=9)
+    left.set_xlim(-0.8, 3.3)
+    left.set_ylim(-0.6, 3.3)
+    left.set_aspect("equal")
+    left.set_title("Complex multiplication = rotate & stretch")
+    left.set_xlabel("Real axis (x)")
+    left.set_ylabel("Imaginary axis (y)")
+
+    # Right: Procrustes least squares on 4 noisy pins
+    rng = np.random.default_rng(7)
+    z_pts = np.array([[-1.4, -0.8], [1.2, -1.0], [1.5, 1.1], [-1.1, 1.3]])
+    true_w = (c_mat @ z_pts.T).T + np.array([0.4, 0.2])
+    obs_w = true_w + rng.normal(0, 0.25, size=true_w.shape)
+
+    z_bar = z_pts.mean(axis=0)
+    w_bar = obs_w.mean(axis=0)
+    zc = z_pts[:, 0] + 1j * z_pts[:, 1] - (z_bar[0] + 1j * z_bar[1])
+    wc = obs_w[:, 0] + 1j * obs_w[:, 1] - (w_bar[0] + 1j * w_bar[1])
+    c_fit = np.sum(np.conj(zc) * wc) / np.sum(np.abs(zc) ** 2)
+    b_fit = (w_bar[0] + 1j * w_bar[1]) - c_fit * (z_bar[0] + 1j * z_bar[1])
+    w_fit_c = c_fit * (z_pts[:, 0] + 1j * z_pts[:, 1]) + b_fit
+    w_fit = np.column_stack([w_fit_c.real, w_fit_c.imag])
+
+    for k in range(len(obs_w)):
+        right.plot([obs_w[k, 0], w_fit[k, 0]], [obs_w[k, 1], w_fit[k, 1]], "--", color=CORAL_NORTH, lw=1.4)
+    right.scatter(obs_w[:, 0], obs_w[:, 1], s=55, color=AMBER_PIN, edgecolor=SLATE_DEEP, zorder=4, label="Target pins w_k")
+    right.scatter(w_fit[:, 0], w_fit[:, 1], s=45, marker="s", color=GPS_EMERALD, edgecolor=SLATE_DEEP, zorder=4, label="Fitted c·z_k + b")
+    right.scatter([w_bar[0]], [w_bar[1]], s=90, marker="*", color=CORAL_NORTH, zorder=5, label="Centroid w_bar")
+    right.set_aspect("equal")
+    right.set_title("Procrustes: centroid-to-centroid + min springs")
+    right.set_xlabel("East (scaled)")
+    right.set_ylabel("North (scaled)")
+    right.legend(loc="lower right", fontsize=7.5, framealpha=0.92)
+
+    figure.tight_layout()
+    save_figure(figure, "math_procrustes.png")
+
+
+def figure_math_hartley_newton() -> None:
+    """Hartley normalization to O(1) + 2D Newton iteration chasing a curved grid."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+
+    rng = np.random.default_rng(11)
+    raw = np.array([640.0, 480.0]) + rng.normal(0, [180.0, 120.0], size=(8, 2))
+    centroid = raw.mean(axis=0)
+    mean_dist = np.mean(np.linalg.norm(raw - centroid, axis=1))
+    normed = (raw - centroid) * (math.sqrt(2.0) / mean_dist)
+
+    left.scatter(raw[:, 0] / 300.0, raw[:, 1] / 300.0, s=45, color=SLATE_MUTED, label="Raw (÷300 to fit!)")
+    left.scatter(normed[:, 0], normed[:, 1], s=55, color=ACCENT_CYAN, edgecolor=SLATE_DEEP, label="Hartley normalized")
+    circle = Circle((0, 0), math.sqrt(2.0), fill=False, ls="--", color=ORANGE_LIFT, lw=1.5, label="Radius √2")
+    left.add_patch(circle)
+    left.axhline(0, color=SLATE_LIGHT, lw=1)
+    left.axvline(0, color=SLATE_LIGHT, lw=1)
+    left.set_aspect("equal")
+    left.set_title("Hartley: tame wild pixel scales to O(1)")
+    left.set_xlabel("u (normalized)")
+    left.set_ylabel("v (normalized)")
+    left.legend(loc="lower right", fontsize=7.5)
+
+    # Right: Newton's method on a warped 2D map f(p) = (p_x + 0.18 p_y^2, p_y + 0.15 p_x^2)
+    def warp(p):
+        return np.array([p[0] + 0.18 * p[1] ** 2, p[1] + 0.15 * p[0] ** 2])
+
+    def jac(p):
+        return np.array([[1.0, 0.36 * p[1]], [0.30 * p[0], 1.0]])
+
+    grid_vals = np.linspace(-1.5, 1.5, 13)
+    for g in grid_vals:
+        t = np.linspace(-1.5, 1.5, 40)
+        pts_h = np.array([warp([ti, g]) for ti in t])
+        pts_v = np.array([warp([g, ti]) for ti in t])
+        right.plot(pts_h[:, 0], pts_h[:, 1], color=SLATE_LIGHT, lw=0.9)
+        right.plot(pts_v[:, 0], pts_v[:, 1], color=SLATE_LIGHT, lw=0.9)
+
+    target_x = np.array([1.25, 1.05])
+    p_curr = np.array([0.2, 0.1])
+    trail_f = [warp(p_curr)]
+    for _ in range(5):
+        err = warp(p_curr) - target_x
+        p_curr = p_curr - np.linalg.solve(jac(p_curr), err)
+        trail_f.append(warp(p_curr))
+    trail_f = np.array(trail_f)
+
+    right.plot(trail_f[:, 0], trail_f[:, 1], "o-", color=ORANGE_LIFT, lw=1.8, ms=5, label="Newton steps f(p_k)")
+    right.scatter([target_x[0]], [target_x[1]], s=110, marker="*", color=GPS_EMERALD, edgecolor=SLATE_DEEP, zorder=5, label="Target pixel x")
+    right.set_title("Newton's method inverting a warped sheet")
+    right.set_xlabel("Photo x")
+    right.set_ylabel("Photo y")
+    right.legend(loc="upper left", fontsize=7.5)
+
+    figure.tight_layout()
+    save_figure(figure, "math_hartley_newton.png")
+
+
+def figure_math_lab_transfer() -> None:
+    """CIE Lab transfer function: cube root vs linear bridge at t0 = 0.008856."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    t_all = np.linspace(0, 1.0, 500)
+    t0 = (6.0 / 29.0) ** 3
+    f_all = np.where(t_all > t0, np.cbrt(t_all), (1.0 / 3.0) * (29.0 / 6.0) ** 2 * t_all + 4.0 / 29.0)
+
+    left.plot(t_all, np.cbrt(t_all), "--", color=SLATE_MUTED, lw=1.5, label="Pure t^(1/3) (vertical at 0!)")
+    left.plot(t_all, f_all, color=ACCENT_CYAN, lw=2.3, label="CIE Lab f(t)")
+    left.scatter([t0], [6.0 / 29.0], color=CORAL_NORTH, zorder=5, s=45)
+    left.set_title("Full Lab lightness curve (0 to 1)")
+    left.set_xlabel("Relative luminance t = Y / Y_n")
+    left.set_ylabel("f(t)")
+    left.legend(loc="lower right", fontsize=8)
+
+    t_zoom = np.linspace(0, 0.025, 400)
+    f_zoom = np.where(t_zoom > t0, np.cbrt(t_zoom), 7.787 * t_zoom + 4.0 / 29.0)
+    right.plot(t_zoom, np.cbrt(t_zoom), "--", color=CORAL_NORTH, lw=1.6, label="t^(1/3): infinite slope at 0!")
+    right.plot(t_zoom, f_zoom, color=GPS_EMERALD, lw=2.4, label="Linear patch: 7.787t + 4/29")
+    right.axvline(t0, color=SLATE_MUTED, ls=":", lw=1.2)
+    right.scatter([t0], [6.0 / 29.0], color=SLATE_DEEP, zorder=5, s=50)
+    right.annotate("Smooth C¹ join\n(t₀ = 0.008856)", xy=(t0, 6.0 / 29.0), xytext=(0.0115, 0.145),
+                   arrowprops=dict(arrowstyle="->", color=SLATE_DEEP), fontsize=8, weight="bold")
+    right.set_title("Zoom near black: taming shadow noise")
+    right.set_xlabel("t (dark shadows)")
+    right.set_ylabel("f(t)")
+    right.legend(loc="upper left", fontsize=8)
+
+    figure.tight_layout()
+    save_figure(figure, "math_lab_transfer.png")
+
+
+def figure_math_box_to_gauss() -> None:
+    """1, 2, 3 box blurs converging to Gaussian + scale-normalized peak at sigma=a."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    r = 4
+    box = np.ones(2 * r + 1) / (2 * r + 1)
+    k1 = box
+    k2 = np.convolve(k1, box)
+    k3 = np.convolve(k2, box)
+    sigma = math.sqrt(r * (r + 1))
+
+    for kern, lbl, col, ls in [(k1, "1 box (brick)", SLATE_MUTED, ":"),
+                                (k2, "2 boxes (tent)", AMBER_PIN, "--"),
+                                (k3, "3 boxes (B-spline)", ACCENT_CYAN, "-")]:
+        xs = np.arange(len(kern)) - (len(kern) - 1) / 2.0
+        left.plot(xs, kern, ls=ls, lw=2.0, color=col, label=lbl)
+
+    x_g = np.linspace(-13, 13, 200)
+    g_true = (1.0 / (math.sqrt(2 * np.pi) * sigma)) * np.exp(-0.5 * (x_g / sigma) ** 2)
+    left.plot(x_g, g_true, color=CORAL_NORTH, lw=1.4, ls="-.", label=f"True Gaussian (σ={sigma:.2f})")
+    left.set_title("3 box passes ≈ Gaussian (Central Limit!)")
+    left.set_xlabel("Pixel offset")
+    left.set_ylabel("Kernel weight")
+    left.legend(loc="upper right", fontsize=7.5)
+
+    u = np.linspace(0.05, 3.0, 300)
+    resp = 2.0 * u * (1.0 / math.sqrt(2 * np.pi)) * np.exp(-0.5 * u ** 2)
+    right.plot(u, resp, color=ORANGE_LIFT, lw=2.3, label="σ²|I''(0)| = 2u·φ(u)")
+    peak_y = 2.0 * (1.0 / math.sqrt(2 * np.pi)) * np.exp(-0.5)
+    right.scatter([1.0], [peak_y], color=GPS_EMERALD, s=60, zorder=5)
+    right.axvline(1.0, color=GPS_EMERALD, ls=":", lw=1.3)
+    right.annotate("Peak at u = a/σ = 1\n(blur σ matches half-width a!)", xy=(1.0, peak_y), xytext=(1.35, 0.42),
+                   arrowprops=dict(arrowstyle="->", color=SLATE_DEEP), fontsize=8, weight="bold")
+    right.set_title("Scale selection: matching blur to trail width")
+    right.set_xlabel("Ratio u = a / σ")
+    right.set_ylabel("Normalized ridge response")
+    right.legend(loc="lower right", fontsize=8)
+
+    figure.tight_layout()
+    save_figure(figure, "math_box_to_gauss.png")
+
+
+def figure_math_chamfer_error() -> None:
+    """Chamfer 3-4 directional error curve + 2-px stripe thinning."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    deg = np.linspace(0, 45, 200)
+    rad = np.radians(deg)
+    ratio = np.cos(rad) + (1.0 / 3.0) * np.sin(rad)
+    left.plot(deg, (ratio - 1.0) * 100.0, color=ACCENT_CYAN, lw=2.3)
+    left.axhline(0, color=SLATE_MUTED, ls="--", lw=1)
+    peak_deg = math.degrees(math.atan(1.0 / 3.0))
+    peak_err = (math.sqrt(10.0) / 3.0 - 1.0) * 100.0
+    left.scatter([0, peak_deg, 45], [0, peak_err, (4.0 / (3.0 * math.sqrt(2.0)) - 1.0) * 100.0], color=CORAL_NORTH, zorder=5)
+    left.annotate(f"+{peak_err:.1f}% at 18.4°", xy=(peak_deg, peak_err), xytext=(22, 4.2),
+                  arrowprops=dict(arrowstyle="->", color=SLATE_DEEP), fontsize=8)
+    left.annotate("-5.7% at 45°", xy=(45, -5.72), xytext=(28, -5.0),
+                  arrowprops=dict(arrowstyle="->", color=SLATE_DEEP), fontsize=8)
+    left.set_title("Chamfer 3-4 error across angles (0° to 45°)")
+    left.set_xlabel("Direction angle θ (degrees)")
+    left.set_ylabel("Error vs Euclidean (%)")
+    left.set_ylim(-7.5, 7.5)
+
+    # Right: 2-px stripe illustration
+    right.axis("off")
+    right.set_xlim(0, 10)
+    right.set_ylim(0, 6)
+    right.set_title("Why Zhang-Suen splits into SE then NW passes")
+
+    def draw_grid(ax, x0, y0, cols, title_txt):
+        for r_idx in range(3):
+            for c_idx in range(4):
+                fill = cols[c_idx] if c_idx in (1, 2) else "#F8FAFC"
+                ax.add_patch(Rectangle((x0 + c_idx * 0.7, y0 + (2 - r_idx) * 0.7), 0.65, 0.65, fc=fill, ec=SLATE_INK, lw=1))
+        ax.text(x0 + 1.35, y0 - 0.55, title_txt, ha="center", fontsize=8, color=SLATE_DEEP, weight="bold")
+
+    draw_grid(right, 0.3, 2.2, {1: ACCENT_CYAN, 2: ACCENT_CYAN}, "2-px road")
+    right.text(3.35, 3.2, "1-pass:\nBOTH gone!", ha="center", fontsize=7.5, color=CORAL_NORTH, weight="bold")
+    draw_grid(right, 4.1, 2.2, {1: CORAL_NORTH, 2: CORAL_NORTH}, "Erased!")
+    right.text(7.05, 3.2, "SE pass:\nonly east!", ha="center", fontsize=7.5, color=GPS_EMERALD, weight="bold")
+    draw_grid(right, 7.6, 2.2, {1: GPS_EMERALD, 2: SLATE_LIGHT}, "1-px spine!")
+
+    figure.tight_layout()
+    save_figure(figure, "math_chamfer_error.png")
+
+
+def figure_math_clamp_rayleigh() -> None:
+    """Convex quadratic clamping + 1D vs 2D Rayleigh confidence circles."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    t = np.linspace(-0.4, 1.6, 200)
+    g_in = 4.0 * (t - 0.35) ** 2 + 0.8
+    g_out = 4.0 * (t - 1.3) ** 2 + 0.5
+    left.axvspan(0, 1, color=GPS_EMERALD, alpha=0.12, label="Valid segment t ∈ [0, 1]")
+    left.plot(t, g_in, color=ACCENT_CYAN, lw=2.2, label="Minimum inside (t₀ = 0.35)")
+    left.plot(t, g_out, color=ORANGE_LIFT, lw=2.2, label="Minimum outside (t₀ = 1.3)")
+    left.scatter([0.35], [0.8], color=ACCENT_CYAN, s=55, zorder=5)
+    left.scatter([1.0, 1.3], [4.0 * 0.3 ** 2 + 0.5, 0.5], color=[GPS_EMERALD, ORANGE_LIFT], s=55, zorder=5)
+    left.annotate("Clamped to t* = 1", xy=(1.0, 0.86), xytext=(0.45, 2.5),
+                  arrowprops=dict(arrowstyle="->", color=SLATE_DEEP), fontsize=8, weight="bold")
+    left.set_title("Minimizing a bowl g(t) on [0, 1]")
+    left.set_xlabel("Segment parameter t")
+    left.set_ylabel("Squared distance g(t)")
+    left.set_ylim(0, 4.5)
+    left.legend(loc="upper left", fontsize=7.5)
+
+    rho = np.linspace(0, 3.5, 300)
+    cdf_2d = 1.0 - np.exp(-0.5 * rho ** 2)
+    # 1D normal |x| <= rho: erf(rho / sqrt(2))
+    cdf_1d = np.array([math.erf(v / math.sqrt(2.0)) for v in rho])
+    right.plot(rho, cdf_1d * 100.0, "--", color=SLATE_MUTED, lw=1.8, label="1D Normal (68% at 1σ)")
+    right.plot(rho, cdf_2d * 100.0, color=ACCENT_CYAN, lw=2.4, label="2D Rayleigh (39% at 1σ)")
+    for rad, prob, lbl in [(1.0, 39.35, "1σ (39%)"), (1.5096, 68.0, "Android (68%)"), (2.4477, 95.0, "W3C (95%)")]:
+        right.scatter([rad], [prob], color=CORAL_NORTH, s=45, zorder=5)
+        right.annotate(lbl, xy=(rad, prob), xytext=(rad + 0.12, prob - 7), fontsize=7.5, weight="bold")
+    right.set_title("1D vs 2D: why '1σ' only holds 39% in GPS")
+    right.set_xlabel("Radius ρ / σ")
+    right.set_ylabel("Probability inside circle (%)")
+    right.legend(loc="lower right", fontsize=7.5)
+
+    figure.tight_layout()
+    save_figure(figure, "math_clamp_rayleigh.png")
+
+
+def figure_math_graphs_coverage() -> None:
+    """Kruskal cut property, Dijkstra contradiction, and Coverage vs Hausdorff."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    # Left: Dijkstra "first mistake" contradiction
+    left.axis("off")
+    left.set_xlim(0, 10)
+    left.set_ylim(0, 6)
+    left.set_title("Dijkstra: catching the 'first mistake' red-handed")
+    left.add_patch(FancyBboxPatch((0.3, 0.7), 4.2, 4.4, boxstyle="round,pad=0.2", fc="#ECFDF5", ec=GPS_EMERALD, ls="--"))
+    left.text(2.4, 4.75, "Settled set S (all exact!)", ha="center", fontsize=8.5, color=GPS_EMERALD, weight="bold")
+    nodes = {"s": (1.0, 2.8), "x": (3.6, 3.3), "y": (6.3, 3.3), "u": (8.8, 2.3)}
+    edges = [("s", "x", "exact"), ("x", "y", "w(x,y) ≥ 0"), ("y", "u", "rest ≥ 0")]
+    for a, b, lbl in edges:
+        pa, pb = nodes[a], nodes[b]
+        left.annotate("", xy=pb, xytext=pa, arrowprops=dict(arrowstyle="->", lw=2.0, color=SLATE_INK))
+        left.text((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2 + 0.3, lbl, ha="center", fontsize=7.5, color=SLATE_DEEP)
+    for name, (nx, ny) in nodes.items():
+        col = GPS_EMERALD if name in ("s", "x") else (AMBER_PIN if name == "y" else CORAL_NORTH)
+        left.scatter([nx], [ny], s=260, color=col, edgecolor=SLATE_DEEP, zorder=5)
+        left.text(nx, ny, name, ha="center", va="center", weight="bold", fontsize=9)
+    left.text(5.0, 1.0, "d(y) ≤ δ(y) ≤ δ(u) < d(u) ⇒ heap pops y BEFORE u!", ha="center", fontsize=8.5, color=CORAL_NORTH, weight="bold")
+
+    # Right: Coverage vs Hausdorff
+    xs = np.linspace(0, 10, 22)
+    osm_y = np.zeros_like(xs)
+    traced_y = 0.25 * np.sin(xs)
+    traced_y[11] = 3.2  # 1 bad detour over a label!
+    right.axhspan(-0.8, 0.8, color=GPS_EMERALD, alpha=0.14, label="Tolerance ±τ")
+    right.plot(xs, osm_y, color=SLATE_DEEP, lw=2.4, label="OSM way W")
+    right.plot(xs, traced_y, "o-", color=ACCENT_CYAN, ms=4, lw=1.6, label="Traced trail P (1 jump)")
+    right.annotate("Hausdorff = 3.2 (ruined!)\nCoverage = 21/22 = 95%", xy=(xs[11], 3.2), xytext=(3.8, 2.35),
+                   arrowprops=dict(arrowstyle="->", color=CORAL_NORTH), fontsize=8, color=CORAL_NORTH, weight="bold")
+    right.set_title("Coverage ignores 1 bad label-jump; Hausdorff doesn't")
+    right.set_xlabel("Distance along trail")
+    right.set_ylabel("Lateral offset")
+    right.set_ylim(-1.2, 3.8)
+    right.legend(loc="lower right", fontsize=7.5)
+
+    figure.tight_layout()
+    save_figure(figure, "math_graphs_coverage.png")
+
+
+def figure_concept_anisotropy_rubberband() -> None:
+    """Visual metaphor: conformal isotropic grid vs anisotropic rubber band stretched sideways."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 4.0))
+
+    # Shared grid & perfect circle
+    gx = np.linspace(-2, 2, 9)
+    theta = np.linspace(0, 2 * np.pi, 120)
+    cx, cy = 1.15 * np.cos(theta), 1.15 * np.sin(theta)
+
+    for g in gx:
+        left.plot([g, g], [-2, 2], color=SLATE_LIGHT, lw=1.0)
+        left.plot([-2, 2], [g, g], color=SLATE_LIGHT, lw=1.0)
+    left.add_patch(FancyBboxPatch((-2.05, -2.05), 4.1, 4.1, boxstyle="round,pad=0.06",
+                                  fc=PAPER_CREAM, ec=SLATE_INK, lw=1.5, zorder=0))
+    left.plot(cx, cy, color=GPS_EMERALD, lw=2.4, label="True circle on ground")
+    left.plot([-1.15, 1.15], [0, 0], "--", color=ACCENT_CYAN, lw=1.4)
+    left.plot([0, 0], [-1.15, 1.15], "--", color=ACCENT_CYAN, lw=1.4)
+    left.text(0, -1.65, "East step = North step\n(isotropic / conformal!)",
+              ha="center", fontsize=8.5, color=SLATE_DEEP, weight="bold")
+    left.set_aspect("equal")
+    left.set_xlim(-2.6, 2.6)
+    left.set_ylim(-2.4, 2.4)
+    left.set_title("Conformal / Isotropic: same stretch in all directions")
+    left.axis("off")
+
+    # Right: stretched sideways by 1.65x like a rubber band
+    sx, sy = 1.65, 0.85
+    for g in gx:
+        right.plot([g * sx, g * sx], [-2 * sy, 2 * sy], color=SLATE_LIGHT, lw=1.0)
+        right.plot([-2 * sx, 2 * sx], [g * sy, g * sy], color=SLATE_LIGHT, lw=1.0)
+    right.add_patch(FancyBboxPatch((-2.05 * sx, -2.05 * sy), 4.1 * sx, 4.1 * sy,
+                                   boxstyle="round,pad=0.06", fc="#FFF7ED", ec=ORANGE_LIFT, lw=1.6, zorder=0))
+    right.plot(cx * sx, cy * sy, color=CORAL_NORTH, lw=2.4)
+    right.annotate("", xy=(-4.05, 0), xytext=(-3.45, 0), arrowprops=dict(arrowstyle="->", lw=2.4, color=ORANGE_LIFT))
+    right.annotate("", xy=(4.05, 0), xytext=(3.45, 0), arrowprops=dict(arrowstyle="->", lw=2.4, color=ORANGE_LIFT))
+    right.text(-3.75, 0.35, "PULL", ha="center", fontsize=8, color=ORANGE_LIFT, weight="bold")
+    right.text(3.75, 0.35, "PULL", ha="center", fontsize=8, color=ORANGE_LIFT, weight="bold")
+    right.text(0, -1.48, "Circle squashed into an oval!\n(anisotropic: raw lon/lat degrees)",
+               ha="center", fontsize=8.3, color=CORAL_NORTH, weight="bold")
+    right.set_aspect("equal")
+    right.set_xlim(-4.25, 4.25)
+    right.set_ylim(-2.4, 2.4)
+    right.set_title("Anisotropic: map printed on a rubber band pulled sideways")
+    right.axis("off")
+
+    figure.tight_layout()
+    save_figure(figure, "concept_anisotropy_rubberband.png")
+
+
+def figure_concept_distance_metrics() -> None:
+    """Compare Manhattan (L1), Euclidean (L2), and Chebyshev (L_inf) distances & unit circles."""
+    figure, axes = plt.subplots(1, 4, figsize=(11.2, 3.2))
+
+    # Panels 1-3: path from (0,0) to (4,3)
+    titles = [
+        "Manhattan ||p-q||₁\nCity blocks = |4|+|3| = 7",
+        "Euclidean ||p-q||₂\nCrow flies = √(4²+3²) = 5",
+        "Chebyshev ||p-q||∞\nChess king = max(4,3) = 4",
+    ]
+    colors = [AMBER_PIN, ACCENT_CYAN, CORAL_NORTH]
+    paths = [
+        [(0, 0), (4, 0), (4, 3)],
+        [(0, 0), (4, 3)],
+        [(0, 0), (1, 1), (2, 2), (3, 3), (4, 3)],
+    ]
+    for ax, title, col, path in zip(axes[:3], titles, colors, paths):
+        for i in range(6):
+            ax.plot([i, i], [0, 4], color=SLATE_LIGHT, lw=0.8)
+        for j in range(5):
+            ax.plot([0, 5], [j, j], color=SLATE_LIGHT, lw=0.8)
+        px, py = zip(*path)
+        ax.plot(px, py, "o-", color=col, lw=2.4, ms=5, zorder=4)
+        ax.scatter([0, 4], [0, 3], s=70, color=[GPS_EMERALD, SLATE_DEEP], zorder=5)
+        ax.text(0.1, -0.45, "p=(0,0)", fontsize=7.5, color=GPS_EMERALD, weight="bold")
+        ax.text(3.6, 3.25, "q=(4,3)", fontsize=7.5, color=SLATE_DEEP, weight="bold")
+        ax.set_xlim(-0.5, 5.2)
+        ax.set_ylim(-0.7, 4.2)
+        ax.set_aspect("equal")
+        ax.set_title(title, fontsize=8.5)
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    # Panel 4: Unit circles (distance = 1)
+    uax = axes[3]
+    t = np.linspace(0, 2 * np.pi, 200)
+    uax.plot([1, 0, -1, 0, 1], [0, 1, 0, -1, 0], color=AMBER_PIN, lw=2.2, label="L₁ diamond")
+    uax.plot(np.cos(t), np.sin(t), color=ACCENT_CYAN, lw=2.2, label="L₂ circle")
+    uax.plot([1, 1, -1, -1, 1], [1, -1, -1, 1, 1], color=CORAL_NORTH, lw=2.2, label="L∞ square")
+    uax.axhline(0, color=SLATE_LIGHT, lw=0.8)
+    uax.axvline(0, color=SLATE_LIGHT, lw=0.8)
+    uax.set_xlim(-1.35, 1.35)
+    uax.set_ylim(-1.35, 1.35)
+    uax.set_aspect("equal")
+    uax.set_title("All points at distance 1\n('unit circles')", fontsize=8.5)
+    uax.legend(loc="lower right", fontsize=7)
+    uax.set_xticks([])
+    uax.set_yticks([])
+
+    figure.tight_layout()
+    save_figure(figure, "concept_distance_metrics.png")
+
+
+def figure_concept_transform_ladder() -> None:
+    """4-panel metaphor of the Transform Ladder: Sticker, Parallelogram, Window Pane, Rubber Sheet."""
+    figure, axes = plt.subplots(1, 4, figsize=(11.2, 3.2))
+    u = np.linspace(-1, 1, 7)
+
+    def plot_warped(ax, warp_fn, title, subtitle, col):
+        for val in u:
+            pts_h = np.array([warp_fn(t, val) for t in np.linspace(-1, 1, 30)])
+            pts_v = np.array([warp_fn(val, t) for t in np.linspace(-1, 1, 30)])
+            ax.plot(pts_h[:, 0], pts_h[:, 1], color=col, lw=1.2, alpha=0.85)
+            ax.plot(pts_v[:, 0], pts_v[:, 1], color=col, lw=1.2, alpha=0.85)
+        ax.set_title(title, fontsize=8.8)
+        ax.text(0, -1.55, subtitle, ha="center", fontsize=7.5, color=SLATE_INK)
+        ax.set_aspect("equal")
+        ax.set_xlim(-1.7, 1.7)
+        ax.set_ylim(-1.8, 1.6)
+        ax.axis("off")
+
+    ang = np.radians(22)
+    plot_warped(axes[0], lambda x, y: (0.85 * (x * np.cos(ang) - y * np.sin(ang)),
+                                       0.85 * (x * np.sin(ang) + y * np.cos(ang))),
+                "1. Similarity (2 pins)", "Rigid sticker:\nspin, slide, uniform zoom", GPS_EMERALD)
+    plot_warped(axes[1], lambda x, y: (1.05 * x + 0.38 * y, 0.72 * y),
+                "2. Affine (3 pins)", "Parallelogram:\nadds shear & axis stretch", ACCENT_CYAN)
+    plot_warped(axes[2], lambda x, y: (x / (1.0 + 0.38 * y), (0.85 * y - 0.1) / (1.0 + 0.38 * y)),
+                "3. Homography (4+ pins)", "Tilted window pane:\nparallel lines converge!", ORANGE_LIFT)
+    plot_warped(axes[3], lambda x, y: (x + 0.22 * np.sin(2.0 * y), y + 0.25 * np.exp(-1.8 * (x ** 2 + y ** 2))),
+                "4. Thin-Plate Spline", "Thumbtacked rubber sheet:\nsmooth local mountain bulge", CORAL_NORTH)
+    axes[3].scatter([0, -0.8, 0.8, 0.0], [0.25, -0.6, 0.6, -0.8], s=35, color=SLATE_DEEP, zorder=5)
+
+    figure.tight_layout()
+    save_figure(figure, "concept_transform_ladder.png")
+
+
+def figure_concept_homogeneous_projection() -> None:
+    """Visual explanation of homogeneous coordinates (x, y, 1) and perspective division."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+
+    # Left: pinhole ray slicing z=1 plane
+    left.axis("off")
+    left.set_xlim(0, 10)
+    left.set_ylim(0, 7)
+    left.set_title("Pinhole camera: dividing by depth w₃")
+    eye = (1.0, 3.5)
+    left.scatter(*eye, s=90, color=SLATE_DEEP, zorder=5)
+    left.text(0.6, 2.7, "Camera\n(0,0,0)", fontsize=8, weight="bold", color=SLATE_DEEP)
+    # Image plane at x = 4.2 (representing z = 1)
+    left.plot([4.2, 4.2], [1.0, 6.0], color=ACCENT_CYAN, lw=3.0)
+    left.text(4.2, 6.25, "Image plane\nz = 1", ha="center", fontsize=8.5, color=ACCENT_CYAN, weight="bold")
+    # 3D rays: put (x, y, 1) and (2x, 2y, 2) on the EXACT SAME ray!
+    pts_3d = [(8.6, 5.78, "(2x, 2y, 2)"), (4.8, 4.64, "(x, y, 1)"), (8.5, 1.8, "(w₁, w₂, w₃)")]
+    for px, py, lbl in pts_3d:
+        left.plot([eye[0], px], [eye[1], py], "--", color=SLATE_MUTED, lw=1.3)
+        left.scatter([px], [py], s=50, color=ORANGE_LIFT, zorder=5)
+        dy_off = -0.35 if "(x, y, 1)" in lbl else 0.0
+        left.text(px + 0.15, py + dy_off, lbl, fontsize=8, va="center", color=SLATE_DEEP)
+        t = (4.2 - eye[0]) / (px - eye[0])
+        iy = eye[1] + t * (py - eye[1])
+        left.scatter([4.2], [iy], s=55, color=GPS_EMERALD, edgecolor=SLATE_DEEP, zorder=6)
+    left.text(5.2, 0.5, "Every point along a ray hits the SAME photo pixel!\nDivide by the 3rd number: (w₁/w₃, w₂/w₃, 1).",
+              ha="center", fontsize=8, color=SLATE_INK, weight="bold")
+
+    # Right: why adding '1' unlocks translation inside a matrix
+    right.axis("off")
+    right.set_xlim(0, 10)
+    right.set_ylim(0, 7)
+    right.set_title("Why tack a '1' onto (x, y) → (x, y, 1)?")
+    right.add_patch(FancyBboxPatch((0.4, 4.0), 9.2, 2.3, boxstyle="round,pad=0.15", fc="#FEF2F2", ec=CORAL_NORTH))
+    right.text(5.0, 5.75, "2×2 matrix trap:", ha="center", fontsize=8.5, weight="bold", color=CORAL_NORTH)
+    right.text(5.0, 4.75, "[ a  b ] [ 0 ]   [ 0 ]   Origin (0,0) is GLUED!\n[ c  d ] [ 0 ] = [ 0 ]   Cannot slide (translate)!",
+               ha="center", va="center", fontsize=8.5, family="DejaVu Sans Mono", color=SLATE_DEEP)
+    right.add_patch(FancyBboxPatch((0.4, 0.6), 9.2, 2.8, boxstyle="round,pad=0.15", fc="#ECFDF5", ec=GPS_EMERALD))
+    right.text(5.0, 2.95, "3×3 homogeneous rescue (tilde x̃ = (x, y, 1)ᵀ):", ha="center", fontsize=8.5, weight="bold", color=GPS_EMERALD)
+    right.text(5.0, 1.65, "[ a  b  tx ] [ x ]   [ ax + by + tx ]\n[ c  d  ty ] [ y ] = [ cx + dy + ty ]\n[ g  h   1 ] [ 1 ]   [ gx + hy +  1 ] ← divide!",
+               ha="center", va="center", fontsize=8.2, family="DejaVu Sans Mono", color=SLATE_DEEP)
+
+    figure.tight_layout()
+    save_figure(figure, "concept_homogeneous_projection.png")
+
+
+def figure_concept_lab_vs_rgb() -> None:
+    """Visual contrast: shadow crashes diagonally in RGB vs straight down L* in CIE Lab."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+
+    # Left: RGB channels for sunlit green run vs shaded green run vs grey rock
+    labels = ["Sunlit green\nrun", "Shaded green\nrun", "Grey rock"]
+    r_vals = [145, 78, 128]
+    g_vals = [215, 132, 130]
+    b_vals = [105, 62, 125]
+    x = np.arange(len(labels))
+    w = 0.24
+    left.bar(x - w, r_vals, w, color="#EF4444", label="Red")
+    left.bar(x, g_vals, w, color="#22C55E", label="Green")
+    left.bar(x + w, b_vals, w, color="#3B82F6", label="Blue")
+    left.set_xticks(x)
+    left.set_xticklabels(labels, fontsize=8.5)
+    left.set_ylabel("RGB value (0–255)")
+    left.set_title("RGB trap: shadow shifts ALL 3 numbers at once")
+    left.annotate("RGB distance to rock (84)\nis SMALLER than to sunlit green (115)!",
+                  xy=(1, 135), xytext=(0.45, 200),
+                  arrowprops=dict(arrowstyle="->", color=CORAL_NORTH), fontsize=7.8, color=CORAL_NORTH, weight="bold")
+    left.set_ylim(0, 255)
+    left.legend(loc="upper right", fontsize=7.5)
+
+    # Right: CIE Lab (a*, b*) chroma plane + L* note
+    right.axhline(0, color=SLATE_LIGHT, lw=1)
+    right.axvline(0, color=SLATE_LIGHT, lw=1)
+    right.add_patch(Circle((0, 0), 14, fc=SLATE_LIGHT, ec=SLATE_MUTED, ls="--", alpha=0.45, label="Neutral zone (C* < 14)"))
+    right.scatter([-36, -33], [42, 38], s=[120, 90], color=["#84CC16", "#4D7C0F"], edgecolor=SLATE_DEEP, zorder=5)
+    right.scatter([0.5, 1.5], [2.5, 1.0], s=[95, 85], color=["#94A3B8", "#F8FAFC"], edgecolor=SLATE_DEEP, zorder=5)
+    right.annotate("Sunlit green (L*=81)", xy=(-36, 42), xytext=(-58, 49), fontsize=8, weight="bold", color="#3F6212")
+    right.annotate("Shaded green (L*=52)\nSAME (a*, b*)!", xy=(-33, 38), xytext=(-58, 16),
+                   arrowprops=dict(arrowstyle="->", color=GPS_EMERALD), fontsize=8, weight="bold", color=GPS_EMERALD)
+    right.annotate("Rock & snow\n(near origin!)", xy=(1, 2), xytext=(14, -18),
+                   arrowprops=dict(arrowstyle="->", color=SLATE_INK), fontsize=8, color=SLATE_INK)
+    right.set_xlim(-62, 48)
+    right.set_ylim(-35, 60)
+    right.set_xlabel("a* (green ← 0 → red)")
+    right.set_ylabel("b* (blue ← 0 → yellow)")
+    right.set_title("CIE Lab rescue: shadow drops L*, keeps (a*, b*)")
+    right.legend(loc="upper right", fontsize=7.5)
+
+    figure.tight_layout()
+    save_figure(figure, "concept_lab_vs_rgb.png")
+
+
+def figure_concept_otsu_cfar() -> None:
+    """Panel A: Otsu two-hump histogram cut. Panel B: CFAR radar window finding trails in shadow."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    # Left: bimodal histogram (paper near DeltaE=3, ink near DeltaE=26)
+    bins = np.linspace(0, 40, 200)
+    paper_hump = 1.0 * np.exp(-0.5 * ((bins - 4.0) / 2.2) ** 2)
+    ink_hump = 0.55 * np.exp(-0.5 * ((bins - 25.0) / 4.2) ** 2)
+    hist = paper_hump + ink_hump
+    left.fill_between(bins, hist, color=ACCENT_CYAN, alpha=0.28)
+    left.plot(bins, hist, color=SLATE_DEEP, lw=1.8)
+    left.axvline(14.5, color=CORAL_NORTH, ls="--", lw=2.2, label="Otsu cut (max separation)")
+    left.text(4.0, 1.06, "Paper\npixels", ha="center", fontsize=8, weight="bold", color=SLATE_INK)
+    left.text(25.0, 0.62, "Ink\npixels", ha="center", fontsize=8, weight="bold", color=SLATE_INK)
+    left.set_ylim(0, 1.25)
+    left.set_xlabel("Colour difference ΔE from local paper")
+    left.set_ylabel("Pixel count")
+    left.set_title("Otsu (1979): automatic cut between two humps")
+    left.legend(loc="upper right", fontsize=8)
+
+    # Right: CFAR radar slice across sunlit side and deep shadow side
+    x = np.linspace(0, 100, 300)
+    bg = 18.0 * (1.0 / (1.0 + np.exp((x - 50) / 5.0))) + 3.0
+    # Two ridges: one in bright sun (x=25), one in deep shadow (x=78)
+    signal = bg + 14.0 * np.exp(-0.5 * ((x - 25) / 2.2) ** 2) + 6.5 * np.exp(-0.5 * ((x - 78) / 2.2) ** 2)
+    cfar_thresh = 1.6 * (bg + 2.0)
+    right.plot(x, signal, color=SLATE_DEEP, lw=2.0, label="Ridge strength s(x)")
+    right.axhline(24.0, color=CORAL_NORTH, ls=":", lw=1.8, label="Fixed global cut (misses shadow!)")
+    right.plot(x, cfar_thresh, color=GPS_EMERALD, ls="--", lw=2.0, label="Local CFAR threshold")
+    right.scatter([25, 78], [signal[75], signal[234]], color=ORANGE_LIFT, s=55, zorder=5)
+    right.annotate("Found by both", xy=(25, 34), xytext=(5, 36.5), fontsize=7.8, color=SLATE_DEEP, weight="bold")
+    right.annotate("Shadow trail:\nCFAR catches it!", xy=(78, 9.6), xytext=(58, 28),
+                   arrowprops=dict(arrowstyle="->", color=GPS_EMERALD), fontsize=8, color=GPS_EMERALD, weight="bold")
+    right.set_ylim(0, 42)
+    right.set_xlabel("Position across photo (sunlit → deep shadow)")
+    right.set_ylabel("Strength")
+    right.set_title("CFAR radar trick: adapt threshold to local clutter")
+    right.legend(loc="lower left", fontsize=7.2)
+
+    figure.tight_layout()
+    save_figure(figure, "concept_otsu_cfar.png")
+
+
+def figure_concept_hessian_speedbump() -> None:
+    """3-panel contour/curvature view of Trail Ridge, Badge Dome, and Flat Snow."""
+    figure, axes = plt.subplots(1, 3, figsize=(10.2, 3.3))
+    xg, yg = np.meshgrid(np.linspace(-2, 2, 80), np.linspace(-2, 2, 80))
+
+    surfaces = [
+        (np.exp(-1.8 * xg ** 2), "Trail (speed bump)\n|λ₁| ≫ |λ₂| → LINE!", True),
+        (np.exp(-1.5 * (xg ** 2 + yg ** 2)), "Badge / dot (round hill)\n|λ₁| ≈ |λ₂| → BLOB!", False),
+        (0.05 * xg + 0.5, "Flat snow\nλ₁ ≈ λ₂ ≈ 0 → NOTHING", None),
+    ]
+    for ax, (z, title, kind) in zip(axes, surfaces):
+        ax.contourf(xg, yg, z, levels=12, cmap="YlGnBu", alpha=0.8)
+        ax.contour(xg, yg, z, levels=8, colors=SLATE_DEEP, linewidths=0.5, alpha=0.45)
+        if kind is True:
+            ax.annotate("", xy=(1.2, 0), xytext=(-1.2, 0), arrowprops=dict(arrowstyle="<->", lw=2.3, color=CORAL_NORTH))
+            ax.text(0, -0.45, "λ₁ steep across", ha="center", fontsize=8, color=CORAL_NORTH, weight="bold",
+                    bbox=dict(fc="white", ec="none", alpha=0.75, pad=1))
+            ax.annotate("", xy=(0, 1.3), xytext=(0, 0.35), arrowprops=dict(arrowstyle="->", lw=1.8, color=GPS_EMERALD))
+            ax.text(0.18, 1.05, "λ₂ ≈ 0\nalong", fontsize=7.5, color=GPS_EMERALD, weight="bold",
+                    bbox=dict(fc="white", ec="none", alpha=0.75, pad=1))
+        elif kind is False:
+            ax.annotate("", xy=(1.1, 0), xytext=(-1.1, 0), arrowprops=dict(arrowstyle="<->", lw=2.0, color=CORAL_NORTH))
+            ax.annotate("", xy=(0, 1.1), xytext=(0, -1.1), arrowprops=dict(arrowstyle="<->", lw=2.0, color=CORAL_NORTH))
+            ax.text(0, -1.55, "Steep in ALL directions", ha="center", fontsize=8, color=SLATE_DEEP, weight="bold",
+                    bbox=dict(fc="white", ec="none", alpha=0.8, pad=1))
+        else:
+            ax.text(0, 0, "Zero curvature\neverywhere", ha="center", va="center", fontsize=8.5, color=SLATE_DEEP, weight="bold",
+                    bbox=dict(fc="white", ec="none", alpha=0.8, pad=2))
+        ax.set_aspect("equal")
+        ax.set_title(title, fontsize=8.8)
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    figure.tight_layout()
+    save_figure(figure, "concept_hessian_speedbump.png")
+
+
+def figure_concept_morphology_visual() -> None:
+    """Visual grid of Opening (removes text whiskers) and Closing (fuses dashed lift)."""
+    figure, axes = plt.subplots(2, 3, figsize=(9.6, 5.2))
+
+    # Row 1: Opening = Erode then Dilate (thick road + thin text whisker)
+    road_text = np.zeros((13, 18), dtype=int)
+    road_text[4:9, 1:17] = 1        # thick 5-px road
+    road_text[1:4, 6] = 1           # thin 1-px text stroke sticking out
+    road_text[10:12, 11:13] = 1     # tiny 2x2 dot
+
+    def erode(m):
+        out = np.zeros_like(m)
+        for r in range(1, m.shape[0] - 1):
+            for c in range(1, m.shape[1] - 1):
+                if m[r - 1:r + 2, c - 1:c + 2].all():
+                    out[r, c] = 1
+        return out
+
+    def dilate(m):
+        out = np.zeros_like(m)
+        for r in range(1, m.shape[0] - 1):
+            for c in range(1, m.shape[1] - 1):
+                if m[r - 1:r + 2, c - 1:c + 2].any():
+                    out[r, c] = 1
+        return out
+
+    eroded = erode(road_text)
+    opened = dilate(eroded)
+
+    # Row 2: Closing = Dilate then Erode (dashed lift line)
+    dashed = np.zeros((13, 18), dtype=int)
+    dashed[5:8, 1:5] = 1
+    dashed[5:8, 7:11] = 1
+    dashed[5:8, 13:17] = 1
+    dilated = dilate(dashed)
+    closed = erode(dilated)
+
+    panels = [
+        (axes[0, 0], road_text, "Road + thin text stroke", ACCENT_CYAN),
+        (axes[0, 1], eroded, "1. Erode (shave 1 px):\ntext & dot VANISH!", ORANGE_LIFT),
+        (axes[0, 2], opened, "2. Dilate back (Opening):\nclean road restored!", GPS_EMERALD),
+        (axes[1, 0], dashed, "Dashed orange ski lift\n(2-px gaps)", ORANGE_LIFT),
+        (axes[1, 1], dilated, "1. Dilate (puff 1 px):\ndashes fuse together!", AMBER_PIN),
+        (axes[1, 2], closed, "2. Erode back (Closing):\none continuous lift line!", GPS_EMERALD),
+    ]
+    for ax, grid, title, col in panels:
+        ax.set_xlim(0, grid.shape[1])
+        ax.set_ylim(0, grid.shape[0])
+        for r in range(grid.shape[0]):
+            for c in range(grid.shape[1]):
+                fc = col if grid[r, c] else "#F8FAFC"
+                ax.add_patch(Rectangle((c, grid.shape[0] - 1 - r), 0.94, 0.94, fc=fc, ec=SLATE_LIGHT, lw=0.6))
+        ax.set_aspect("equal")
+        ax.set_title(title, fontsize=8.5)
+        ax.axis("off")
+
+    figure.tight_layout()
+    save_figure(figure, "concept_morphology_visual.png")
+
+
+def figure_concept_kruskal_swap() -> None:
+    """Visual proof of Kruskal's Cut Property & edge swap on disconnected trail islands."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.6))
+
+    for ax in (left, right):
+        ax.axis("off")
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 6)
+        ax.add_patch(FancyBboxPatch((0.3, 0.7), 3.9, 4.6, boxstyle="round,pad=0.2", fc="#EFF6FF", ec=ACCENT_CYAN, ls="--"))
+        ax.add_patch(FancyBboxPatch((5.8, 0.7), 3.9, 4.6, boxstyle="round,pad=0.2", fc="#ECFDF5", ec=GPS_EMERALD, ls="--"))
+        ax.text(2.25, 5.05, "Island Group S", ha="center", fontsize=8.5, color=SLATE_DEEP, weight="bold")
+        ax.text(7.75, 5.05, "Rest of Map (V \\ S)", ha="center", fontsize=8.5, color=SLATE_DEEP, weight="bold")
+        ax.axvline(5.0, color=SLATE_MUTED, ls=":", lw=1.4)
+        ax.text(5.0, 5.6, "THE CUT", ha="center", fontsize=7.5, color=SLATE_MUTED, weight="bold")
+
+    pts = {"A": (1.4, 3.8), "B": (3.1, 1.8), "C": (6.9, 3.8), "D": (8.5, 1.8)}
+    for ax in (left, right):
+        ax.plot([pts["A"][0], pts["B"][0]], [pts["A"][1], pts["B"][1]], color=SLATE_INK, lw=2.2)
+        ax.plot([pts["C"][0], pts["D"][0]], [pts["C"][1], pts["D"][1]], color=SLATE_INK, lw=2.2)
+        for name, (x, y) in pts.items():
+            ax.scatter([x], [y], s=210, color=PAPER_CREAM, edgecolor=SLATE_DEEP, lw=1.5, zorder=5)
+            ax.text(x, y, name, ha="center", va="center", weight="bold", fontsize=8.5, zorder=6)
+
+    # Left: rival forest uses expensive bridge e' (cost 3.9); adding cheapest e_k (cost 1.8) makes a cycle
+    left.plot([pts["B"][0], pts["D"][0]], [pts["B"][1], pts["D"][1]], color=CORAL_NORTH, lw=2.6)
+    left.text(5.8, 1.4, "Rival bridge e' (3.9)", ha="center", fontsize=8, color=CORAL_NORTH, weight="bold")
+    left.plot([pts["A"][0], pts["C"][0]], [pts["A"][1], pts["C"][1]], "--", color=GPS_EMERALD, lw=2.4)
+    left.text(4.2, 4.15, "Add cheapest e_k (1.8)\n→ forms a cycle!", ha="center", fontsize=8, color=GPS_EMERALD, weight="bold")
+    left.set_title("1. Add Kruskal's cheapest bridge e_k to rival T*")
+
+    # Right: drop e', keep e_k -> cheaper and cycle-free!
+    right.plot([pts["B"][0], pts["D"][0]], [pts["B"][1], pts["D"][1]], ":", color=SLATE_MUTED, lw=1.4)
+    right.text(5.8, 1.4, "Drop e' (save 3.9!)", ha="center", fontsize=8, color=SLATE_MUTED)
+    right.plot([pts["A"][0], pts["C"][0]], [pts["A"][1], pts["C"][1]], color=GPS_EMERALD, lw=2.8)
+    right.text(4.2, 4.15, "Keep e_k (cost 1.8)\nTotal saves 2.1!", ha="center", fontsize=8, color=GPS_EMERALD, weight="bold")
+    right.set_title("2. Swap out e' → always cheaper & cycle-free!")
+
+    figure.tight_layout()
+    save_figure(figure, "concept_kruskal_swap.png")
+
+
+def figure_concept_gnss_trilateration() -> None:
+    """Visual explanation of GNSS trilateration & why cliff geometry smears HDOP."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+
+    def draw_sats(ax, sat_positions, title, note):
+        hiker = np.array([0.0, 0.0])
+        for sx, sy in sat_positions:
+            r = math.hypot(sx, sy)
+            # Noisy band r +/- 0.25
+            ax.add_patch(Circle((sx, sy), r + 0.22, fc="none", ec=ACCENT_CYAN, lw=1.1, ls="--", alpha=0.8))
+            ax.add_patch(Circle((sx, sy), max(0.1, r - 0.22), fc="none", ec=ACCENT_CYAN, lw=1.1, ls="--", alpha=0.8))
+            ax.scatter([sx], [sy], marker="s", s=70, color=AMBER_PIN, edgecolor=SLATE_DEEP, zorder=5)
+        ax.scatter([0], [0], s=75, color=GPS_EMERALD, edgecolor=SLATE_DEEP, zorder=6)
+        ax.set_aspect("equal")
+        ax.set_xlim(-3.2, 3.2)
+        ax.set_ylim(-2.6, 3.2)
+        ax.set_title(title, fontsize=9)
+        ax.text(0, -2.35, note, ha="center", fontsize=8, color=SLATE_DEEP, weight="bold")
+        ax.set_xticks([])
+        ax.set_yticks([])
+
+    # Left: well-spread satellites around hiker -> tight intersection
+    draw_sats(left, [(-2.4, 2.2), (2.5, 2.0), (0.2, -2.1)],
+              "Open sky: satellites spread wide (low HDOP)",
+              "Range bands cross near 90° → tight position fix!")
+    left.add_patch(Circle((0, 0), 0.30, fc=GPS_EMERALD, alpha=0.35, ec=GPS_EMERALD, lw=1.5, zorder=4))
+
+    # Right: bunched satellites on one side (blocked by mountain cliff) -> smeared oval
+    draw_sats(right, [(-1.0, 2.4), (0.0, 2.5), (1.0, 2.4)],
+              "Beside a cliff: satellites bunched on one side",
+              "Range bands cross at shallow angles → wide sideways smear!")
+    right.add_patch(Rectangle((-3.1, -2.0), 6.2, 0.85, fc=SLATE_MUTED, alpha=0.35, ec=SLATE_INK, lw=1))
+    right.text(0, -1.58, "CLIFF / BUILDINGS BLOCKING SOUTHERN SKY", ha="center", fontsize=7.2, color=SLATE_DEEP, weight="bold")
+    from matplotlib.patches import Ellipse
+    right.add_patch(Ellipse((0, 0), 1.7, 0.45, fc=CORAL_NORTH, alpha=0.35, ec=CORAL_NORTH, lw=1.5, zorder=4))
+
+    figure.tight_layout()
+    save_figure(figure, "concept_gnss_trilateration.png")
+
+
+def figure_concept_bayes_osm() -> None:
+    """100-tile waffle grid showing visually why 9 out of 10 'missing' OSM features are still real."""
+    figure, (left, right) = plt.subplots(1, 2, figsize=(9.6, 3.8))
+
+    # Left: 10x10 grid of 100 OSM trails
+    # 1 truly obsolete (coral), 10 real trails missed by CV (amber), 89 real trails found (emerald)
+    left.set_xlim(0, 10)
+    left.set_ylim(0, 10)
+    for idx in range(100):
+        r, c = divmod(idx, 10)
+        if idx == 0:
+            fc = CORAL_NORTH
+        elif idx < 11:
+            fc = AMBER_PIN
+        else:
+            fc = GPS_EMERALD
+        left.add_patch(Rectangle((c + 0.08, 9 - r + 0.08), 0.84, 0.84, fc=fc, ec="white", lw=1.0))
+    left.set_aspect("equal")
+    left.axis("off")
+    left.set_title("100 trails in OpenStreetMap")
+    legend_handles = [
+        Rectangle((0, 0), 1, 1, fc=GPS_EMERALD, label="89 real & found by CV"),
+        Rectangle((0, 0), 1, 1, fc=AMBER_PIN, label="10 real, missed by CV (10% miss)"),
+        Rectangle((0, 0), 1, 1, fc=CORAL_NORTH, label="1 actually gone (1% obsolete)"),
+    ]
+    left.legend(handles=legend_handles, loc="lower center", bbox_to_anchor=(0.5, -0.24), fontsize=7.8, frameon=True)
+
+    # Right: zoom into the 11 "missing" tiles -> Bayes' rule!
+    right.axis("off")
+    right.set_xlim(0, 10)
+    right.set_ylim(0, 10)
+    right.set_title("Bayes' Rule: zoom into the 11 'missing' trails")
+    for k in range(11):
+        fc = CORAL_NORTH if k == 0 else AMBER_PIN
+        right.add_patch(Rectangle((0.6 + k * 0.8, 6.2), 0.72, 1.4, fc=fc, ec=SLATE_DEEP, lw=0.9))
+    right.text(1.0, 8.0, "1 gone", ha="center", fontsize=8, color=CORAL_NORTH, weight="bold")
+    right.text(5.4, 8.0, "10 still really there (CV just missed them!)", ha="center", fontsize=8, color="#B45309", weight="bold")
+    right.add_patch(FancyBboxPatch((0.6, 1.2), 8.8, 3.8, boxstyle="round,pad=0.2", fc="#FFFBEB", ec=AMBER_PIN, lw=1.4))
+    right.text(5.0, 3.8, "P(actually gone | missed by scan) = 1 / 11 ≈ 9%",
+               ha="center", fontsize=9.5, weight="bold", color=SLATE_DEEP)
+    right.text(5.0, 2.25, "91% of 'missing' features are FALSE ALARMS!\nAuto-deleting them would vandalize OpenStreetMap.\nThat is why TrailGraph asks a human first.",
+               ha="center", va="center", fontsize=8.3, color=SLATE_INK)
+
+    figure.tight_layout()
+    save_figure(figure, "concept_bayes_osm.png")
+
+
+def figure_portrait_wessel() -> None:
+    """Engraved cameo plate for Caspar Wessel (no authentic contemporary portrait survives)."""
+    out_dir = ASSET_DIRECTORY / "portraits"
+    out_dir.mkdir(exist_ok=True)
+    figure, ax = plt.subplots(figsize=(3.6, 3.6))
+    figure.patch.set_facecolor("#FAF7F0")
+    ax.set_facecolor("#FAF7F0")
+    ax.set_xlim(-1.2, 1.2)
+    ax.set_ylim(-1.2, 1.2)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    # Fine engraving concentric hatch rings and border
+    t = np.linspace(0, 2 * np.pi, 360)
+    for r, lw, alpha in [(1.12, 1.6, 0.75), (1.06, 0.7, 0.55), (0.94, 1.1, 0.65)]:
+        ax.plot(r * np.cos(t), r * np.sin(t), color="#4A3F35", lw=lw, alpha=alpha)
+
+    # Subtle background compass rose & complex rotation rays (+1, +i, -1, -i)
+    for ang in np.linspace(0, 2 * np.pi, 16, endpoint=False):
+        r0 = 0.28 if int(round(ang / (np.pi / 4))) % 2 == 0 else 0.52
+        ax.plot([r0 * np.cos(ang), 0.90 * np.cos(ang)], [r0 * np.sin(ang), 0.90 * np.sin(ang)],
+                color="#8B7B6B", lw=0.7, alpha=0.45)
+    # 90-degree rotation arc (× i)
+    arc = np.linspace(0, np.pi / 2, 40)
+    ax.plot(0.68 * np.cos(arc), 0.68 * np.sin(arc), color="#5C4D3C", lw=1.4, ls="--", alpha=0.8)
+    ax.annotate("", xy=(0.0, 0.68), xytext=(0.08, 0.675),
+                arrowprops=dict(arrowstyle="->", lw=1.4, color="#5C4D3C"))
+
+    # Classical 18th-century profile silhouette cameo (refined sepia-slate engraving)
+    from matplotlib.path import Path as MplPath
+    from matplotlib.patches import PathPatch
+    profile_pts = [
+        (0.32, -0.82), (0.28, -0.58), (0.14, -0.44),     # front lapel & cravat
+        (0.04, -0.34), (0.04, -0.24),                    # throat & jaw
+        (0.14, -0.20), (0.20, -0.14), (0.17, -0.06),     # chin, lower lip
+        (0.20, -0.02), (0.17, 0.04), (0.25, 0.09),       # upper lip, nose
+        (0.17, 0.22), (0.19, 0.34), (0.12, 0.46),        # brow & forehead
+        (-0.04, 0.56), (-0.24, 0.54), (-0.36, 0.40),     # crown & tied hair
+        (-0.40, 0.22), (-0.38, 0.02), (-0.46, -0.12),    # hair ribbon
+        (-0.34, -0.26), (-0.48, -0.46), (-0.60, -0.68),  # broad coat shoulder
+        (-0.62, -0.82), (0.32, -0.82),
+    ]
+    ax.add_patch(Polygon(profile_pts, closed=True, facecolor="#3D352E", edgecolor="#241E19", lw=1.0, zorder=4))
+    # Subtle engraved cross-hatch lines over background medallion
+    for y_h in np.linspace(-0.90, 0.90, 34):
+        half = math.sqrt(max(0.0, 0.92 ** 2 - y_h ** 2))
+        ax.plot([-half, half], [y_h, y_h], color="#9C8D7E", lw=0.35, alpha=0.28, zorder=1)
+
+    figure.savefig(out_dir / "wessel.png", dpi=180, bbox_inches="tight", facecolor="#FAF7F0", pad_inches=0.05)
+    plt.close(figure)
+    print("wrote portraits/wessel.png")
+
+
 def main() -> None:
     figure_architecture()
     figure_transform_journey()
@@ -1404,6 +2267,25 @@ def main() -> None:
     figure_routing()
     figure_gnss()
     figure_share_merge()
+    figure_math_procrustes()
+    figure_math_hartley_newton()
+    figure_math_lab_transfer()
+    figure_math_box_to_gauss()
+    figure_math_chamfer_error()
+    figure_math_clamp_rayleigh()
+    figure_math_graphs_coverage()
+    figure_concept_anisotropy_rubberband()
+    figure_concept_distance_metrics()
+    figure_concept_transform_ladder()
+    figure_concept_homogeneous_projection()
+    figure_concept_lab_vs_rgb()
+    figure_concept_otsu_cfar()
+    figure_concept_hessian_speedbump()
+    figure_concept_morphology_visual()
+    figure_concept_kruskal_swap()
+    figure_concept_gnss_trilateration()
+    figure_concept_bayes_osm()
+    figure_portrait_wessel()
 
 
 if __name__ == "__main__":

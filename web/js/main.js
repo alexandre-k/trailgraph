@@ -125,12 +125,14 @@ import { clearStandaloneMap } from "./standalone-transpose.js";
 import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
 import { initPathActions } from "./path-actions.js";
 import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
+import { initOsmReview } from "./osm-review.js";
 import {
   describeVlmStages,
   loadVlmStages,
   saveVlmStages,
   usesAnyVlmStage,
 } from "./vlm-stages.js";
+import { describeOsmMergeSetting, loadOsmMergeEnabled, saveOsmMergeEnabled } from "./osm-merge-setting.js";
 import { getBackendAssetUrl } from "./endpoints.js";
 
 function wireLayerToggle() {
@@ -1114,6 +1116,32 @@ function wireVlmStageToggles() {
   renderVlmStageControls();
 }
 
+function renderOsmMergeControl() {
+  const toggle = $("osm-merge-toggle");
+  if (toggle) {
+    toggle.checked = appState.osmMergeEnabled;
+    toggle.setAttribute("aria-checked", appState.osmMergeEnabled ? "true" : "false");
+  }
+  const summary = $("osm-merge-summary");
+  if (summary) {
+    summary.textContent = describeOsmMergeSetting(appState.osmMergeEnabled);
+    summary.classList.toggle("text-gps-emerald", appState.osmMergeEnabled);
+    summary.classList.toggle("text-ink-muted", !appState.osmMergeEnabled);
+  }
+}
+
+function wireOsmMergeToggle() {
+  appState.osmMergeEnabled = loadOsmMergeEnabled(window.localStorage);
+  const toggle = $("osm-merge-toggle");
+  if (toggle)
+    toggle.onchange = () => {
+      appState.osmMergeEnabled = Boolean(toggle.checked);
+      saveOsmMergeEnabled(window.localStorage, appState.osmMergeEnabled);
+      renderOsmMergeControl();
+    };
+  renderOsmMergeControl();
+}
+
 function wireLocationMode() {
   const thumbLock = $("btn-thumb-lock");
   if (thumbLock)
@@ -1418,9 +1446,11 @@ function boot() {
   wireLocationMode();
   wireCalibration();
   wireVlmStageToggles();
+  wireOsmMergeToggle();
   initPoiActions();
   initPathActions();
   initShareSheet();
+  initOsmReview();
   initMapCompass(map);
   wirePoiTapGestures(map);
   initSmartSearch();

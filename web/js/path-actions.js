@@ -1,7 +1,8 @@
 /**
  * Refresh paths (bottom bar): rebuild the open map's path network from its stored photo and
  * calibration with the current extractor (`POST /api/maps/{id}/reextract`: no VLM call, the map's
- * POIs are kept and snapped onto the new paths), then redraw the map.
+ * POIs are kept and snapped onto the new paths), then redraw the map. With "OSM Data Merge" on
+ * (Transpose a Map), OpenStreetMap's missing paths and places are merged in as in a scan.
  *
  * Only a map saved in RelateDB has a stored photo to re-read: every History map (desktop server or
  * the phone's embedded one). The demo map, the offline sample and an on-device (standalone) scan
@@ -21,6 +22,7 @@ import {
 } from "./graph-api.js";
 import { hasRouteDestination, refreshDestinationRoute } from "./route-sync.js";
 import { describePathRefresh } from "./cypher-helpers.js";
+import { buildReextractBody, describeOsmMergeResult } from "./osm-merge-setting.js";
 
 const CONFIRM_WINDOW_MILLISECONDS = 4000;
 const BUTTON_LABELS = Object.freeze({ idle: "Paths", confirm: "Confirm", busy: "Working" });
@@ -79,9 +81,17 @@ async function rebuildPaths() {
   const mapId = appState.activeScenario;
   appState.pathRefreshInFlight = true;
   renderButton("busy");
-  setStatusLine("Rebuilding this map's paths from its photo…");
+  setStatusLine(
+    appState.osmMergeEnabled
+      ? "Rebuilding this map's paths from its photo and merging OpenStreetMap…"
+      : "Rebuilding this map's paths from its photo…",
+  );
   try {
-    const response = await postJson("/api/maps/" + encodeURIComponent(mapId) + "/reextract", {}, VLM_REQUEST_TIMEOUT_MS);
+    const response = await postJson(
+      "/api/maps/" + encodeURIComponent(mapId) + "/reextract",
+      buildReextractBody(appState.osmMergeEnabled),
+      VLM_REQUEST_TIMEOUT_MS,
+    );
     if (!response || !response.ok) {
       const message = !response
         ? "Server unreachable: paths not rebuilt"
@@ -100,7 +110,8 @@ async function rebuildPaths() {
     if (detail) appState.activeMapDetail = detail;
     if (hasRouteDestination()) refreshDestinationRoute({ immediate: true });
     window.dispatchEvent(new CustomEvent("trailgraph:map-graph-updated", { detail: { mapId, reextractResult: response.json } }));
-    const message = describePathRefresh(response.json);
+    const osmMergeNote = describeOsmMergeResult(response.json && response.json.osm_merge);
+    const message = describePathRefresh(response.json) + (osmMergeNote ? " · " + osmMergeNote : "");
     setStatusLine(message);
     showToast(message);
   } finally {

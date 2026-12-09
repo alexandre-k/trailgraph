@@ -100,7 +100,7 @@ async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 
   try {
     const reply = await sendHttpRequest({ url: target.url, method, jsonBody, timeoutMs, headers });
     reportBackendReachability(null);
-    return { ok: reply.ok, status: reply.status, json: reply.json || {} };
+    return { ok: reply.ok, status: reply.status, json: reply.json || {}, text: reply.text || "" };
   } catch (transportError) {
     if (transportError.kind === TRANSPORT_FAILURE_KINDS.TIMEOUT && method !== "GET") {
       lastBackendFailure = null;

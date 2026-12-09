@@ -12,7 +12,13 @@
 //! - `POST /api/scan-map`          — compatible map scan endpoint delegating to unified pipeline
 //! - `GET  /api/route`             — distance-weighted Dijkstra routing over stored graph
 //! - `GET  /api/billing/credits`, `POST /api/billing/topup`, `GET /health`
+//! - OpenStreetMap merge (`osm-seed`, `osm-diff`, `osm-review`, `export-osc`, `export-osm`,
+//!   `osm-upload` under `/api/maps/{id}/`): see `server/osm_routes.rs`
 
+mod osm_routes;
+
+use crate::osm_diff::{clamp_tolerance, DEFAULT_TOLERANCE_METERS};
+use crate::osm_import::{merge_osm_paths, OsmImportSummary};
 use crate::plan::{normalize_plan_value, PlanSource, VlmPlan};
 use crate::{
     decode_base64_payload, graph, process_map_image, reextract_map_network, ProcessMapRequest,
@@ -114,7 +120,7 @@ impl AppState {
 }
 
 pub fn build_router(app_state: AppState) -> Router {
-    Router::new()
+    osm_routes::add_osm_routes(Router::new())
         .route("/api/route", get(route_handler))
         .route(
             "/api/maps",
@@ -941,23 +947,42 @@ async fn refresh_map_pois_handler(
     }
 }
 
+#[derive(Deserialize, Default)]
+struct ReextractRequest {
+    /// Merge OpenStreetMap's paths and places into the rebuilt network (cached OSM data when
+    /// the map has some, else fetched).
+    #[serde(default)]
+    osm_merge: bool,
+}
+
 /// `POST /api/maps/{id}/reextract`: rebuild a saved map's path network from its stored
 /// image and calibration with the current CV pipeline (no VLM call, no credit), then
-/// re-create its existing POIs unchanged and snap them onto the new network.
+/// re-create its existing POIs unchanged and snap them onto the new network. With
+/// `{"osm_merge": true}` OpenStreetMap's missing paths and places are merged in as well.
 async fn reextract_map_handler(
     State(app_state): State<AppState>,
     AxumPath(map_id): AxumPath<String>,
+    body: Bytes,
 ) -> Response {
     let started = Instant::now();
+    let request: ReextractRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        ReextractRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(error) => return error_response(StatusCode::BAD_REQUEST, format!("invalid JSON body: {error}")),
+        }
+    };
     let database = app_state.database.clone();
     let map_id_lookup = map_id.clone();
     let loaded = tokio::task::spawn_blocking(move || {
         let map_record = graph::load_map_record(&database, &map_id_lookup)?;
         let retained_pois = graph::load_map_pois(&database, &map_id_lookup)?;
-        Ok::<_, String>(map_record.map(|record| (record, retained_pois)))
+        let osm_tolerance_m = clamp_tolerance(graph::stored_osm_tolerance(&database, &map_id_lookup)?);
+        Ok::<_, String>(map_record.map(|record| (record, retained_pois, osm_tolerance_m)))
     })
     .await;
-    let (map_record, retained_pois) = match loaded {
+    let (map_record, retained_pois, osm_tolerance_m) = match loaded {
         Ok(Ok(Some(found))) => found,
         Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map record not found"),
         Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
@@ -976,20 +1001,50 @@ async fn reextract_map_handler(
         Err(_) => return error_response(StatusCode::NOT_FOUND, "map image file missing on disk"),
     };
 
-    let processed = match reextract_map_network(&map_record, image_bytes).await {
+    let mut processed = match reextract_map_network(&map_record, image_bytes).await {
         Ok(processed) => processed,
         Err(message) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, message),
     };
+
+    let mut osm_merge_failure: Option<String> = None;
+    let mut osm_path_summary = OsmImportSummary::default();
+    let osm_merge_elements = if request.osm_merge {
+        match osm_routes::osm_elements_for_merge(&app_state, &map_record.id, &map_record.bounds, true).await {
+            Ok(elements) => Some(elements),
+            Err(error) => {
+                eprintln!("[reextract] {}: OSM merge skipped: {error}", map_record.id);
+                osm_merge_failure = Some(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(merge_elements) = &osm_merge_elements {
+        let includes_ski = osm_routes::merges_ski_ways(&map_record.map_type, &processed.merged);
+        osm_path_summary = merge_osm_paths(
+            &mut processed.merged,
+            &processed.transform,
+            &merge_elements.elements,
+            osm_tolerance_m,
+            includes_ski,
+        );
+    }
 
     let database = app_state.database.clone();
     let merged = processed.merged.clone();
     let record_for_persist = map_record.clone();
     let persisted = tokio::task::spawn_blocking(move || {
         graph::persist_merged_graph(&database, &record_for_persist, &merged)?;
-        graph::restore_and_snap_map_pois(&database, &record_for_persist, &retained_pois)
+        let restore_summary = graph::restore_and_snap_map_pois(&database, &record_for_persist, &retained_pois)?;
+        let osm_poi_result = osm_merge_elements.map(|merge_elements| {
+            osm_routes::finish_osm_merge(&database, &record_for_persist, &merge_elements, osm_tolerance_m)
+                .map(|poi_import| (merge_elements, poi_import))
+        });
+        Ok::<_, String>((restore_summary, osm_poi_result))
     })
     .await;
-    let restore_summary = match persisted {
+    let (restore_summary, osm_poi_result) = match persisted {
         Ok(Ok(summary)) => summary,
         Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
         Err(join_error) => {
@@ -1010,6 +1065,14 @@ async fn reextract_map_handler(
         "pois_restored": restore_summary.restored,
         "pois_snapped": restore_summary.snapped.len(),
         "unsnapped": restore_summary.unsnapped,
+        "osm_merge": match (osm_poi_result, osm_merge_failure) {
+            (Some(Ok((merge_elements, poi_import))), _) => {
+                Some(osm_routes::osm_merge_report(&merge_elements, &osm_path_summary, &poi_import))
+            }
+            (Some(Err(error)), _) => Some(osm_routes::osm_merge_failure_report(&error)),
+            (None, Some(error)) => Some(osm_routes::osm_merge_failure_report(&error)),
+            (None, None) => None,
+        },
         "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
     }))
     .into_response()
@@ -1151,6 +1214,8 @@ struct CreateMapJsonBody {
     img_h: Option<f64>,
     use_vlm_pois: Option<bool>,
     use_vlm_paths: Option<bool>,
+    /// Merge OpenStreetMap's paths and places into the extracted map (off unless asked).
+    use_osm_merge: Option<bool>,
     /// Pins 3, 4, …: `[{"px": [x, y], "gps": [lat, lon]}, …]` in the same pixel space as the
     /// anchors. Three or more pins in all rectify an oblique map.
     #[serde(default)]
@@ -1236,6 +1301,7 @@ struct ParsedUploadPayload {
     client_image_height: Option<f64>,
     vlm_stages: crate::VlmStages,
     extra_anchors: Vec<crate::rectify::ControlPoint>,
+    use_osm_merge: bool,
 }
 
 /// Parse a multipart boolean flag (`true`/`false`, `1`/`0`, `on`/`off`, `yes`/`no`).
@@ -1280,6 +1346,7 @@ async fn parse_upload_request(
         let mut client_image_height: Option<f64> = None;
         let mut use_vlm_pois: Option<bool> = None;
         let mut use_vlm_paths: Option<bool> = None;
+        let mut use_osm_merge: Option<bool> = None;
         let mut extra_anchors = Vec::new();
 
         while let Some(field) = multipart
@@ -1335,6 +1402,9 @@ async fn parse_upload_request(
                 }
                 "use_vlm_paths" => {
                     use_vlm_paths = parse_flag(&field.text().await.unwrap_or_default());
+                }
+                "use_osm_merge" => {
+                    use_osm_merge = parse_flag(&field.text().await.unwrap_or_default());
                 }
                 "extra_anchors" => {
                     let text = field.text().await.unwrap_or_default();
@@ -1413,6 +1483,7 @@ async fn parse_upload_request(
             client_image_height,
             vlm_stages: crate::VlmStages::from_flags(use_vlm_pois, use_vlm_paths),
             extra_anchors,
+            use_osm_merge: use_osm_merge.unwrap_or(false),
         });
     }
 
@@ -1458,6 +1529,7 @@ async fn parse_upload_request(
         client_image_height: json_body.img_h,
         vlm_stages: crate::VlmStages::from_flags(json_body.use_vlm_pois, json_body.use_vlm_paths),
         extra_anchors: json_body.extra_anchors.into_iter().map(Into::into).collect(),
+        use_osm_merge: json_body.use_osm_merge.unwrap_or(false),
     })
 }
 
@@ -1494,6 +1566,7 @@ async fn handle_map_ingest(
         }
     };
     let vlm_stages = payload.vlm_stages;
+    let use_osm_merge = payload.use_osm_merge;
     // Scan credits pay for VLM work: an anchors-only transposition (no VLM stage) is free.
     if !vlm_stages.any() {
         app_state.refund_credit();
@@ -1531,7 +1604,7 @@ async fn handle_map_ingest(
         .map(str::to_string)
         .unwrap_or_else(|| map_id.clone());
 
-    let processed = match process_map_image(ProcessMapRequest {
+    let mut processed = match process_map_image(ProcessMapRequest {
         map_id: map_id.clone(),
         name: display_name.clone(),
         image_bytes: payload.image_bytes,
@@ -1560,6 +1633,33 @@ async fn handle_map_ingest(
             return error_response(StatusCode::UNPROCESSABLE_ENTITY, error_message);
         }
     };
+
+    // OpenStreetMap's paths join the extracted network before it is saved; its places are
+    // added once the map exists. A failed fetch leaves the map as extracted.
+    let mut osm_merge_failure: Option<String> = None;
+    let mut osm_path_summary = OsmImportSummary::default();
+    let osm_merge_elements = if use_osm_merge {
+        match osm_routes::osm_elements_for_merge(&app_state, &processed.map_id, &processed.bounds, false).await {
+            Ok(elements) => Some(elements),
+            Err(error) => {
+                eprintln!("[scan] {}: OSM merge skipped: {error}", processed.map_id);
+                osm_merge_failure = Some(error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(merge_elements) = &osm_merge_elements {
+        let includes_ski = osm_routes::merges_ski_ways(&processed.map_type, &processed.merged);
+        osm_path_summary = merge_osm_paths(
+            &mut processed.merged,
+            &processed.transform,
+            &merge_elements.elements,
+            DEFAULT_TOLERANCE_METERS,
+            includes_ski,
+        );
+    }
 
     let image_rel_path = format!("maps/{}.{}", processed.map_id, processed.work_image_extension);
     let image_disk_path = app_state.data_dir.join(&image_rel_path);
@@ -1616,12 +1716,16 @@ async fn handle_map_ingest(
         if let Some(original) = original_for_db.as_ref() {
             graph::store_original_image(&database, &map_record.id, original)?;
         }
-        Ok::<_, String>(statements)
+        let osm_poi_result = osm_merge_elements.map(|merge_elements| {
+            osm_routes::finish_osm_merge(&database, &map_record, &merge_elements, DEFAULT_TOLERANCE_METERS)
+                .map(|poi_import| (merge_elements, poi_import))
+        });
+        Ok::<_, String>((statements, osm_poi_result))
     })
     .await;
 
-    let cypher_diff = match persist_result {
-        Ok(Ok(statements)) => statements,
+    let (cypher_diff, osm_poi_result) = match persist_result {
+        Ok(Ok(saved)) => saved,
         Ok(Err(error_message)) => {
             refund_if_charged(&app_state, charged_credit);
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, error_message);
@@ -1642,7 +1746,19 @@ async fn handle_map_ingest(
         .iter()
         .filter(|poi| poi.snapped_junction_id.is_some())
         .count();
-    let poi_count = processed.merged.pois.len();
+    let osm_merge = match (osm_poi_result, osm_merge_failure) {
+        (Some(Ok((merge_elements, poi_import))), _) => {
+            Some((osm_routes::osm_merge_report(&merge_elements, &osm_path_summary, &poi_import), poi_import.new_pois.len()))
+        }
+        (Some(Err(error)), _) => {
+            eprintln!("[scan] {map_id}: OSM places not merged: {error}");
+            Some((osm_routes::osm_merge_failure_report(&error), 0))
+        }
+        (None, Some(error)) => Some((osm_routes::osm_merge_failure_report(&error), 0)),
+        (None, None) => None,
+    };
+    let osm_pois_added = osm_merge.as_ref().map_or(0, |(_, added)| *added);
+    let poi_count = processed.merged.pois.len() + osm_pois_added;
     let junction_count = processed.merged.junctions.len();
     let edge_count = processed.merged.edges.len();
 
@@ -1719,6 +1835,7 @@ async fn handle_map_ingest(
             "pois": vlm_stages.pois,
             "paths": vlm_stages.paths,
         },
+        "osm_merge": osm_merge.map(|(report, _)| report),
         "created_at": created_at,
         "image_width": processed.work_width,
         "image_height": processed.work_height,

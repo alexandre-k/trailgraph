@@ -18,6 +18,58 @@
   - The web client uploads photos at up to 2048 px on the longest side (was 1024 px wide) so small labels stay legible.
   - Live end-to-end scan of the Gyoda Park photo: 20 of 24 labels read and placed on their labels, 0 POIs on the title or table; walkway network 83% connected including the bridge. Details and known errors: `ARCHITECTURE.md` → Park Signboard Audit.
 
+- **OSM Data Merge on scan and Paths refresh (2026-12-09)**:
+  - **Switch**: *OSM Data Merge* in Transpose a Map, Step 3, below VLM Path Extraction. It is on by default and kept in `localStorage` `trailgraph_osm_merge_v1` (`web/js/osm-merge-setting.js`). With it on, a scan sends `use_osm_merge: true` and the main screen's **Paths** refresh sends `{"osm_merge": true}`. The server default stays off, so other API clients behave as before.
+  - **Scan** (`POST /api/maps`): the server fetches OSM for the map's bounds from Overpass. It adds the missing paths to the extracted graph before saving it and the places afterwards, then caches the elements as the map's `:OsmSeed` for the two-way review. A failed fetch leaves the map as traced and is reported as `osm_merge.status = "failed"`.
+  - **Paths refresh** (`POST /api/maps/{id}/reextract`): it merges again from the cached seed (Overpass only when the map has none), after the traced network is rebuilt.
+  - **Rules** (`src/osm_import.rs`): OSM only adds; nothing traced or read is moved, renamed or removed.
+    - OSM ways are cut at shared nodes. Uncovered runs of at least 20 m on the map image become `source='osm'` edges, matched with the review's coverage measure and its 25 m distance. Ski runs and lifts are added only on ski maps.
+    - The ends join the traced network: at a shared OSM node, at the nearest junction, or by cutting the nearest edge of the same family. Otherwise they stay dead ends.
+    - Places that match a POI only fill `name_en`, or `name` for a generic label. Other places become `source='osm'` POIs with ids `{map}-osm-{type}-{id}`, so a second merge adds nothing. Street furniture never becomes a POI; unnamed places only for useful kinds; at most 150 per map.
+    - Features taken from OSM count as `matched` in the two-way comparison and propose no tag changes.
+  - **Fix**: `persist_merged_graph` now keeps `osm_tolerance_m` and `osm_changeset_id` when it rebuilds the `:MapRecord`. Before, a Paths refresh lost them.
+  - **Verified**:
+    - Unit tests: 6 in `src/osm_import.rs`, covering:
+      - a way the map shows adds nothing;
+      - a branch joins the traced road by cutting it;
+      - crossing ways share a junction and nothing off the image is added;
+      - ski ways are added only on ski maps;
+      - place matching, name filling and no re-adding;
+      - a generic label takes OSM's name.
+    - `tests/osm_import.rs`, the Gyoda scan against a mock Overpass server (199 s). The footway and café the map lacks are added, but the bench and a way the map already shows are not. The footway joins the traced network. The review marks both as `matched`. The Paths refresh merges from the cache without a second query or a second café. A refresh without the flag leaves OSM out.
+    - `cargo test --no-fail-fast`: every target passes except the known `funabashi_poi_routing` `DEFAULT_VLM_URL` assertion. That includes `osm_merge` and the 99 unit tests.
+    - `npm test` passes 248/248 (3 new in `web/js/test/osm-merge-setting.test.js`), and `check:js` passes for all 84 modules.
+    - Clippy is clean for the changed files.
+    - Firefox (390×844) on the Gyoda map passes 12/12 checks:
+      - the switch is under VLM Path Extraction and on by default;
+      - turning it off is stored and survives a reload;
+      - the scan flag follows the switch;
+      - the Paths refresh sends `{"osm_merge":true}` and says it is merging;
+      - the result reads "Paths rebuilt: 821 paths, 547 junctions · 1 of 1 POI snapped · 48.7 s · OSM added 2 paths (221 m) + 1 place";
+      - the map is redrawn, with no page errors.
+
+- **Two-way OpenStreetMap merge (2026-12-09)**:
+  - **Import (OSM → TrailGraph)**: `POST /api/maps/{id}/osm-seed` fetches OSM inside the map's bounds from Overpass (`OVERPASS_API_URL`, or the Overpass JSON in the body) and caches it as `:OsmSeed` nodes (`osm_map_id` scope, so routing, map detail, share export and NEAR links never see them), with every element's `version`, full tags, and way node ids, coordinates and versions. No `.osm.pbf` support and no heavy crate: Overpass JSON through `serde_json`.
+  - **Conflation** (`src/osm_diff.rs`): `new`, `modified`, `candidate_removed` and `confirmed_removed`, plus `matched` and `uploaded`. Places pair one-to-one within the match distance (25 m default, 3–200 m; a name that agrees wins). Paths are compared by 5 m sample coverage: ≥ 0.6 matched, < 0.2 new. Removal candidates are raised only for kinds of feature the map draws, inside its inner area, and for ways ≥ 30 m with < 25 % coverage. Geometry offsets ≥ 10 m are reported and moved only for `source='survey'` positions or with explicit `apply_geometry`. Generic labels (a bare トイレ) are never proposed as `name`.
+  - **Guards**: nothing is ever deleted automatically. A candidate is never exported or uploaded, and approving it as is gets 422. Removal is by *Deprecate* (default: `disused:` / `abandoned:` lifecycle prefixes plus a note) or *Delete*, and *Delete* is refused for relation members and ways with shared nodes. An element whose OSM version changed since the seed is skipped. Uploads go to the OSM sandbox unless `target=production` with `confirm_production`, and need a changeset comment of ≥ 10 characters. The token is used for one request and never stored. Decisions survive re-comparisons while OSM's version is unchanged.
+  - **Export (TrailGraph → OSM)**: `GET /api/maps/{id}/export-osc` (OsmChange 0.6) and `GET …/export-osm?format=josm|geojson`. `POST …/osm-upload` runs create → upload → close over the OSM API 0.6 with an OAuth2 bearer token, applies the `diffResult` ids and versions, and stores `osm_changeset_id` on the `:MapRecord` plus an `:OsmChangeset` node. HTTPS uses a hyper-rustls client on `ring` (`OsmHttpClient`), with no aws-lc or OpenSSL, so the Android server binary still cross-builds. reqwest stays plain HTTP. Share bundles strip the review properties, so a review stays on its device.
+  - **Mobile review UI** (`web/js/osm-merge.js`, `web/js/osm-review.js`): *OSM Merge Review* in History, as a bottom sheet without a backdrop.
+    - The list is grouped into To review / Approved / Matched / Ignored / Uploaded, with plain-language summaries.
+    - The map overlay uses the `osmMerge` pane: emerald new, amber modified, dashed coral candidates, crimson ✕ for confirmed removals, and OSM's line as a dashed reference.
+    - The inspection card has a Current OSM / Proposed merge tag table with editable values and quick `access=no` / `seasonal=yes` / `fixme` chips. Its buttons are *Approve Update*, *Deprecate (disused:)*, *Delete from OSM* (disabled with the reason), *Ignore (Keep OSM as-is)*, *Reset*, and *I am here* (a GPS survey at ±15 m or better).
+    - Exports are saved through the share sheet in the app or downloaded in browsers.
+    - The upload form defaults to Sandbox; Live OSM needs a confirmation.
+  - **Verified**:
+    - Rust unit tests: 5 in `src/osm.rs`, 5 in `src/osm_diff.rs`, 6 in `src/osm_export.rs` and 1 in `osm_store.rs`. `src/osm_export.rs` includes a deprecated lift → `disused:aerialway` and delete → `<delete>`.
+    - `tests/osm_merge.rs`, on the Gyoda scan with a mock OSM API: the four states, decisions kept across a re-comparison, `<modify>` keeping id, version and all other tags, `<delete>` only after confirmation, JOSM and GeoJSON output, the upload guards, create → upload → close with the bearer token, the stored changeset id, and cleanup when the map is deleted. It runs in 93 s.
+    - `cargo test`: every target passes except the `funabashi_poi_routing` assertion `DEFAULT_VLM_URL == 127.0.0.1`, which failed before this change.
+    - `cargo clippy` is clean for the new files. `src/plan.rs`'s existing approximate `FRAC_1_PI` error still stops `--all-targets`.
+    - The arm64 Android server (`--no-default-features --features server`) cross-builds.
+    - `npm test` passes 245/245 (10 new).
+    - Firefox (390×844, WebDriver BiDi) on the Gyoda map with a test seed: 13/13 checks (sheet, counts, overlay, toilet card, approve with an added tag, candidate card with approve off, delete → crimson marker, live upload needs confirmation, map change clears the sheet and overlay, no page errors).
+    - Storage writes are batched `WHERE x.id IN $ids` lookups: a town-map comparison takes 0.7 s (was 14 s with per-row `UNWIND … MATCH`).
+    - `docs/trailgraph-guide.pdf` was not rebuilt.
+
 - **Temporary destination pins and Stop Route (2026-12-09)**:
   - A long-press on an empty spot (right-click with a mouse) drops a temporary "Dropped Pin" in the Sat and Map views and routes to it from the green dot at once, live as the position changes (debounced 250 ms). The pin is a dashed, slowly turning fuchsia ring around a B, unlike the blue POI dots and the orange B badge; the route ends in a dashed fuchsia leg from the path to the pin. One pin at a time: a new drop replaces it. In the Map view the tapped photo pixel goes through the scan's exact inverse (`pixelToModelledGps`); a pixel off the photo or beyond the model's horizon is refused with a notice. The long-press is detected from pointer events (`web/js/long-press.js`), because headless Firefox (and iOS Safari) do not report a held touch as `contextmenu`.
   - Nothing is stored: `GET /api/route` takes `to_lat` + `to_lon` (`route_to_point` in `src/graph/routing.rs`; 400 for a half or non-numeric pair, or with `to`). The pin is a virtual `temp-dest` node for that request, joined by perpendicular `DESTINATION_CONNECTOR` legs (×2 weight) to the roads reachable from the origin, with the origin's 12 m / 6-candidate rules; the result adds `destination_snap`. The phone's `routeStandaloneToPoint` does the same on a copy of the in-memory graph. Never a `:POI`, never a `:SNAPPED_TO`, never in the export or the Smart Search keywords.

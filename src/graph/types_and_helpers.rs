@@ -602,6 +602,14 @@ pub fn persist_merged_graph(
 
     let mut clean_params = BTreeMap::new();
     clean_params.insert("scn".into(), str_param(&map_record.id));
+    // The OSM merge settings outlive a rebuild of the map's graph.
+    let osm_record_rows = query_to_row_maps(
+        &mut connection,
+        "MATCH (m:MapRecord {id: $scn}) RETURN m.osm_tolerance_m AS osm_tolerance_m, m.osm_changeset_id AS osm_changeset_id",
+        &clean_params,
+    )?;
+    let kept_osm_tolerance = osm_record_rows.first().and_then(|row| row_f64(row, "osm_tolerance_m"));
+    let kept_osm_changeset = osm_record_rows.first().and_then(|row| row_i64(row, "osm_changeset_id"));
     connection
         .query_with_params(
             "MATCH (existing {scn: $scn}) DETACH DELETE existing",
@@ -646,6 +654,18 @@ pub fn persist_merged_graph(
         .query_with_params(create_record_cypher, record_params)
         .map_err(to_error_string)?;
     statements.push(format!("CREATE (:MapRecord {{id: '{}', name: '{}'}})", map_record.id, map_record.name));
+    if kept_osm_tolerance.is_some() || kept_osm_changeset.is_some() {
+        let mut osm_params = BTreeMap::new();
+        osm_params.insert("id".into(), str_param(&map_record.id));
+        osm_params.insert("tolerance_m".into(), kept_osm_tolerance.map(Value::Float).unwrap_or(Value::Null));
+        osm_params.insert("changeset_id".into(), kept_osm_changeset.map(Value::Int).unwrap_or(Value::Null));
+        connection
+            .query_with_params(
+                "MATCH (m:MapRecord {id: $id}) SET m.osm_tolerance_m = $tolerance_m, m.osm_changeset_id = $changeset_id",
+                osm_params,
+            )
+            .map_err(to_error_string)?;
+    }
 
     let create_junction_cypher = "CREATE (:Junction {id: $id, name: $name, kind: 'junction', lat: $lat, lon: $lon, px_x: $px_x, px_y: $px_y, split: $split, scn: $scn, map_id: $scn, hidden: true, goal: false})";
     for junction in &merged.junctions {
@@ -755,13 +775,20 @@ pub fn persist_merged_graph(
         edge_params.insert("kind".into(), str_param(&edge.kind));
         edge_params.insert("path_type".into(), str_param(path_type_for(edge_label, &edge.kind)));
         edge_params.insert("line_style".into(), str_param(line_style_for(&edge.kind)));
+        let is_from_osm = edge.source.as_deref() == Some(crate::osm_import::OSM_SOURCE);
         edge_params.insert(
             "extraction".into(),
-            str_param(if edge.is_bridged { "bridged" } else { "traced" }),
+            str_param(if is_from_osm {
+                "osm"
+            } else if edge.is_bridged {
+                "bridged"
+            } else {
+                "traced"
+            }),
         );
         edge_params.insert("difficulty".into(), str_param(&edge.difficulty));
         edge_params.insert("step_free".into(), Value::Bool(edge.is_step_free));
-        edge_params.insert("source".into(), str_param(&map_record.source));
+        edge_params.insert("source".into(), str_param(edge.source.as_deref().unwrap_or(&map_record.source)));
         edge_params.insert("scn".into(), str_param(&map_record.id));
         edge_params.insert("color".into(), color_value);
         edge_params.insert("bridged".into(), Value::Bool(edge.is_bridged));
@@ -1076,7 +1103,7 @@ pub fn load_map_record_and_graph(
     })))
 }
 
-fn load_map_record_from_connection(
+pub(super) fn load_map_record_from_connection(
     connection: &mut Connection,
     map_id: &str,
 ) -> GraphResult<Option<MapRecord>> {
@@ -1247,6 +1274,7 @@ fn delete_map_from_connection(
             params,
         )
         .map_err(to_error_string)?;
+    super::osm_store::delete_osm_records_in_connection(connection, map_id)?;
 
     Ok(Some(DeletedMapRecord {
         map_id: map_id.to_string(),

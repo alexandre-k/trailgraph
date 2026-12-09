@@ -506,6 +506,7 @@ fn path_edge_splitting_connects_all_25_pois_and_supports_gps_to_poi_cypher_routi
                     [to_j.latitude, to_j.longitude],
                 ],
                 distance_meters: dist_m,
+                source: None,
             }
         })
         .collect();
@@ -872,6 +873,7 @@ fn stateless_route_from_gps_cypher_projects_in_memory_and_keeps_db_read_only() {
                 polyline_px: vec![[10.0, 50.0], [50.0, 50.0]],
                 polyline_gps: vec![[p0.0, p0.1], [p1.0, p1.1]],
                 distance_meters: haversine(p0, p1),
+                source: None,
             },
             // Unidirectional LIFT_TO edge directed from j_2 -> j_1; stateless routing traverses undirected
             MergedEdge {
@@ -889,6 +891,7 @@ fn stateless_route_from_gps_cypher_projects_in_memory_and_keeps_db_read_only() {
                 polyline_px: vec![[90.0, 50.0], [50.0, 50.0]],
                 polyline_gps: vec![[p2.0, p2.1], [p1.0, p1.1]],
                 distance_meters: haversine(p2, p1),
+                source: None,
             },
         ],
         unsnapped_poi_ids: Vec::new(),

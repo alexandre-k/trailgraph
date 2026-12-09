@@ -597,3 +597,112 @@ path.poi-tap-pulse {
     animation: none;
   }
 }
+
+/* OSM Merge Review (osm-review.js): no dimming backdrop (the map stays usable above the
+   sheet), so the panel itself is dense enough that controls under it do not show through. */
+.osm-review-panel {
+  background: linear-gradient(180deg, rgba(38, 46, 62, 0.94) 0%, rgba(15, 20, 30, 0.96) 40%);
+}
+.osm-review-panel button:disabled {
+  opacity: 0.38;
+  filter: saturate(0.2);
+  cursor: not-allowed;
+}
+.osm-tag-table td.is-deleted {
+  color: #ff3b30;
+  text-decoration: line-through;
+}
+.osm-review-panel section {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+.osm-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #0f172a;
+  background: var(--osm-status-color, #94a3b8);
+}
+.osm-status-chip[data-status="candidate_removed"] {
+  color: #ff7f6e;
+  background: transparent;
+  border: 1.5px dashed #ff7f6e;
+}
+.osm-status-chip[data-status="confirmed_removed"] {
+  color: #fff;
+  text-decoration: line-through;
+}
+.osm-review-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.55rem 0.7rem;
+  border-radius: 0.9rem;
+}
+.osm-review-row .osm-review-dot {
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  margin-top: 0.3rem;
+  border-radius: 999px;
+  background: var(--osm-status-color, #94a3b8);
+}
+.osm-review-row[data-status="candidate_removed"] .osm-review-dot {
+  background: transparent;
+  border: 2px dashed #ff7f6e;
+}
+.osm-review-row[data-status="confirmed_removed"] .osm-review-summary {
+  text-decoration: line-through;
+  text-decoration-color: #ff3b30;
+}
+.osm-tag-table {
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.osm-tag-table th {
+  text-align: left;
+  font-weight: 600;
+  opacity: 0.7;
+  padding: 0.2rem 0.3rem;
+}
+.osm-tag-table td {
+  padding: 0.15rem 0.3rem;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.osm-tag-table tr.is-changed td {
+  background: rgba(255, 149, 0, 0.12);
+}
+.osm-tag-table input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 0.4rem;
+  padding: 0.1rem 0.3rem;
+  color: inherit;
+  font: inherit;
+}
+.osm-merge-removed-marker {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ff3b30;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+.osm-merge-removed-marker.is-selected {
+  transform: scale(1.25);
+}

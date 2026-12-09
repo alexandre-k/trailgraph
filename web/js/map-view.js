@@ -117,7 +117,8 @@ map.getPane("photo").style.zIndex = 250;
  * Vector layers are stacked in their own panes, inside the rotating pane, bottom to top:
  * trail network (overlayPane, 400) < selected path (410) < route to the destination (420, so it
  * is never hidden under the paths it runs along, even after they are redrawn) < POI dots and their
- * tap targets (430) < Cypher result points (450) < markers (600: A / B badges, puck).
+ * tap targets (430) < OSM Merge Review overlay (440) < Cypher result points (450) < markers (600:
+ * A / B badges, puck).
  * Each pane has its own SVG renderer with the rotation-safe padding of the main renderer.
  */
 export const SELECTED_PATH_PANE = "selectedPath";
@@ -125,8 +126,10 @@ export const ROUTE_PANE = "route";
 export const POI_PANE = "poiDots";
 /** Cypher result points sit above the graph's POI dots so taps reach them. */
 export const CYPHER_HITS_PANE = "cypherHits";
+/** The OSM Merge Review's proposals (`osm-review.js`), above the map's own paths and places. */
+export const OSM_MERGE_PANE = "osmMerge";
 const VECTOR_PANE_RENDERERS = {};
-for (const [paneName, zIndex] of [[SELECTED_PATH_PANE, 410], [ROUTE_PANE, 420], [POI_PANE, 430], [CYPHER_HITS_PANE, 450]]) {
+for (const [paneName, zIndex] of [[SELECTED_PATH_PANE, 410], [ROUTE_PANE, 420], [POI_PANE, 430], [OSM_MERGE_PANE, 440], [CYPHER_HITS_PANE, 450]]) {
   map.createPane(paneName, ROTATING_PANE_CONTAINER);
   map.getPane(paneName).style.zIndex = zIndex;
   VECTOR_PANE_RENDERERS[paneName] = L.svg({
@@ -370,11 +373,11 @@ export function setOriginalMapView(descriptor) {
 }
 
 /**
- * Bring `latLngs` into view if they are not all on screen: `fitBounds` in the satellite view,
- * and the same fit in photo pixels in the Map view (where a GPS bounding box is not a
- * rectangle on screen).
+ * Bring `latLngs` into view if they are not all on screen (always, with `onlyIfHidden: false`):
+ * `fitBounds` in the satellite view, and the same fit in photo pixels in the Map view (where a
+ * GPS bounding box is not a rectangle on screen).
  */
-export function fitLatLngsIntoView(latLngs, { paddingFraction = 0.22, maxZoom = 18, animate = true } = {}) {
+export function fitLatLngsIntoView(latLngs, { paddingFraction = 0.22, maxZoom = 18, animate = true, onlyIfHidden = true } = {}) {
   const points = (latLngs || []).map((latLng) => L.latLng(latLng));
   if (!points.length) return;
   const size = map.getSize();
@@ -382,7 +385,7 @@ export function fitLatLngsIntoView(latLngs, { paddingFraction = 0.22, maxZoom = 
     const containerPoint = map.latLngToContainerPoint(latLng);
     return containerPoint.x >= 0 && containerPoint.y >= 0 && containerPoint.x <= size.x && containerPoint.y <= size.y;
   });
-  if (allVisible) return;
+  if (allVisible && onlyIfHidden) return;
   if (!isOriginalMapMode()) {
     const bounds = L.latLngBounds(points);
     if (bounds.isValid()) map.fitBounds(bounds.pad(paddingFraction), { animate, duration: 0.65, maxZoom });
@@ -498,6 +501,67 @@ export function showTemporaryDestinationPin(destination) {
     interactive: false,
     keyboard: false,
   }).addTo(map);
+}
+
+const OSM_MERGE_SELECTED_WEIGHT_BONUS_PX = 3;
+let osmMergeOverlay = null;
+
+/**
+ * Draw the OSM Merge Review: `shapesByItem` is `[{ itemId, shapes }]` (`overlayShapesFor` in
+ * osm-merge.js); `selectedItemId` is drawn thicker. `onSelect(itemId)` runs when a shape is tapped.
+ * A confirmed removal of a place is a crimson ✕.
+ */
+export function showOsmMergeOverlay(shapesByItem, { selectedItemId = null, onSelect = null } = {}) {
+  clearOsmMergeOverlay();
+  osmMergeOverlay = L.layerGroup().addTo(map);
+  const paneOptions = vectorPaneOptions(OSM_MERGE_PANE);
+  for (const { itemId, shapes } of shapesByItem) {
+    const isSelected = itemId === selectedItemId;
+    for (const shape of shapes) {
+      const style = shape.style;
+      let layer;
+      if (shape.kind === "point" && shape.isPrimary && shape.status === "confirmed_removed") {
+        layer = L.marker(shape.latLngs[0], {
+          pane: OSM_MERGE_PANE,
+          icon: L.divIcon({
+            className: "",
+            html: '<div class="osm-merge-removed-marker' + (isSelected ? " is-selected" : "") + '">✕</div>',
+            iconSize: [22, 22],
+            iconAnchor: [11, 11],
+          }),
+          keyboard: false,
+        });
+      } else if (shape.kind === "point") {
+        layer = L.circleMarker(shape.latLngs[0], {
+          ...paneOptions,
+          radius: (shape.isPrimary ? 7 : 5) + (isSelected ? 3 : 0),
+          color: style.color,
+          weight: isSelected ? 3 : 2,
+          fillColor: style.fillColor || style.color,
+          fillOpacity: shape.isPrimary ? 0.55 : 0.15,
+          dashArray: style.dashArray || null,
+        });
+      } else {
+        layer = L.polyline(shape.latLngs, {
+          ...paneOptions,
+          color: style.color,
+          weight: (style.weight || 3) + (isSelected ? OSM_MERGE_SELECTED_WEIGHT_BONUS_PX : 0),
+          opacity: style.opacity ?? (isSelected ? 1 : 0.85),
+          dashArray: style.dashArray || null,
+          lineCap: "round",
+        });
+      }
+      if (onSelect) layer.on("click", () => onSelect(itemId));
+      osmMergeOverlay.addLayer(layer);
+    }
+  }
+}
+
+/** Remove the OSM Merge Review overlay. */
+export function clearOsmMergeOverlay() {
+  if (!osmMergeOverlay) return;
+  map.removeLayer(osmMergeOverlay);
+  osmMergeOverlay = null;
 }
 
 /** Remove the dropped pin from the map. */

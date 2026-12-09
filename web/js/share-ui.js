@@ -199,6 +199,39 @@ async function shareBundleNatively(plugins, fileName) {
   }
 }
 
+/**
+ * Hand a text file to the user: in the app through the cache and Android's share sheet, in
+ * browsers as a download. Resolves to a short message saying what happened.
+ */
+export async function saveTextFile(fileName, text, mimeType = "text/plain") {
+  const plugins = nativeSharePlugins();
+  if (plugins) {
+    try {
+      const written = await plugins.filesystem.writeFile({
+        path: "exports/" + fileName,
+        data: text,
+        directory: "CACHE",
+        encoding: "utf8",
+        recursive: true,
+      });
+      await plugins.share.share({ files: [written.uri], dialogTitle: "Send " + fileName });
+      return "Shared " + fileName;
+    } catch (error) {
+      const reason = String((error && (error.message || error.code)) || error || "unknown error");
+      return /cancel/i.test(reason) ? "Share cancelled" : "Could not share " + fileName + " (" + reason + ")";
+    }
+  }
+  const blobUrl = URL.createObjectURL(new Blob([text], { type: mimeType }));
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+  return "Saved " + fileName;
+}
+
 async function shareBundleAsFile() {
   if (!shareState.bundle) return;
   const fileName = buildShareFileName(shareState.bundle);

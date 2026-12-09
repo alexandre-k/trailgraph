@@ -95,6 +95,9 @@ pub struct MergedEdge {
     pub polyline_px: Vec<[f64; 2]>,
     pub polyline_gps: Vec<[f64; 2]>,
     pub distance_meters: f64,
+    /// Where the edge came from when not the map's own extraction (`osm`); `None` = traced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -334,6 +337,7 @@ fn build_merged_edge(
         polyline_px,
         polyline_gps,
         distance_meters,
+        source: None,
     }
 }
 

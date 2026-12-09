@@ -1,0 +1,68 @@
+name: Build TrailGraph PDF Guide
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - ".github/workflows/build-guide.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-pdf:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Pandoc, LuaLaTeX, and full Noto font suite
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pandoc \
+            texlive-luatex \
+            texlive-latex-extra \
+            texlive-fonts-recommended \
+            fonts-noto-core \
+            fonts-noto-mono \
+            fonts-noto-cjk \
+            fonts-noto-cjk-extra
+          fc-cache -f
+          luaotfload-tool --update --force
+
+      - name: Set up Python and generate portraits & figures
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: |
+          if [ -f docs/assets/fetch_portraits.py ] || [ -f docs/assets/generate_figures.py ]; then
+            pip install --quiet matplotlib numpy pillow requests
+            [ -f docs/assets/fetch_portraits.py ] && python3 docs/assets/fetch_portraits.py
+            [ -f docs/assets/generate_figures.py ] && python3 docs/assets/generate_figures.py
+          fi
+
+      - name: Compile PDF with Pandoc + LuaLaTeX
+        run: |
+          EXTRA_ARGS=()
+          [ -f docs/callout-boxes.lua ] && EXTRA_ARGS+=(--lua-filter=docs/callout-boxes.lua)
+          [ -f docs/vscode-dark.theme ] && EXTRA_ARGS+=(--highlight-style=docs/vscode-dark.theme)
+
+          pandoc docs/TRAILGRAPH_GUIDE.md \
+            -o trailgraph-guide.pdf \
+            --pdf-engine=lualatex \
+            --resource-path=docs \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload compiled PDF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: trailgraph-guide-pdf
+          path: trailgraph-guide.pdf
+          retention-days: 30

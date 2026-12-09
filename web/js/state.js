@@ -105,6 +105,8 @@ export const appState = {
   photoRotationDeg: 0,
   rotatedPreviewObjectUrl: null,
   vlmStages: { pois: true, paths: true },
+  /** "OSM Data Merge" (osm-merge-setting.js): scans and Paths refreshes merge OSM in. */
+  osmMergeEnabled: true,
   poiPlacementActive: false,
   poiDraftLatLng: null,
   poiDraftMarker: null,
