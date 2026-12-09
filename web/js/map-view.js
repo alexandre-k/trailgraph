@@ -12,7 +12,7 @@ import {
 import { installRotationRenderSync, ROTATION_SAFE_RENDERER_PADDING } from "./rotation-render-sync.js";
 import { chooseClickTolerancePx } from "./poi-tap.js";
 import { shouldMarkMapRotated } from "./map-orientation.js";
-import { describeOriginalMapView, fitOriginalImageZoom } from "./original-image-projection.js";
+import { describeOriginalMapView, fitOriginalImageZoom, northBearingOnImage } from "./original-image-projection.js";
 import { createOriginalImageCrs, originalPixelLatLng } from "./original-map-crs.js";
 
 /** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
@@ -42,7 +42,7 @@ export function supportsMapRotation(targetMap = map) {
   return ROTATION_PLUGIN_LOADED && typeof targetMap.getBearing === "function";
 }
 
-/** Map bearing in degrees (0 = North-up); always 0 without the rotation plugin. */
+/** Map bearing in degrees (0 = North-up on Sat, the photo upright on the Map view); always 0 without the rotation plugin. */
 export function getMapBearing(targetMap = map) {
   return supportsMapRotation(targetMap) ? targetMap.getBearing() || 0 : 0;
 }
@@ -138,6 +138,26 @@ export function isOriginalMapMode() {
   return appState.mapViewMode === "map" && Boolean(appState.originalMapView) && map.options.crs === appState.originalMapCrs;
 }
 
+/**
+ * Degrees clockwise from the unturned screen's "up" to geographic North at the view centre:
+ * 0 on the satellite map (Web Mercator is North-up); on the Map view, the original photo's own
+ * North there, which varies across a rectified panorama. The bearing that shows the map
+ * North-up is the negative of this; 0 shows the photo upright ("map direction").
+ */
+export function getNorthOffsetDegrees(targetMap = map) {
+  const crs = appState.originalMapCrs;
+  // Keyed on the CRS on screen, not the mode: leaving the Map view reads it after the switch to Sat.
+  if (targetMap !== map || !crs || !appState.originalMapView || map.options.crs !== crs) return 0;
+  const centerPixel = crs.projection.project(map.getCenter());
+  const northDegrees = northBearingOnImage(appState.originalMapView.projection, centerPixel.x, centerPixel.y);
+  return northDegrees === null ? crs.northAtImageCenterDegrees || 0 : northDegrees;
+}
+
+/** Bearing that turns the view North-up (0 on the satellite map). */
+export function getNorthUpBearing(targetMap = map) {
+  return -getNorthOffsetDegrees(targetMap);
+}
+
 /** Overlay opacity from `localStorage`, rounded to the slider's 0.1 steps (default 0.8). */
 export function loadOverlayOpacity(storage = globalThis.localStorage) {
   try {
@@ -188,8 +208,9 @@ function originalImageFit() {
 
 /**
  * Swap the map's CRS (Web Mercator ↔ the original photo's pixels) without re-creating the map:
- * Leaflet re-projects every layer on `viewreset`. Entering the Map view fits the whole photo;
- * leaving it keeps the place and zoom that were on screen.
+ * Leaflet re-projects every layer on `viewreset`. Entering the Map view fits the whole photo,
+ * turned North-up (the "map direction" button turns it upright); leaving it keeps the place,
+ * the zoom and the geographic orientation that were on screen.
  */
 function switchMapCrs(targetCrs) {
   if (map.options.crs === targetCrs) return;
@@ -197,17 +218,21 @@ function switchMapCrs(targetCrs) {
   const enteringOriginal = targetCrs !== SATELLITE_CRS;
   const previousCenter = map.getCenter();
   const previousZoom = map.getZoom();
+  // Screen bearing of North before the switch, so Sat comes back turned the same way.
+  const previousNorthOnScreen = getMapBearing(map) + getNorthOffsetDegrees(map);
   map.options.crs = targetCrs;
   if (enteringOriginal) {
     const { fitZoom, center } = originalImageFit();
     map.options.minZoom = fitZoom - ORIGINAL_MAP_ZOOM_OUT_LEVELS;
     map.options.maxZoom = fitZoom + ORIGINAL_MAP_ZOOM_IN_LEVELS;
-    setMapBearing(map, 0);
+    // Reset first, turn second: leaflet-rotate turns about the view centre, which is now the photo's.
     map._resetView(center, fitZoom);
+    setMapBearing(map, -(targetCrs.northAtImageCenterDegrees || 0));
   } else {
     map.options.minZoom = undefined;
     map.options.maxZoom = undefined;
     map._resetView(L.latLng(previousCenter.lat, previousCenter.lng), Math.min(previousZoom, 19));
+    setMapBearing(map, appState.northLocked ? 0 : previousNorthOnScreen);
   }
   map.fire("zoomlevelschange");
 }
@@ -232,6 +257,11 @@ export function applyView() {
     if (appState.photoOverlay && !map.hasLayer(appState.photoOverlay)) appState.photoOverlay.addTo(map);
   }
   map.getContainer().classList.toggle(ORIGINAL_MAP_CLASS, showOriginal);
+  const mapDirectionButton = $("btn-map-direction");
+  if (mapDirectionButton) {
+    mapDirectionButton.classList.toggle("hidden", !showOriginal || !supportsMapRotation(map));
+    mapDirectionButton.classList.toggle("flex", showOriginal && supportsMapRotation(map));
+  }
 
   const btnMap = $("btn-mode-map");
   const btnSat = $("btn-mode-sat");
@@ -285,9 +315,15 @@ export function setOriginalMapView(descriptor) {
   appState.originalMapCrs = null;
   if (descriptor) {
     const size = map.getSize();
-    const { fitZoom, scaleAtZoomZero } = fitOriginalImageZoom(descriptor.projection, size.x, size.y);
-    appState.originalMapCrs = createOriginalImageCrs(descriptor.projection, scaleAtZoomZero);
+    const projection = descriptor.projection;
+    // The Map view opens North-up, so the photo is fitted turned by its North at the centre.
+    const northAtImageCenter = supportsMapRotation(map)
+      ? northBearingOnImage(projection, descriptor.width / 2, descriptor.height / 2) || 0
+      : 0;
+    const { fitZoom, scaleAtZoomZero } = fitOriginalImageZoom(projection, size.x, size.y, undefined, northAtImageCenter);
+    appState.originalMapCrs = createOriginalImageCrs(projection, scaleAtZoomZero);
     appState.originalMapCrs.fitZoom = fitZoom;
+    appState.originalMapCrs.northAtImageCenterDegrees = northAtImageCenter;
   }
   applyView();
 }

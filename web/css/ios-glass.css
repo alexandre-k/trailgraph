@@ -381,6 +381,19 @@ path.poi-tap-pulse {
   opacity: 0.92;
 }
 
+/* Map view: "map direction" button, ringed while the original photo is upright. */
+.map-direction-button {
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.map-direction-button.is-map-upright {
+  box-shadow:
+    0 0 0 2px rgba(34, 211, 238, 0.9),
+    0 0 12px rgba(34, 211, 238, 0.35);
+}
+
 /* GPS telemetry */
 .gps-signal-bars {
   display: inline-flex;

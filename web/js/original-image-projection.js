@@ -417,12 +417,40 @@ export function originalImageScaleAtZoomZero(projection) {
 /**
  * Zoom and CRS scale of the Map view for a `viewWidth` × `viewHeight` view: the photo fits the
  * view exactly at the whole zoom `fitZoom` (Leaflet snaps to whole zooms), whose scale is within
- * a factor √2 of the ground-matched scale, so Map and Sat zoom levels stay comparable.
+ * a factor √2 of the ground-matched scale, so Map and Sat zoom levels stay comparable. With
+ * `rotationDegrees` (the North-up bearing of the Map view) the turned photo fits instead.
  */
-export function fitOriginalImageZoom(projection, viewWidth, viewHeight, paddingFraction = 0.03) {
+export function fitOriginalImageZoom(projection, viewWidth, viewHeight, paddingFraction = 0.03, rotationDegrees = 0) {
   const usableWidth = Math.max(viewWidth * (1 - 2 * paddingFraction), 1);
   const usableHeight = Math.max(viewHeight * (1 - 2 * paddingFraction), 1);
-  const fitScale = Math.min(usableWidth / projection.width, usableHeight / projection.height);
+  // A photo turned by `rotationDegrees` needs its rotated bounding box to fit.
+  const rotationRadians = ((Number(rotationDegrees) || 0) * Math.PI) / 180;
+  const cosine = Math.abs(Math.cos(rotationRadians));
+  const sine = Math.abs(Math.sin(rotationRadians));
+  const turnedWidth = projection.width * cosine + projection.height * sine;
+  const turnedHeight = projection.width * sine + projection.height * cosine;
+  const fitScale = Math.min(usableWidth / turnedWidth, usableHeight / turnedHeight);
   const fitZoom = Math.round(Math.log2(fitScale / originalImageScaleAtZoomZero(projection)));
   return { fitZoom, scaleAtZoomZero: fitScale / 2 ** fitZoom };
+}
+
+/** Latitude step of the North estimate: about 1 m, far below any map's detail yet well above float noise. */
+const NORTH_PROBE_LATITUDE_DEGREES = 1e-5;
+
+/**
+ * Direction of geographic North on the original photo at pixel `[x, y]`, in degrees clockwise
+ * from the photo's "up" (−y): the image of a short step North under `gpsToPixel`, taken as a
+ * central difference around the pixel's GPS position. A rectified photo (oblique panorama,
+ * homography + spline) has its own North at every pixel, so the angle depends on the pixel.
+ * `null` where the model has no GPS position (beyond a panorama's horizon).
+ */
+export function northBearingOnImage(projection, x, y) {
+  const gps = projection.pixelToGps(x, y);
+  if (!gps || !Number.isFinite(gps[0]) || !Number.isFinite(gps[1])) return null;
+  const northPixel = projection.gpsToPixel(gps[0] + NORTH_PROBE_LATITUDE_DEGREES, gps[1]);
+  const southPixel = projection.gpsToPixel(gps[0] - NORTH_PROBE_LATITUDE_DEGREES, gps[1]);
+  const stepX = northPixel[0] - southPixel[0];
+  const stepY = northPixel[1] - southPixel[1];
+  if (!Number.isFinite(stepX) || !Number.isFinite(stepY) || Math.hypot(stepX, stepY) < 1e-9) return null;
+  return (Math.atan2(stepX, -stepY) * 180) / Math.PI;
 }

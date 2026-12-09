@@ -8,6 +8,7 @@ import {
   estimateMetersPerPixel,
   fitAffine,
   fitOriginalImageZoom,
+  northBearingOnImage,
   originalImageScaleAtZoomZero,
 } from "../original-image-projection.js";
 import { applyPixelToGpsTransform, createPixelToGpsTransform } from "../coord-math.js";
@@ -124,5 +125,42 @@ describe("projection helpers", () => {
       { pixel: [100, 0], gps: [36, 138 + 100 / (111320 * Math.cos((36 * Math.PI) / 180))] },
     ]);
     assert.ok(Math.abs(metersPerPixel - 1) < 1e-6);
+  });
+});
+
+describe("North on the original photo", () => {
+  it("finds North along the photo's +x axis when the map was drawn with North to the right", () => {
+    // Pixel (1000, 0) is due North of pixel (0, 0): North points 90° clockwise from photo-up.
+    const transform = createPixelToGpsTransform([0, 0], [36.75, 138.09], [1000, 0], [36.76, 138.09]);
+    const projection = createSimilarityProjection(transform, 1000, 800);
+    for (const [x, y] of [[0, 0], [500, 400], [1000, 800]]) {
+      assert.ok(Math.abs(northBearingOnImage(projection, x, y) - 90) < 1e-6);
+    }
+  });
+
+  it("is 0° on a North-up photo", () => {
+    const transform = createPixelToGpsTransform([0, 0], [36.76, 138.09], [0, 1000], [36.75, 138.09]);
+    const projection = createSimilarityProjection(transform, 800, 1000);
+    assert.ok(Math.abs(northBearingOnImage(projection, 400, 500)) < 1e-6);
+  });
+
+  it("follows the rectified panorama pixel by pixel, and agrees with a step North through the model", () => {
+    const projection = createRectificationProjection(TOGAKUSHI_MODEL);
+    const bearing = northBearingOnImage(projection, 640, 478);
+    assert.ok(Number.isFinite(bearing) && bearing > -180 && bearing <= 180);
+    const [latitude, longitude] = projection.pixelToGps(640, 478);
+    const [northX, northY] = projection.gpsToPixel(latitude + 1e-4, longitude);
+    const coarseBearing = (Math.atan2(northX - 640, -(northY - 478)) * 180) / Math.PI;
+    assert.ok(Math.abs(bearing - coarseBearing) < 1, `${bearing}° vs ${coarseBearing}°`);
+  });
+
+  it("fits the turned photo: a 90° turn fits like the transposed photo", () => {
+    const transform = createPixelToGpsTransform([0, 0], [36.75, 138.09], [1000, 0], [36.76, 138.09]);
+    const projection = createSimilarityProjection(transform, 1000, 400);
+    const turned = fitOriginalImageZoom(projection, 390, 844, 0.03, 90);
+    const turnedHeight = projection.width * turned.scaleAtZoomZero * 2 ** turned.fitZoom;
+    const turnedWidth = projection.height * turned.scaleAtZoomZero * 2 ** turned.fitZoom;
+    assert.ok(turnedHeight <= 844 * 0.94 + 1e-6 && turnedWidth <= 390 * 0.94 + 1e-6);
+    assert.ok(Math.abs(Math.max(turnedHeight / (844 * 0.94), turnedWidth / (390 * 0.94)) - 1) < 1e-9);
   });
 });
