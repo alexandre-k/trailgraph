@@ -409,6 +409,60 @@ export function maskedBoxMean(values, mask, width, height, radius, fallback) {
   return result;
 }
 
+/**
+ * `output[i]` = min or max of `input[i - radius ..= i + radius]`, clipped to the line: van Herk /
+ * Gil–Werman prefix and suffix runs, constant work per sample (`window_extreme_1d`).
+ */
+function windowExtreme1d(input, radius, takeMax, output) {
+  const length = input.length;
+  const pick = takeMax ? Math.max : Math.min;
+  const block = 2 * radius + 1;
+  const prefix = Float32Array.from(input);
+  const suffix = Float32Array.from(input);
+  for (let sample = 1; sample < length; sample += 1) {
+    if (sample % block !== 0) prefix[sample] = pick(prefix[sample - 1], input[sample]);
+  }
+  for (let sample = length - 2; sample >= 0; sample -= 1) {
+    if ((sample + 1) % block !== 0) suffix[sample] = pick(suffix[sample + 1], input[sample]);
+  }
+  for (let center = 0; center < length; center += 1) {
+    const start = Math.max(0, center - radius);
+    const end = Math.min(length - 1, center + radius);
+    if (Math.floor(start / block) !== Math.floor(end / block)) output[center] = pick(suffix[start], prefix[end]);
+    else if (start % block === 0) output[center] = prefix[end];
+    else output[center] = suffix[start];
+  }
+}
+
+/** Square-window minimum (`takeMax` false) or maximum filter of a value plane (`grey_extreme`). */
+function greyExtreme(values, width, height, radius, takeMax) {
+  const horizontal = new Float32Array(values.length);
+  const rowOutput = new Float32Array(width);
+  for (let y = 0; y < height; y += 1) {
+    windowExtreme1d(values.subarray(y * width, (y + 1) * width), radius, takeMax, rowOutput);
+    horizontal.set(rowOutput, y * width);
+  }
+  const result = new Float32Array(values.length);
+  const column = new Float32Array(height);
+  const columnOutput = new Float32Array(height);
+  for (let x = 0; x < width; x += 1) {
+    for (let y = 0; y < height; y += 1) column[y] = horizontal[y * width + x];
+    windowExtreme1d(column, radius, takeMax, columnOutput);
+    for (let y = 0; y < height; y += 1) result[y * width + x] = columnOutput[y];
+  }
+  return result;
+}
+
+/** Grey-level erosion (square window minimum) of a `Float32Array` plane (`grey_erode`). */
+export function greyErode(values, width, height, radius) {
+  return greyExtreme(values, width, height, radius, false);
+}
+
+/** Grey-level dilation (square window maximum) of a `Float32Array` plane (`grey_dilate`). */
+export function greyDilate(values, width, height, radius) {
+  return greyExtreme(values, width, height, radius, true);
+}
+
 /** Nearest-neighbour resample of a mask to another size. */
 export function resampleMask(mask, width, height, targetWidth, targetHeight) {
   const result = new Uint8Array(targetWidth * targetHeight);
