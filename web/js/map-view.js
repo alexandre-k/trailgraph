@@ -11,6 +11,7 @@ import {
 
 import { installRotationRenderSync, ROTATION_SAFE_RENDERER_PADDING } from "./rotation-render-sync.js";
 import { chooseClickTolerancePx } from "./poi-tap.js";
+import { shouldMarkMapRotated } from "./map-orientation.js";
 
 /** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
 const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
@@ -30,6 +31,9 @@ export const map = L.map("main-map", {
   rotateControl: false,
   // A finger may roll a few px during a tap; Leaflet's default 3 px tolerance turned that into a drag.
   clickTolerance: chooseClickTolerancePx(window.matchMedia("(pointer: coarse)").matches),
+  // No tile opacity fade: each new zoom level's tiles used to start transparent over the scaled
+  // old level, which blinked on phones after every pinch or +/− step.
+  fadeAnimation: false,
 }).setView(appState.userPosition, 17);
 
 export function supportsMapRotation(targetMap = map) {
@@ -45,14 +49,21 @@ export function setMapBearing(targetMap, bearingDegrees) {
   if (supportsMapRotation(targetMap)) targetMap.setBearing(bearingDegrees);
 }
 
+/**
+ * Tile options for flicker-free zooming: the current level stays (scaled) for the whole pinch and
+ * new tiles are requested once the zoom settles (`updateWhenZooming: false`), and a wider ring of
+ * tiles is kept so panning after a zoom does not uncover blank squares.
+ */
+export const STABLE_ZOOM_TILE_OPTIONS = Object.freeze({ updateWhenZooming: false, keepBuffer: 4 });
+
 export const satLayer = L.tileLayer(
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-  { maxZoom: 19, attribution: "Esri World Imagery" },
+  { maxZoom: 19, attribution: "Esri World Imagery", ...STABLE_ZOOM_TILE_OPTIONS },
 );
 
 export const streetLayer = L.tileLayer(
   "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
-  { maxZoom: 19, attribution: "OpenStreetMap CARTO" },
+  { maxZoom: 19, attribution: "OpenStreetMap CARTO", ...STABLE_ZOOM_TILE_OPTIONS },
 );
 
 /**
@@ -63,15 +74,34 @@ export const streetLayer = L.tileLayer(
  * neighbours by 1 CSS px so no background shows between them.
  */
 export const MAP_ROTATED_CLASS = "map-rotated";
-const NORTH_UP_TOLERANCE_DEGREES = 0.05;
+
+let activeTouchCount = 0;
+
+function isMapGestureActive(targetMap) {
+  return activeTouchCount > 0 || Boolean(targetMap._animatingZoom);
+}
 
 export function syncRotatedTileClass(targetMap = map) {
   const bearing = getMapBearing(targetMap);
   const offNorth = Math.min(Math.abs(bearing % 360), 360 - Math.abs(bearing % 360));
-  targetMap.getContainer().classList.toggle(MAP_ROTATED_CLASS, offNorth > NORTH_UP_TOLERANCE_DEGREES);
+  const container = targetMap.getContainer();
+  const marked = shouldMarkMapRotated(container.classList.contains(MAP_ROTATED_CLASS), offNorth, isMapGestureActive(targetMap));
+  if (marked !== container.classList.contains(MAP_ROTATED_CLASS)) container.classList.toggle(MAP_ROTATED_CLASS, marked);
 }
 
-if (ROTATION_PLUGIN_LOADED) map.on("rotate", () => syncRotatedTileClass(map));
+if (ROTATION_PLUGIN_LOADED) {
+  map.on("rotate", () => syncRotatedTileClass(map));
+  // Settle the class once fingers lift or a zoom animation ends.
+  map.on("zoomend moveend", () => syncRotatedTileClass(map));
+  const mapContainer = map.getContainer();
+  const countTouches = (touchEvent) => {
+    activeTouchCount = touchEvent.touches ? touchEvent.touches.length : 0;
+    if (!activeTouchCount) syncRotatedTileClass(map);
+  };
+  mapContainer.addEventListener("touchstart", countTouches, { passive: true });
+  mapContainer.addEventListener("touchend", countTouches, { passive: true });
+  mapContainer.addEventListener("touchcancel", countTouches, { passive: true });
+}
 
 // Custom panes rotate with the tiles: under leaflet-rotate they must live in its
 // `rotatePane`, or the photo overlay and Cypher hits would stay North-up over a turned map.

@@ -23,6 +23,8 @@ import {
   POI_HIT_TARGET_RADIUS_PX,
   POI_NEAREST_TAP_RADIUS_PX,
 } from "./poi-tap.js";
+import { EDGE_TAP_RADIUS_PX, findNearestEdgeTarget, isSelectableEdge } from "./edge-tap.js";
+import { edgeMatchesPathFilter, pathFilterToWire } from "./path-filter.js";
 import {
   describeOriginSnap,
   extractCypherRouteFromResult,
@@ -226,12 +228,95 @@ export function wirePoiTapGestures(targetMap = map) {
       return;
     }
     const tapPoint = targetMap.mouseEventToContainerPoint(pointerEvent);
-    if (selectPoiNearContainerPoint(tapPoint)) {
+    if (selectPoiNearContainerPoint(tapPoint) || selectEdgeNearContainerPoint(tapPoint)) {
       lastPoiTap = { x: tapPoint.x, y: tapPoint.y, timeMs: performance.now() };
     }
   };
   container.addEventListener("pointerup", (pointerEvent) => finishPointer(pointerEvent, false), { capture: true, passive: true });
   container.addEventListener("pointercancel", (pointerEvent) => finishPointer(pointerEvent, true), { capture: true, passive: true });
+}
+
+/** Stable key of a network edge: its RelateDB / standalone id, else its end nodes and shape. */
+function edgeKeyOf(edge, edgeIndex) {
+  if (edge.id) return String(edge.id);
+  return [edge.type, edge.from, edge.to, edgeIndex].join("|");
+}
+
+const SELECTED_EDGE_GLOW_STYLE = {
+  color: "#22D3EE",
+  weight: 16,
+  opacity: 0.38,
+  lineCap: "round",
+  lineJoin: "round",
+  interactive: false,
+  className: "trail-edge-selected-glow",
+};
+const SELECTED_EDGE_CORE_STYLE = {
+  color: "#FBBF24",
+  weight: 7,
+  opacity: 1,
+  lineCap: "round",
+  lineJoin: "round",
+  interactive: false,
+  className: "trail-edge-selected-core",
+};
+
+function drawSelectedEdgeHighlight(latLngs) {
+  if (appState.selectedEdgeLayer) map.removeLayer(appState.selectedEdgeLayer);
+  appState.selectedEdgeLayer = L.layerGroup([
+    L.polyline(latLngs, SELECTED_EDGE_GLOW_STYLE),
+    L.polyline(latLngs, SELECTED_EDGE_CORE_STYLE),
+  ]).addTo(map);
+}
+
+/** Remove the trail edge highlight and announce it (`trailgraph:edge-selected` with `edge: null`). */
+export function clearEdgeSelection({ announce = true } = {}) {
+  const hadSelection = Boolean(appState.selectedEdgeKey);
+  appState.selectedEdgeKey = "";
+  if (appState.selectedEdgeLayer) {
+    map.removeLayer(appState.selectedEdgeLayer);
+    appState.selectedEdgeLayer = null;
+  }
+  if (announce && hadSelection) {
+    window.dispatchEvent(new CustomEvent("trailgraph:edge-selected", { detail: { edge: null } }));
+  }
+}
+
+/**
+ * Highlight the drawn edge `edgeKey` (cyan glow under an amber core; other paths unchanged) and
+ * announce it with `trailgraph:edge-selected` (`{ edge, latLngs }`) for the status pill.
+ */
+export function selectEdge(edgeKey) {
+  const target = appState.edgeTapTargets.find((entry) => entry.edgeKey === edgeKey);
+  if (!target) return false;
+  appState.selectedEdgeKey = edgeKey;
+  drawSelectedEdgeHighlight(target.latLngs);
+  map.closePopup();
+  if (typeof navigator.vibrate === "function") navigator.vibrate(8);
+  window.dispatchEvent(
+    new CustomEvent("trailgraph:edge-selected", { detail: { edge: target.edge, latLngs: target.latLngs } }),
+  );
+  return true;
+}
+
+/**
+ * Select the drawn trail edge passing nearest `containerPoint` within `EDGE_TAP_RADIUS_PX`.
+ * Called after the POI test (a POI dot near the finger wins). Returns true when one was selected.
+ */
+export function selectEdgeNearContainerPoint(containerPoint, maxRadiusPx = EDGE_TAP_RADIUS_PX) {
+  if (!containerPoint || !appState.edgeTapTargets.length || appState.poiPlacementActive) return false;
+  const viewBounds = map.getBounds().pad(0.2);
+  const candidates = [];
+  for (const target of appState.edgeTapTargets) {
+    if (!target.bounds.intersects(viewBounds)) continue;
+    candidates.push({
+      edgeKey: target.edgeKey,
+      points: target.latLngs.map((latLng) => map.latLngToContainerPoint(latLng)),
+    });
+  }
+  const nearest = findNearestEdgeTarget(containerPoint, candidates, maxRadiusPx);
+  if (!nearest) return false;
+  return selectEdge(nearest.edgeKey);
 }
 
 /**
@@ -969,7 +1054,8 @@ export async function loadRoute() {
   params.set("lon", String(appState.userPosition[1]));
   if (appState.selectedStartId) params.set("from", appState.selectedStartId);
   if (appState.selectedGoalId) params.set("to", appState.selectedGoalId);
-  if (appState.maxDifficulty) params.set("max_difficulty", appState.maxDifficulty);
+  const pathFilterWire = pathFilterToWire(appState.pathFilter);
+  if (pathFilterWire) params.set("path_filter", JSON.stringify(pathFilterWire));
   if (appState.stepFreeOnly) params.set("step_free", "true");
 
   let routeResponse = await getJson("/api/route?" + params.toString());
@@ -1023,13 +1109,29 @@ function renderRouteGraph(routeJson, { isStandalone }) {
   clearDijkstraRouteLayer();
   appState.routeLayer = L.layerGroup().addTo(map);
   appState.poiTapTargets = [];
+  appState.edgeTapTargets = [];
+  appState.renderedNetwork = routeJson.network || [];
   appState.dijkstraRouteLayer = L.layerGroup().addTo(map);
   appState.activeMapNodes = routeJson.all_nodes || routeJson.nodes || [];
   const activeStartNodeId = routeJson.start_id || null;
 
-  (routeJson.network || []).forEach((edge) => {
+  let hiddenByFilter = 0;
+  (routeJson.network || []).forEach((edge, edgeIndex) => {
     const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
     if (latlngs.length < 2) return;
+    // Smart Search: only matching paths are drawn (connectors to visible POIs stay).
+    if (appState.pathFilter && !edgeMatchesPathFilter(edge, appState.pathFilter)) {
+      hiddenByFilter += 1;
+      return;
+    }
+    if (isSelectableEdge(edge)) {
+      appState.edgeTapTargets.push({
+        edgeKey: edgeKeyOf(edge, edgeIndex),
+        edge,
+        latLngs: latlngs,
+        bounds: L.latLngBounds(latlngs),
+      });
+    }
     const isSnapLink = edge.type === "SNAPPED_TO";
     const isDashed = edge.type === "LIFT_TO" || Boolean(edge.bridged);
     const color = isSnapLink
@@ -1045,8 +1147,17 @@ function renderRouteGraph(routeJson, { isStandalone }) {
     };
     if (isSnapLink) options.dashArray = "2, 5";
     else if (isDashed) options.dashArray = "6, 6";
+    // Taps are resolved geometrically (nearest line within EDGE_TAP_RADIUS_PX), not by the 4 px stroke.
+    options.interactive = false;
     L.polyline(latlngs, options).addTo(appState.routeLayer);
   });
+  appState.hiddenEdgeCount = hiddenByFilter;
+  // Keep the selected edge highlighted across redraws (filter changes, route updates) while it is drawn.
+  if (appState.selectedEdgeKey) {
+    const selectedTarget = appState.edgeTapTargets.find((entry) => entry.edgeKey === appState.selectedEdgeKey);
+    if (selectedTarget) drawSelectedEdgeHighlight(selectedTarget.latLngs);
+    else clearEdgeSelection();
+  }
 
   const destinationRouteIsReactive = Boolean(appState.selectedGoalId);
   if (!appState.activeCypherRouteLayer && !destinationRouteIsReactive) {
@@ -1131,5 +1242,14 @@ function renderRouteGraph(routeJson, { isStandalone }) {
       $("cypher-input").value = routeJson.cypher;
     }
   }
+  window.dispatchEvent(
+    new CustomEvent("trailgraph:graph-rendered", {
+      detail: {
+        mapKey: isStandalone
+          ? "standalone:" + (routeJson.network || []).length + ":" + (routeJson.all_nodes || []).length
+          : appState.activeScenario || "park",
+      },
+    }),
+  );
   return summarizeRenderedGraph(routeJson);
 }

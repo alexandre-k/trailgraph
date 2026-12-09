@@ -253,16 +253,21 @@ async fn route_handler(
         .filter(|value| !value.is_empty());
     let destination_id = query.get("to").cloned();
     let origin_id = query.get("from").cloned();
+    // Smart Search: route only over the matching edges (JSON text, see graph::PathFilter).
+    let path_filter = query
+        .get("path_filter")
+        .and_then(|text| graph::PathFilter::from_json_text(text));
 
     let database = app_state.database.clone();
     let result = tokio::task::spawn_blocking(move || {
-        graph::route_with_options(
+        graph::route_with_path_filter(
             &database,
             &scenario,
             latitude,
             longitude,
             require_step_free,
             max_difficulty.as_deref(),
+            path_filter.as_ref(),
             destination_id.as_deref(),
             origin_id.as_deref(),
         )

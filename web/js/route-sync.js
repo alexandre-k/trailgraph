@@ -15,6 +15,7 @@ import {
 } from "./cypher-helpers.js";
 import { LOCATION_MODES } from "./location-mode.js";
 import { routeStandaloneFromPosition } from "./standalone-graph.js";
+import { pathFilterToWire } from "./path-filter.js";
 
 /** Coalesces bursts of position updates (GPS jitter, rapid taps) into one route query. */
 export const ROUTE_REFRESH_DEBOUNCE_MS = 250;
@@ -57,14 +58,14 @@ function describeRouteOrigin() {
 
 /**
  * Standalone map (app without a backend): route on the in-memory graph from the green dot to
- * the destination POI with the active grade / step-free filters, drawn with the same layers as a
+ * the destination POI with the active Smart Search / step-free filters, drawn with the same layers as a
  * backend route (dashed green connector, cyan halo under a white core, B badge).
  */
 function runStandaloneDestinationRoute({ fitRouteToView }) {
   const destination = appState.standaloneGraph.nodes.get(appState.selectedGoalId);
   const route = routeStandaloneFromPosition(appState.standaloneGraph, appState.userPosition, appState.selectedGoalId, {
-    maxDifficulty: appState.maxDifficulty,
     stepFreeOnly: appState.stepFreeOnly,
+    pathFilter: appState.pathFilter,
   });
   if (route.error) {
     clearActiveCypherRouteLayer();
@@ -106,7 +107,7 @@ async function runDestinationRoute({ fitRouteToView }) {
   const resultJson = await executeMapCypher(
     appState.activeScenario,
     routeQuery,
-    buildRouteFilterParams(appState.maxDifficulty, appState.stepFreeOnly),
+    buildRouteFilterParams(pathFilterToWire(appState.pathFilter), appState.stepFreeOnly),
     null,
     {
       isCurrent: () =>

@@ -126,10 +126,13 @@ export function buildRouteFromGpsCypher(availableNodes = [], selectedGoalId = ""
   return `CALL trailgraph.route_from_gps($user_lat, $user_lon, "${escapeCypherDoubleQuoted(targetReference)}")`;
 }
 
-/** Optional `route_from_gps` params mirroring the active difficulty / step-free filters. */
-export function buildRouteFilterParams(maxDifficulty, stepFreeOnly) {
+/**
+ * Optional `route_from_gps` params mirroring the active Smart Search filter (`path_filter`, the
+ * wire object of `pathFilterToWire`) and the step-free toggle.
+ */
+export function buildRouteFilterParams(pathFilterWire, stepFreeOnly) {
   const params = {};
-  if (maxDifficulty) params.max_difficulty = maxDifficulty;
+  if (pathFilterWire) params.path_filter = pathFilterWire;
   if (stepFreeOnly) params.step_free = true;
   return params;
 }

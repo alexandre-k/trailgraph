@@ -16,6 +16,7 @@
 
 import { applyPixelToGpsTransform } from "./coord-math.js";
 import { bridgeComponents, compactGraph, projectOntoPolyline, snapDeadEnds } from "./skeleton-graph.js";
+import { edgeMatchesPathFilter } from "./path-filter.js";
 
 const EARTH_RADIUS_M = 6371008.8;
 export const POI_SNAP_MAX_M = 120;
@@ -273,11 +274,12 @@ function splitGraphEdge(graph, projection, idPrefix) {
   return junctionId;
 }
 
-/** Whether an edge may be walked under the active filters (POI connectors always may). */
-export function isEdgeAllowed(edge, { maxDifficulty = "", stepFreeOnly = false } = {}) {
+/** Whether an edge may be walked under the active filters (POI connectors always may); `pathFilter` is the Smart Search filter. */
+export function isEdgeAllowed(edge, { maxDifficulty = "", stepFreeOnly = false, pathFilter = null } = {}) {
   if (edge.type === STANDALONE_EDGE_TYPES.SNAPPED_TO) return true;
   if (stepFreeOnly && edge.stepFree === false) return false;
   if (maxDifficulty && difficultyRank(edge.grade) > difficultyRank(maxDifficulty)) return false;
+  if (pathFilter && !edgeMatchesPathFilter(edge, pathFilter)) return false;
   return true;
 }
 

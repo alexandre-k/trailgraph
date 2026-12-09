@@ -337,9 +337,9 @@ describe("destination route helpers", () => {
   });
 
   it("mirrors active route filters as Cypher params", () => {
-    assert.deepEqual(buildRouteFilterParams("", false), {});
-    assert.deepEqual(buildRouteFilterParams("intermediate", true), {
-      max_difficulty: "intermediate",
+    assert.deepEqual(buildRouteFilterParams(null, false), {});
+    assert.deepEqual(buildRouteFilterParams({ difficulty: ["beginner"] }, true), {
+      path_filter: { difficulty: ["beginner"] },
       step_free: true,
     });
   });

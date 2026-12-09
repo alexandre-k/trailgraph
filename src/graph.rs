@@ -3,6 +3,7 @@
 //! Public types use full domain names (`GraphNode`, `GraphEdge`, `AffineTransform`).
 //! Cypher property keys and JSON wire fields remain stable.
 
+mod path_filter;
 mod poi_snap;
 mod proximity;
 mod routing;
@@ -26,13 +27,14 @@ pub use types_and_helpers::{
 };
 #[allow(unused_imports)]
 pub use routing::{
-    is_route_from_gps_procedure_call, route, route_from_gps_cypher, route_with_options,
+    is_route_from_gps_procedure_call, route, route_from_gps_cypher, route_with_options, route_with_path_filter,
 };
 #[allow(unused_imports)]
 pub use proximity::{
     is_traversable_relationship, line_style_for, path_type_for, DEFAULT_NEAR_RADIUS_METERS,
     NEAR_LINKS_PER_NODE, NEAR_RELATIONSHIP_TYPE, TRAVERSABLE_RELATIONSHIP_TYPES,
 };
+pub use path_filter::{canonical_difficulty, PathFilter};
 pub use seed_demo::seed_demo;
 pub use share::{
     export_map_bundle_entry, import_map_bundle_entry, ImportedMapSummary, MapExport, SHARE_BUNDLE_FORMAT,

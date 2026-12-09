@@ -33,3 +33,35 @@ export function interpolateBearing(startDegrees, targetDegrees, progress) {
 export function isNorthUp(bearingDegrees) {
   return Math.abs(shortestRotationDegrees(bearingDegrees, 0)) < 0.5;
 }
+
+/** A second compass tap within this time (and distance) is a double tap. */
+export const COMPASS_DOUBLE_TAP_MS = 320;
+export const COMPASS_DOUBLE_TAP_RADIUS_PX = 30;
+
+/**
+ * Compass tap classification: `"double"` when `tap` (`{ x, y, timeMs }`) follows `previousTap`
+ * closely enough, otherwise `"single"`.
+ */
+export function classifyCompassTap(previousTap, tap) {
+  if (!previousTap || !tap) return "single";
+  const elapsedMs = tap.timeMs - previousTap.timeMs;
+  const distancePx = Math.hypot(tap.x - previousTap.x, tap.y - previousTap.y);
+  return elapsedMs >= 0 && elapsedMs <= COMPASS_DOUBLE_TAP_MS && distancePx <= COMPASS_DOUBLE_TAP_RADIUS_PX
+    ? "double"
+    : "single";
+}
+
+/** Bearing (degrees off North) below which tiles are drawn as North-up. */
+export const NORTH_UP_TILE_TOLERANCE_DEGREES = 0.05;
+
+/**
+ * Whether the container should carry `map-rotated`. The class resizes every tile, so it must not
+ * flip mid-gesture: a pinch twists the fingers a little and leaflet-rotate moves the bearing back
+ * and forth across 0°, which toggled the class every frame and blinked the tile pane. It is added
+ * as soon as the map is off North (seams must be covered) and removed only once the gesture or
+ * zoom has ended.
+ */
+export function shouldMarkMapRotated(isMarkedRotated, offNorthDegrees, isGestureActive) {
+  if (offNorthDegrees > NORTH_UP_TILE_TOLERANCE_DEGREES) return true;
+  return isMarkedRotated && isGestureActive;
+}

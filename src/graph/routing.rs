@@ -1,5 +1,6 @@
 //! Shortest-path routing over a scenario/map network (distance-weighted Dijkstra).
 
+use super::path_filter::PathFilter;
 use super::types_and_helpers::{
     decode_midpoint_list, haversine, query_to_row_maps, row_bool, row_f64, row_string, str_param,
     to_error_string, GraphResult,
@@ -403,6 +404,33 @@ pub fn route_with_options(
     destination_id: Option<&str>,
     origin_id: Option<&str>,
 ) -> GraphResult<JsonValue> {
+    route_with_path_filter(
+        database,
+        scenario,
+        latitude,
+        longitude,
+        require_step_free,
+        max_difficulty,
+        None,
+        destination_id,
+        origin_id,
+    )
+}
+
+/// `route_with_options` that routes only over the edges `path_filter` keeps (Smart Search);
+/// `network` still lists every edge, each with its `id` and `path_type`, for the client to draw.
+#[allow(clippy::too_many_arguments)]
+pub fn route_with_path_filter(
+    database: &Database,
+    scenario: &str,
+    latitude: f64,
+    longitude: f64,
+    require_step_free: Option<bool>,
+    max_difficulty: Option<&str>,
+    path_filter: Option<&PathFilter>,
+    destination_id: Option<&str>,
+    origin_id: Option<&str>,
+) -> GraphResult<JsonValue> {
     let mut connection = database.connect().map_err(to_error_string)?;
     let escaped_scenario = scenario.replace('\'', "\\'");
 
@@ -437,7 +465,7 @@ pub fn route_with_options(
     }
 
     let network_query = format!(
-        "MATCH (a)-[r]->(b) WHERE a.scn = '{escaped_scenario}' AND b.scn = '{escaped_scenario}' RETURN type(r) AS type, a.id AS from_id, b.id AS to_id, a.lat AS a_lat, a.lon AS a_lon, b.lat AS b_lat, b.lon AS b_lon, r.mid AS mid, r.dist_m AS dist_m, r.distance_m AS distance_m, r.length_m AS length_m, r.kind AS kind, r.difficulty AS difficulty, r.step_free AS step_free, r.source AS source, r.color AS color, r.bridged AS bridged, r.bidirectional AS bidirectional"
+        "MATCH (a)-[r]->(b) WHERE a.scn = '{escaped_scenario}' AND b.scn = '{escaped_scenario}' RETURN type(r) AS type, a.id AS from_id, b.id AS to_id, a.lat AS a_lat, a.lon AS a_lon, b.lat AS b_lat, b.lon AS b_lon, r.mid AS mid, r.dist_m AS dist_m, r.distance_m AS distance_m, r.length_m AS length_m, r.kind AS kind, r.difficulty AS difficulty, r.step_free AS step_free, r.source AS source, r.color AS color, r.bridged AS bridged, r.bidirectional AS bidirectional, r.id AS edge_id, r.path_type AS path_type"
     );
     let edge_rows = query_rows(&mut connection, &network_query)?;
     let mut network = Vec::with_capacity(edge_rows.len());
@@ -475,8 +503,13 @@ pub fn route_with_options(
         let color = row_string(&row, "color");
         let is_bridged = row_bool(&row, "bridged").unwrap_or(false);
         let is_bidirectional = row_bool(&row, "bidirectional").unwrap_or(edge_type != "LIFT_TO");
+        let path_type = row_string(&row, "path_type")
+            .filter(|path_type| !path_type.is_empty())
+            .unwrap_or_else(|| super::proximity::path_type_for(&edge_type, &kind).to_string());
 
         network.push(json!({
+            "id": row_string(&row, "edge_id"),
+            "path_type": path_type,
             "type": edge_type,
             "from": from_id,
             "to": to_id,
@@ -520,6 +553,17 @@ pub fn route_with_options(
         }
         if let Some(limit_rank) = max_diff_rank {
             if edge_type != "SNAPPED_TO" && difficulty_rank(edge_diff) > limit_rank {
+                continue;
+            }
+        }
+        if let Some(filter) = path_filter {
+            if !filter.matches(
+                edge_type,
+                edge["kind"].as_str().unwrap_or(""),
+                edge["path_type"].as_str(),
+                edge_diff,
+                edge["step_free"].as_bool(),
+            ) {
                 continue;
             }
         }
@@ -871,6 +915,8 @@ struct RouteFromGpsArgs {
     require_step_free: bool,
     /// Optional `$max_difficulty` param (`beginner` | `intermediate` | `expert`).
     max_difficulty_rank: Option<u8>,
+    /// Optional `$path_filter` param (Smart Search, see `path_filter.rs`).
+    path_filter: Option<PathFilter>,
 }
 
 #[derive(Clone, Debug)]
@@ -1157,6 +1203,9 @@ fn parse_route_from_gps_args(
         .map(str::trim)
         .filter(|difficulty| !difficulty.is_empty())
         .map(difficulty_rank);
+    let path_filter = raw_params
+        .and_then(|params| params.get("path_filter"))
+        .and_then(PathFilter::from_json);
 
     Ok(RouteFromGpsArgs {
         user_lat,
@@ -1164,6 +1213,7 @@ fn parse_route_from_gps_args(
         target_poi_name,
         require_step_free,
         max_difficulty_rank,
+        path_filter,
     })
 }
 
@@ -1319,7 +1369,7 @@ pub fn route_from_gps_cypher(
          RETURN type(r) AS type, a.id AS from_id, b.id AS to_id, \
                 a.lat AS a_lat, a.lon AS a_lon, b.lat AS b_lat, b.lon AS b_lon, \
                 r.mid AS mid, r.dist_m AS dist_m, r.distance_m AS distance_m, r.length_m AS length_m, \
-                r.kind AS kind, r.bridged AS bridged, \
+                r.kind AS kind, r.bridged AS bridged, r.path_type AS path_type, \
                 r.difficulty AS difficulty, r.step_free AS step_free",
         &map_params,
     )?;
@@ -1360,6 +1410,13 @@ pub fn route_from_gps_cypher(
             if let Some(limit_rank) = args.max_difficulty_rank {
                 let edge_difficulty = row_string(&row, "difficulty").unwrap_or_default();
                 if difficulty_rank(&edge_difficulty) > limit_rank {
+                    continue;
+                }
+            }
+            if let Some(filter) = &args.path_filter {
+                let edge_difficulty = row_string(&row, "difficulty").unwrap_or_default();
+                let stored_path_type = row_string(&row, "path_type");
+                if !filter.matches(&edge_type, &kind, stored_path_type.as_deref(), &edge_difficulty, row_bool(&row, "step_free")) {
                     continue;
                 }
             }
@@ -1798,6 +1855,38 @@ mod tests {
         let mut expert_ok = base;
         expert_ok["max_difficulty"] = json!("expert");
         assert_eq!(run(expert_ok), 1);
+    }
+
+    #[test]
+    fn path_filter_limits_both_routers_and_network_lists_edge_types() {
+        let database = seed_two_component_map();
+        database
+            .connect()
+            .unwrap()
+            .query("MATCH (a {id: 'j1'})-[r:PATH_TO]->(b {id: 'j2'}) SET r.difficulty = 'expert'")
+            .unwrap();
+        let query = "CALL trailgraph.route_from_gps($user_lat, $user_lon, \"Goal\")";
+        let run = |path_filter: JsonValue| {
+            let params = json!({ "user_lat": 35.00002, "user_lon": 139.0005, "path_filter": path_filter });
+            route_from_gps_cypher(&database, TEST_MAP_ID, query, Some(&params)).unwrap()["row_count"]
+                .as_u64()
+                .unwrap()
+        };
+        assert_eq!(run(json!({"difficulty": ["expert"]})), 1);
+        assert_eq!(run(json!({"difficulty": ["beginner"]})), 0);
+        assert_eq!(run(json!({"path_type": ["ski_run"]})), 0);
+
+        let beginner = PathFilter::from_json(&json!({"difficulty": ["beginner"]})).unwrap();
+        let unfiltered =
+            route_with_path_filter(&database, TEST_MAP_ID, 0.0, 0.0, None, None, None, Some("Goal"), Some("j1")).unwrap();
+        let filtered =
+            route_with_path_filter(&database, TEST_MAP_ID, 0.0, 0.0, None, None, Some(&beginner), Some("Goal"), Some("j1"))
+                .unwrap();
+        assert!(!unfiltered["edges"].as_array().unwrap().is_empty());
+        assert!(filtered["edges"].as_array().unwrap().is_empty());
+        // The network still lists every edge, with its path type, for the client to draw.
+        assert_eq!(filtered["network"], unfiltered["network"]);
+        assert!(filtered["network"].as_array().unwrap().iter().all(|edge| edge["path_type"].is_string()));
     }
 
     #[test]

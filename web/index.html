@@ -188,20 +188,20 @@
           <button id="btn-mode-sat" type="button" class="ios-glass-pill-active px-3 py-1 font-label text-label-sm">Sat</button>
         </div>
         <div class="flex items-center gap-1.5">
-          <span class="relative inline-flex items-center">
-            <select id="filter-difficulty" aria-label="Max difficulty filter" class="ios-glass appearance-none rounded-full pl-3 pr-7 py-1 font-label text-label-sm text-ink-primary focus:outline-none focus:ring-2 focus:ring-accent-cyan">
-            <option value="">All Grades</option>
-            <option value="beginner">Beginner</option>
-            <option value="intermediate">Intermediate</option>
-            <option value="expert">Advanced</option>
-          </select>
-            <span class="material-symbols-outlined pointer-events-none absolute right-2 text-[15px] text-ink-secondary" aria-hidden="true">expand_more</span>
-          </span>
-          <label class="ios-glass inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-label text-label-sm cursor-pointer">
+          <label class="ios-glass inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-label text-label-sm cursor-pointer whitespace-nowrap">
             <input id="filter-step-free" type="checkbox" class="w-3.5 h-3.5 rounded-full bg-white/20 border-white/50 text-accent-cyan focus:ring-0" />
             <span>Step-free</span>
           </label>
         </div>
+      </div>
+      <div id="active-filter-pill" class="hidden ios-glass self-start items-center gap-1.5 rounded-full pl-3 pr-1 py-0.5 border-accent-cyan/60 max-w-full pointer-events-auto" role="status" aria-live="polite">
+        <span class="material-symbols-outlined text-[15px] text-accent-cyan" aria-hidden="true">filter_alt</span>
+        <span class="font-label text-label-sm text-ink-muted">Showing</span>
+        <span id="active-filter-label" class="font-label text-label-sm text-ink-primary truncate"></span>
+        <button id="btn-clear-filter" type="button" class="ios-glass-btn shrink-0 px-2.5 py-0.5 font-label text-label-sm whitespace-nowrap">
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">filter_alt_off</span>
+          <span>Clear Filter</span>
+        </button>
       </div>
       <button id="gps-telemetry" type="button" aria-expanded="false" aria-label="GPS signal telemetry" class="hidden ios-glass self-start rounded-full px-3 py-1.5 items-center gap-2 pointer-events-auto font-mono text-mono-sm ios-metric">
         <span id="gps-fix-pulse" class="gps-fix-pulse" aria-hidden="true"></span>
@@ -223,13 +223,14 @@
     </header>
 
     <div class="absolute right-3 top-1/2 -translate-y-1/2 z-[1000] flex flex-col items-center gap-2.5">
-      <button id="btn-compass" type="button" aria-label="Compass: map bearing 0°. Tap to reset North-up" title="Reset to North-up" class="map-compass is-north-up ios-glass w-11 h-11 rounded-full flex items-center justify-center">
+      <button id="btn-compass" type="button" aria-pressed="false" aria-label="Compass: map bearing 0°. Tap to reset North-up. Double-tap to lock North" title="Tap: North-up · double-tap: lock North" class="map-compass is-north-up ios-glass w-11 h-11 rounded-full flex items-center justify-center">
         <svg id="compass-needle" class="map-compass-needle" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
           <polygon points="15,3 19,15 11,15" fill="#FB7185" />
           <polygon points="15,27 19,15 11,15" fill="#94A3B8" />
           <circle cx="15" cy="15" r="1.8" fill="#FFFFFF" />
           <text x="15" y="12.2" text-anchor="middle" font-family="Inter, -apple-system, sans-serif" font-size="5.5" font-weight="700" fill="#FFFFFF">N</text>
         </svg>
+        <span class="map-compass-lock-badge material-symbols-outlined" aria-hidden="true">lock</span>
       </button>
       <div class="ios-glass rounded-full flex flex-col items-center overflow-hidden" role="group" aria-label="Zoom">
         <button id="btn-zoom-in" type="button" aria-label="Zoom in" class="w-11 h-11 flex items-center justify-center text-ink-primary hover:bg-white/10">
@@ -273,6 +274,19 @@
           <button type="button" data-cypher-preset="runs" class="ios-glass-btn px-2.5 py-0.5 font-mono text-mono-sm">Trail Edges</button>
           <button type="button" data-cypher-preset="summary" class="ios-glass-btn px-2.5 py-0.5 font-mono text-mono-sm">Node Counts</button>
         </div>
+        <form id="smart-search-form" class="flex items-center gap-1.5" role="search" aria-label="Smart Search">
+          <span class="relative flex-1 min-w-0">
+            <span class="material-symbols-outlined pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[15px] text-accent-cyan" aria-hidden="true">search</span>
+            <input id="smart-search-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="Smart Search: beginner ski paths" aria-label="Smart Search paths" class="ios-glass-input w-full pl-8 pr-2 py-1.5 font-body text-body-sm" />
+          </span>
+          <button type="submit" class="ios-glass-btn ios-glass-btn-primary px-2.5 py-1 font-label text-label-sm">Filter</button>
+          <button id="btn-smart-search-clear" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Clear Filter</button>
+        </form>
+        <div class="flex flex-col gap-1">
+          <span class="font-label text-label-sm text-ink-muted">Recurring Keywords <span id="recurring-keywords-source" class="text-ink-muted"></span></span>
+          <div id="recurring-keywords" class="flex flex-wrap items-center gap-1.5" aria-label="Recurring Keywords"></div>
+          <p id="smart-search-message" class="font-mono text-mono-sm text-ink-secondary" aria-live="polite"></p>
+        </div>
         <textarea id="cypher-input" rows="3" aria-label="Cypher query input" class="ios-glass-input w-full px-3 py-2 font-mono text-mono-sm text-accent-cyan">MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi, p.category AS category, p.lat AS lat, p.lon AS lon, j.id AS junction</textarea>
         <pre id="cypher-out" class="font-mono text-mono-sm text-ink-muted whitespace-pre-wrap break-all">CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)</pre>
         <div id="cypher-results" class="hidden ios-glass-card p-2.5 font-mono text-mono-sm ios-metric text-ink-secondary max-h-40 overflow-y-auto"></div>
@@ -301,6 +315,20 @@
 
       <div id="placement-helper" class="hidden justify-center pointer-events-none" aria-live="polite">
         <span id="placement-helper-text" class="ios-glass-strong px-3.5 py-1.5 rounded-full border-amber-pin/60 font-label text-label-sm text-ink-primary text-center">Tap map to set your position • Tap Lock when done</span>
+      </div>
+      <div id="edge-info-pill" class="hidden ios-glass self-start max-w-full rounded-2xl pl-3 pr-1 py-1 items-center gap-2" role="status" aria-live="polite" aria-label="Selected path">
+        <span class="material-symbols-outlined text-[17px] text-amber-pin" aria-hidden="true">conversion_path</span>
+        <span class="min-w-0 flex flex-col">
+          <span id="edge-info-title" class="font-label text-label-sm text-ink-primary truncate"></span>
+          <span id="edge-info-details" class="font-mono text-mono-sm ios-metric text-ink-secondary truncate"></span>
+        </span>
+        <button id="btn-edge-route" type="button" title="Route from your position along this path" class="ios-glass-btn ios-glass-btn-primary shrink-0 px-2.5 py-1 font-label text-label-sm">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">route</span>
+          <span>Route</span>
+        </button>
+        <button id="btn-edge-clear" type="button" aria-label="Clear path selection" class="ios-glass-btn shrink-0 w-8 h-8 p-0 flex items-center justify-center">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
+        </button>
       </div>
       <div id="status-line" class="hidden ios-glass self-start max-w-full rounded-2xl px-3 py-1.5 text-ink-secondary font-mono text-mono-sm ios-metric"></div>
 

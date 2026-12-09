@@ -275,11 +275,72 @@ body.placing-poi #placement-helper {
   height: calc(256px + 1px) !important;
   mix-blend-mode: normal;
   outline: 1px solid transparent;
+}
+
+/* Flicker-free zoom: the panes Leaflet / leaflet-rotate transform on every zoom, pinch and rotate
+   frame, the tile containers, the transposed photo and the SVG / Canvas path layers each keep one
+   GPU layer for the life of the map. Promoting them only while rotated (or letting the browser
+   decide per frame) created and destroyed layers mid-gesture, which blinked on phones. Nothing here
+   changes with zoom: no display, visibility or opacity toggles. */
+#main-map .leaflet-map-pane,
+#main-map .leaflet-rotate-pane,
+#main-map .leaflet-tile-pane,
+#main-map .leaflet-tile-container,
+#main-map .leaflet-photo-pane,
+#main-map .leaflet-image-layer,
+#main-map .leaflet-pane > svg,
+#main-map .leaflet-pane > canvas {
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+#main-map img.leaflet-tile {
+  -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
 }
 
-#main-map.map-rotated .leaflet-tile-container {
-  will-change: transform;
+/* Compass North lock (double tap): emerald / cyan ring and a lock badge. */
+.map-compass {
+  position: relative;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Two classes: the icon font's `.material-symbols-outlined { display: inline-block }` must not show
+   the badge while unlocked. */
+.map-compass .map-compass-lock-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--gps-emerald, #10b981);
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 1;
+  box-shadow: 0 0 0 1.5px rgba(15, 23, 42, 0.85);
+}
+
+.map-compass.is-north-locked {
+  box-shadow:
+    0 0 0 2px #10b981,
+    0 0 0 4.5px rgba(34, 211, 238, 0.55),
+    0 0 14px rgba(34, 211, 238, 0.45);
+}
+
+.map-compass.is-north-locked .map-compass-lock-badge {
+  display: flex;
+}
+
+/* Selected trail edge: cyan glow under an amber core (graph-api.js selectEdge). */
+path.trail-edge-selected-glow {
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.85));
 }
 
 /* POI tap feedback: a ring that grows and fades where the finger selected a destination. */

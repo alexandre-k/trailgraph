@@ -63,8 +63,16 @@ export const appState = {
   calibrationMarkers: null,
   selectedGoalId: "",
   selectedStartId: "",
-  maxDifficulty: "",
   stepFreeOnly: false,
+  /** Compass double tap: North-up with gesture rotation disabled. */
+  northLocked: false,
+  /** Smart Search filter (`path-filter.js`): `{ difficulties, pathTypes, stepFreeOnly }` or null. */
+  pathFilter: null,
+  /** Drawn, selectable path edges: `[{ edgeKey, edge, latLngs }]` (reset in `loadRoute`). */
+  edgeTapTargets: [],
+  /** Key of the selected trail edge (`edge.id`, else from/to) and its highlight layer. */
+  selectedEdgeKey: "",
+  selectedEdgeLayer: null,
   activeMapDetail: null,
   activeMapNodes: [],
   cypherHighlightLayer: null,

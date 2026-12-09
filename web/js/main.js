@@ -38,6 +38,8 @@ import {
   selectPoiNearContainerPoint,
   wasPoiJustTapped,
   wirePoiTapGestures,
+  selectEdgeNearContainerPoint,
+  clearEdgeSelection,
   clearDijkstraRouteLayer,
   deleteMapOnServer,
   deleteAllMapsOnServer,
@@ -93,6 +95,8 @@ import {
   stopGpsTelemetry,
 } from "./gps-telemetry.js";
 import { initMapCompass } from "./map-compass.js";
+import { initSmartSearch, refreshRecurringKeywords } from "./smart-search.js";
+import { initEdgeSelectionUi } from "./edge-selection-ui.js";
 import {
   addExtraPin,
   clearExtraPins,
@@ -336,6 +340,7 @@ function wireCypherDrawer() {
       const hidden = drawer.classList.toggle("hidden");
       if (toggleText) toggleText.textContent = hidden ? "Cypher ▸" : "Cypher ▾";
       toggleBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
+      if (!hidden) refreshRecurringKeywords();
     };
   }
   if (cypherInput) {
@@ -348,9 +353,16 @@ function wireCypherDrawer() {
     const clickedPair = [mapEvent.latlng.lat, mapEvent.latlng.lng];
     appState.lastClickedLatLng = clickedPair;
     if (handlePoiPlacementTap(clickedPair)) return;
-    // A tap that just misses a POI dot selects that POI rather than moving the user pin;
-    // a click trailing a pointer tap that already selected a POI is ignored.
+    // A tap that just misses a POI dot selects that POI rather than moving the user pin, and a
+    // tap within 22 px of a path line selects that trail edge; a click trailing a pointer tap
+    // that already selected either is ignored. Neither moves an unlocked user pin.
     if (wasPoiJustTapped(mapEvent.containerPoint) || selectPoiNearContainerPoint(mapEvent.containerPoint)) return;
+    if (selectEdgeNearContainerPoint(mapEvent.containerPoint)) return;
+    // The first tap beside the paths only dismisses a selected edge.
+    if (appState.selectedEdgeKey) {
+      clearEdgeSelection();
+      return;
+    }
     if (drawer && !drawer.classList.contains("hidden") && cypherInput) {
       const updatedQuery = updateCreatePoiCoordinatesInQuery(cypherInput.value, clickedPair);
       if (updatedQuery) {
@@ -471,13 +483,6 @@ function refreshRoutesAfterFilterChange() {
 }
 
 function wireRouteFilters() {
-  const difficultySelect = $("filter-difficulty");
-  if (difficultySelect) {
-    difficultySelect.onchange = () => {
-      appState.maxDifficulty = difficultySelect.value || "";
-      refreshRoutesAfterFilterChange();
-    };
-  }
   const stepFreeCheckbox = $("filter-step-free");
   if (stepFreeCheckbox) {
     stepFreeCheckbox.onchange = () => {
@@ -1300,6 +1305,8 @@ function boot() {
   initShareSheet();
   initMapCompass(map);
   wirePoiTapGestures(map);
+  initSmartSearch();
+  initEdgeSelectionUi();
   trackBottomOverlayHeight();
 
   appState.mapHistory = removeHistoryEntries(
