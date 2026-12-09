@@ -1,6 +1,26 @@
 ---
 title: "TrailGraph: The Complete Guide"
 subtitle: "From a photo of a signboard to turn-by-turn directions: geometry, vision, graphs and GNSS, with every derivation shown"
+header-includes: |
+  ```{=latex}
+  \directlua{
+    luaotfload.add_fallback("notosansfallback", {
+      "Noto Sans CJK JP:mode=harf;",
+      "Noto Sans Math:mode=harf;",
+      "Noto Sans Symbols:mode=harf;",
+      "Noto Sans Symbols 2:mode=harf;"
+    })
+    luaotfload.add_fallback("notomonofallback", {
+      "Noto Sans Mono CJK JP:mode=harf;",
+      "Noto Sans Math:mode=harf;",
+      "Noto Sans Symbols:mode=harf;",
+      "Noto Sans Symbols 2:mode=harf;"
+    })
+  }
+  \setmainfont[RawFeature={fallback=notosansfallback}]{Noto Sans}
+  \setsansfont[RawFeature={fallback=notosansfallback}]{Noto Sans}
+  \setmonofont[RawFeature={fallback=notomonofallback}]{Noto Sans Mono}
+  ```
 ---
 
 # TrailGraph: The Complete Guide
