@@ -37,6 +37,7 @@ import {
 import { EDGE_TAP_RADIUS_PX, findNearestEdgeTarget, isSelectableEdge } from "./edge-tap.js";
 import { CYPHER_ROW_TARGET_KINDS, resolveCypherRowTarget } from "./cypher-row-targets.js";
 import { edgeMatchesPathFilter, pathFilterToWire } from "./path-filter.js";
+import { ROUTE_DISPLAY_CHANGED_EVENT } from "./route-target.js";
 import {
   describeOriginSnap,
   extractCypherRouteFromResult,
@@ -202,15 +203,24 @@ export async function fetchMapDetail(mapId) {
  * map-tap fallback, so dense or slightly off-centre taps pick the dot nearest the finger.
  */
 export function selectPoiNearContainerPoint(containerPoint, maxRadiusPx = POI_NEAREST_TAP_RADIUS_PX) {
-  if (!containerPoint || !appState.poiTapTargets.length) return false;
+  const nearest = findPoiNearContainerPoint(containerPoint, maxRadiusPx);
+  if (!nearest) return false;
+  selectPoiDestination(nearest.nodeId);
+  return true;
+}
+
+function findPoiNearContainerPoint(containerPoint, maxRadiusPx) {
+  if (!containerPoint || !appState.poiTapTargets.length) return null;
   const candidates = appState.poiTapTargets.map((target) => ({
     nodeId: target.nodeId,
     point: map.latLngToContainerPoint(target.latLng),
   }));
-  const nearest = findNearestPoiTarget(containerPoint, candidates, maxRadiusPx);
-  if (!nearest) return false;
-  selectPoiDestination(nearest.nodeId);
-  return true;
+  return findNearestPoiTarget(containerPoint, candidates, maxRadiusPx);
+}
+
+/** Whether a rendered POI dot is within `maxRadiusPx` of `containerPoint` (nothing is selected). */
+export function isPoiNearContainerPoint(containerPoint, maxRadiusPx = POI_NEAREST_TAP_RADIUS_PX) {
+  return Boolean(findPoiNearContainerPoint(containerPoint, maxRadiusPx));
 }
 
 let lastPoiTap = null;
@@ -347,7 +357,14 @@ function standaloneScanSerial(standaloneGraph) {
  * Called after the POI test (a POI dot near the finger wins). Returns true when one was selected.
  */
 export function selectEdgeNearContainerPoint(containerPoint, maxRadiusPx = EDGE_TAP_RADIUS_PX) {
-  if (!containerPoint || !appState.edgeTapTargets.length || appState.poiPlacementActive) return false;
+  if (appState.poiPlacementActive) return false;
+  const nearest = findEdgeNearContainerPoint(containerPoint, maxRadiusPx);
+  if (!nearest) return false;
+  return selectEdge(nearest.edgeKey);
+}
+
+function findEdgeNearContainerPoint(containerPoint, maxRadiusPx) {
+  if (!containerPoint || !appState.edgeTapTargets.length) return null;
   // In the Map view a GPS bounding box of the screen is not a rectangle on the photo (and has no
   // exact corners beyond the model's horizon), so every edge is tested there.
   const viewBounds = isOriginalMapMode() ? null : map.getBounds().pad(0.2);
@@ -359,9 +376,12 @@ export function selectEdgeNearContainerPoint(containerPoint, maxRadiusPx = EDGE_
       points: target.latLngs.map((latLng) => map.latLngToContainerPoint(latLng)),
     });
   }
-  const nearest = findNearestEdgeTarget(containerPoint, candidates, maxRadiusPx);
-  if (!nearest) return false;
-  return selectEdge(nearest.edgeKey);
+  return findNearestEdgeTarget(containerPoint, candidates, maxRadiusPx);
+}
+
+/** Whether a drawn trail edge passes within `maxRadiusPx` of `containerPoint` (nothing is selected). */
+export function isEdgeNearContainerPoint(containerPoint, maxRadiusPx = EDGE_TAP_RADIUS_PX) {
+  return Boolean(findEdgeNearContainerPoint(containerPoint, maxRadiusPx));
 }
 
 /**
@@ -404,11 +424,17 @@ export function clearDijkstraRouteLayer() {
 }
 
 export function clearActiveCypherRouteLayer() {
+  const wasDrawn = Boolean(appState.activeCypherRouteLayer);
   if (appState.activeCypherRouteLayer) {
     map.removeLayer(appState.activeCypherRouteLayer);
     appState.activeCypherRouteLayer = null;
   }
   appState.originConnectorLine = null;
+  if (wasDrawn) announceRouteDisplay({ visible: false });
+}
+
+function announceRouteDisplay(detail) {
+  window.dispatchEvent(new CustomEvent(ROUTE_DISPLAY_CHANGED_EVENT, { detail }));
 }
 
 export function clearCypherHighlightLayer() {
@@ -480,6 +506,32 @@ function splitOriginConnector(coordinates, originSnap) {
   return { connector: null, networkPath: coordinates };
 }
 
+/** Dashed leg from the path to a dropped pin (temporary destination), in the pin's colour. */
+const DESTINATION_CONNECTOR_STYLE = {
+  color: "#E879F9",
+  weight: 3,
+  opacity: 0.95,
+  dashArray: "4, 7",
+  lineCap: "round",
+  interactive: false,
+};
+
+/**
+ * Split route coordinates into the on-network path and the off-network leg to a dropped pin
+ * (road exit → pin), using the route's destination snap when it matches the route's end.
+ */
+function splitDestinationConnector(coordinates, destinationSnap) {
+  const lastIndex = coordinates.length - 1;
+  if (destinationSnap && coordinates.length >= 2 && sameLatLng(coordinates[lastIndex], destinationSnap.destinationLatLng)) {
+    for (let exitIndex = lastIndex - 1; exitIndex >= 0; exitIndex -= 1) {
+      if (sameLatLng(coordinates[exitIndex], destinationSnap.snapLatLng)) {
+        return { networkPath: coordinates.slice(0, exitIndex + 1), connector: coordinates.slice(exitIndex) };
+      }
+    }
+  }
+  return { networkPath: coordinates, connector: null };
+}
+
 export function renderGlowingCypherRoute(routeInfo) {
   if (!routeInfo || !Array.isArray(routeInfo.coordinates) || routeInfo.coordinates.length < 2) {
     return;
@@ -504,7 +556,15 @@ export function renderGlowingCypherRoute(routeInfo) {
       { ...ORIGIN_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) },
     ).addTo(routeLayerGroup);
   }
-  const glowingCoordinates = networkPath.length >= 2 ? networkPath : coordinates;
+  const { networkPath: pathBeforeExit, connector: destinationConnector } = splitDestinationConnector(
+    networkPath,
+    routeInfo.destinationSnap,
+  );
+  if (destinationConnector) {
+    L.polyline(destinationConnector, { ...DESTINATION_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) }).addTo(routeLayerGroup);
+  }
+  const glowingCoordinates =
+    pathBeforeExit.length >= 2 ? pathBeforeExit : networkPath.length >= 2 ? networkPath : coordinates;
   L.polyline(glowingCoordinates, {
     color: "#00f5ff",
     weight: 14,
@@ -549,22 +609,31 @@ export function renderGlowingCypherRoute(routeInfo) {
     startMarker.bindPopup("A • " + routeInfo.startLabel + distanceNote);
   }
 
-  const endMarker = L.marker(endCoord, {
-    icon: L.divIcon({
-      className: "",
-      html: '<div class="route-endpoint-marker route-endpoint-end" title="End (B)">B</div>',
-      iconSize: [26, 26],
-      iconAnchor: [13, 13],
-    }),
-    zIndexOffset: 900,
-    // The B badge covers its POI dot; taps go through to the POI hit targets (nearest dot wins).
-    interactive: false,
-  }).addTo(routeLayerGroup);
-  endMarker.bindPopup("B • " + routeInfo.endLabel + distanceNote);
+  // A dropped pin is its own B (`showTemporaryDestinationPin`), drawn until the route stops.
+  if (!routeInfo.endsAtTemporaryDestination) {
+    const endMarker = L.marker(endCoord, {
+      icon: L.divIcon({
+        className: "",
+        html: '<div class="route-endpoint-marker route-endpoint-end" title="End (B)">B</div>',
+        iconSize: [26, 26],
+        iconAnchor: [13, 13],
+      }),
+      zIndexOffset: 900,
+      // The B badge covers its POI dot; taps go through to the POI hit targets (nearest dot wins).
+      interactive: false,
+    }).addTo(routeLayerGroup);
+    endMarker.bindPopup("B • " + routeInfo.endLabel + distanceNote);
+  }
 
   if (routeInfo.fitRouteToView !== false) {
     fitLatLngsIntoView(coordinates, { paddingFraction: 0.22, maxZoom: 18 });
   }
+  announceRouteDisplay({
+    visible: true,
+    startLabel: routeInfo.startLabel,
+    endLabel: routeInfo.endLabel,
+    totalDist: typeof routeInfo.totalDist === "number" ? routeInfo.totalDist : null,
+  });
 }
 
 function extractCoordinatesFromValue(value, collector) {
@@ -1267,7 +1336,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
     else clearEdgeSelection();
   }
 
-  const destinationRouteIsReactive = Boolean(appState.selectedGoalId);
+  const destinationRouteIsReactive = Boolean(appState.selectedGoalId || appState.temporaryDestination);
   if (!appState.activeCypherRouteLayer && !destinationRouteIsReactive) {
     (routeJson.edges || []).forEach((edge) => {
       const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);

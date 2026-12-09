@@ -71,6 +71,11 @@ export const appState = {
   calibrationMap: null,
   calibrationMarkers: null,
   selectedGoalId: "",
+  /**
+   * The pin dropped by a long-press as a temporary destination (`route-target.js`):
+   * `{ id: "temp-dest", temporary: true, name, lat, lon }`, or null. Never stored or exported.
+   */
+  temporaryDestination: null,
   selectedStartId: "",
   /** Compass double tap: North-up with gesture rotation disabled. */
   northLocked: false,

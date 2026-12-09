@@ -689,3 +689,115 @@ async fn background_scan_job_is_polled_until_the_map_is_stored() {
     assert!(rejected_job["http_status"].as_u64().unwrap() >= 400, "{rejected_job}");
     assert!(rejected_job["result"]["error"].is_string());
 }
+
+/// `GET /api/route` with `to_lat` / `to_lon` routes to a temporary destination (a dropped pin)
+/// and stores nothing: the map detail, its export and its POIs are the same before and after.
+#[tokio::test]
+async fn temporary_destination_route_leaves_the_stored_map_untouched() {
+    let (base_url, _guard) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let gyoda_b64 = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(fs::read("tests/fixtures/gyoda_town.png").unwrap())
+    };
+    let created: JsonValue = client
+        .post(format!("{base_url}/api/maps"))
+        .json(&json!({
+            "image_base64": gyoda_b64,
+            "name": "Gyoda Temporary Pin",
+            "map_type": "town",
+            "anchor1_px": [185.0, 300.0],
+            "anchor1_gps": [35.7195830, 139.9730083],
+            "anchor2_px": [1400.0, 265.0],
+            "anchor2_gps": [35.7199986, 139.9950461],
+            "use_vlm_pois": false,
+            "use_vlm_paths": false,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let map_id = created["id"].as_str().unwrap().to_string();
+    let poi_count_query = json!({ "query": "MATCH (p:POI {map_id: $map_id}) RETURN count(p) AS total" });
+    let fetch_snapshot = || async {
+        let detail: JsonValue = client.get(format!("{base_url}/api/maps/{map_id}")).send().await.unwrap().json().await.unwrap();
+        let bundle: JsonValue = client.get(format!("{base_url}/api/maps/{map_id}/export")).send().await.unwrap().json().await.unwrap();
+        let poi_count: JsonValue = client
+            .post(format!("{base_url}/api/maps/{map_id}/cypher"))
+            .json(&poi_count_query)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        (detail, bundle["maps"].clone(), poi_count["rows"].clone())
+    };
+    let snapshot_before = fetch_snapshot().await;
+
+    // Start on the longest extracted path and drop the pin beside another path's middle.
+    let overview: JsonValue = client
+        .get(format!("{base_url}/api/route?scenario={map_id}&lat=35.7197&lon=139.984"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut paths: Vec<Vec<[f64; 2]>> = overview["network"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["type"] != "SNAPPED_TO")
+        .map(|edge| {
+            edge["polyline"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pair| [pair[0].as_f64().unwrap(), pair[1].as_f64().unwrap()])
+                .collect()
+        })
+        .collect();
+    assert!(paths.len() >= 2, "the town scan has paths");
+    paths.sort_by_key(|polyline| polyline.len());
+    let start = paths.last().unwrap()[0];
+    let pin_path = &paths[paths.len() / 2];
+    let pin_vertex = pin_path[pin_path.len() / 2];
+    let (pin_lat, pin_lon) = (pin_vertex[0] + 0.00003, pin_vertex[1]);
+
+    let route_response = client
+        .get(format!(
+            "{base_url}/api/route?scenario={map_id}&lat={}&lon={}&to_lat={pin_lat}&to_lon={pin_lon}",
+            start[0], start[1]
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(route_response.status(), 200);
+    let route: JsonValue = route_response.json().await.unwrap();
+    assert_eq!(route["goal_id"], "temp-dest");
+    let route_edges = route["edges"].as_array().unwrap();
+    assert!(!route_edges.is_empty(), "a route to the dropped pin was found");
+    let last_edge = route_edges.last().unwrap();
+    assert_eq!(last_edge["type"], "DESTINATION_CONNECTOR");
+    assert_eq!(last_edge["polyline"][1][0].as_f64().unwrap(), pin_lat);
+    assert_eq!(last_edge["polyline"][1][1].as_f64().unwrap(), pin_lon);
+    assert!(route["total_m"].as_i64().unwrap() > 0);
+    assert!(route["destination_snap"]["snap_dist_m"].as_f64().unwrap() < 10.0);
+
+    let snapshot_after = fetch_snapshot().await;
+    assert_eq!(snapshot_after, snapshot_before, "the temporary destination is never stored");
+    let stored_text = serde_json::to_string(&snapshot_after).unwrap();
+    assert!(!stored_text.contains("temp-dest") && !stored_text.contains("Dropped Pin"));
+
+    for bad_query in ["to_lat=35.7", "to_lat=north&to_lon=139.98", "to=goal&to_lat=35.7&to_lon=139.98"] {
+        let rejected = client
+            .get(format!("{base_url}/api/route?scenario={map_id}&lat=35.7197&lon=139.984&{bad_query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), 400, "{bad_query}");
+    }
+}

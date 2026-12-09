@@ -13,6 +13,7 @@ import {
   savePendingMapDeletions,
   setScanMessage,
   setStatusLine,
+  showToast,
 } from "./state.js";
 import {
   map,
@@ -40,6 +41,8 @@ import {
   clearCypherHighlightLayer,
   selectCypherHitForNode,
   selectPoiNearContainerPoint,
+  isPoiNearContainerPoint,
+  isEdgeNearContainerPoint,
   wasPoiJustTapped,
   wirePoiTapGestures,
   selectEdgeNearContainerPoint,
@@ -72,9 +75,19 @@ import { mergeMapHistory, removeHistoryEntries } from "./coord-math.js";
 import {
   clearRouteDestination,
   hasRouteDestination,
+  initRouteSync,
   refreshDestinationRoute,
   setRouteDestination,
+  setTemporaryDestination,
 } from "./route-sync.js";
+import {
+  DROPPED_PIN_PATH_HIT_RADIUS_PX,
+  DROPPED_PIN_REJECTIONS,
+  isClickAfterLongPress,
+  resolveDroppedPinLatLng,
+} from "./route-target.js";
+import { POI_HIT_TARGET_RADIUS_PX } from "./poi-tap.js";
+import { createLongPressDetector } from "./long-press.js";
 import {
   LOCATION_MODES,
   isKnownLocationMode,
@@ -338,6 +351,100 @@ function handleDestinationSelected(nodeId, { fromCypherHit = false } = {}) {
   loadRoute();
 }
 
+/** The last pin dropped by a long-press (container px, time), so the click on lift is not a tap. */
+let lastPinDrop = null;
+
+/**
+ * Long-press (right-click with a mouse) on an empty spot: drop a temporary destination pin there
+ * and route to it from the user's position. It replaces any earlier pin or destination and is
+ * never stored. A long-press on a POI dot (its hit circle) or right on a path line is left alone
+ * (a tap selects those), and in the Map view a spot beyond an oblique panorama's horizon has no
+ * ground to route to.
+ */
+function handleMapLongPress(mapEvent) {
+  if (!mapEvent || !mapEvent.latlng) return;
+  // No browser context menu over the map.
+  if (mapEvent.originalEvent && typeof mapEvent.originalEvent.preventDefault === "function") {
+    mapEvent.originalEvent.preventDefault();
+  }
+  if (appState.poiPlacementActive) return;
+  const containerPoint = mapEvent.containerPoint;
+  // A browser that also reports the finger's long-press as `contextmenu` (Chrome on Android,
+  // Leaflet's iOS emulation) has already dropped this pin through `wireLongPressPinDrop`.
+  if (mapEvent.type === "contextmenu" && isClickAfterLongPress(lastPinDrop, containerPoint, performance.now())) return;
+  if (isPoiNearContainerPoint(containerPoint, POI_HIT_TARGET_RADIUS_PX)) {
+    showToast("That is a POI · tap it to route there");
+    return;
+  }
+  if (isEdgeNearContainerPoint(containerPoint, DROPPED_PIN_PATH_HIT_RADIUS_PX)) {
+    showToast("That is a path · long-press just beside it to drop a pin");
+    return;
+  }
+  const inOriginalMap = isOriginalMapMode() && appState.originalMapView;
+  const resolved = resolveDroppedPinLatLng({
+    tappedLatLng: [mapEvent.latlng.lat, mapEvent.latlng.lng],
+    originalImagePixel: inOriginalMap ? mapEvent.latlng.originalImagePixel || null : null,
+    projection: inOriginalMap ? appState.originalMapView.projection : null,
+  });
+  if (resolved.rejection) {
+    showToast(
+      resolved.rejection === DROPPED_PIN_REJECTIONS.BEYOND_HORIZON
+        ? "No ground there · drop the pin on the map below its horizon"
+        : "Cannot drop a pin there",
+    );
+    return;
+  }
+  if (!setTemporaryDestination(resolved.latLng)) return;
+  lastPinDrop = containerPoint ? { x: containerPoint.x, y: containerPoint.y, timeMs: performance.now() } : null;
+  showToast("B · Dropped Pin (temporary) · Stop Route removes it");
+  if (typeof navigator.vibrate === "function") navigator.vibrate(12);
+}
+
+/**
+ * Drop pins on a finger's long-press, detected from pointer events (`long-press.js`) so it works
+ * whatever the browser does with a held touch; a mouse right-click arrives as `contextmenu`.
+ */
+function wireLongPressPinDrop(targetMap) {
+  const container = targetMap.getContainer();
+  const detector = createLongPressDetector({
+    onLongPress: ({ x, y }) => {
+      const containerPoint = targetMap.mouseEventToContainerPoint({ clientX: x, clientY: y });
+      handleMapLongPress({ type: "longpress", containerPoint, latlng: targetMap.containerPointToLatLng(containerPoint) });
+    },
+  });
+  const isFinger = (pointerEvent) => pointerEvent.pointerType !== "mouse";
+  container.addEventListener(
+    "pointerdown",
+    (pointerEvent) => {
+      if (!isFinger(pointerEvent)) return;
+      // Presses on controls, popups or markers floating over the map are theirs.
+      const pressedElement = pointerEvent.target;
+      if (pressedElement && pressedElement.closest && pressedElement.closest(".leaflet-control, .leaflet-popup, .leaflet-marker-icon")) {
+        detector.cancel();
+        return;
+      }
+      detector.pointerDown({ pointerId: pointerEvent.pointerId, x: pointerEvent.clientX, y: pointerEvent.clientY });
+    },
+    { capture: true, passive: true },
+  );
+  container.addEventListener(
+    "pointermove",
+    (pointerEvent) => {
+      if (isFinger(pointerEvent)) detector.pointerMove({ pointerId: pointerEvent.pointerId, x: pointerEvent.clientX, y: pointerEvent.clientY });
+    },
+    { capture: true, passive: true },
+  );
+  for (const endEventName of ["pointerup", "pointercancel"]) {
+    container.addEventListener(
+      endEventName,
+      (pointerEvent) => {
+        if (isFinger(pointerEvent)) detector.pointerEnd({ pointerId: pointerEvent.pointerId });
+      },
+      { capture: true, passive: true },
+    );
+  }
+}
+
 const CYPHER_PRESETS = {
   snapped:
     "MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi, p.category AS category, p.lat AS lat, p.lon AS lon, j.id AS junction",
@@ -371,6 +478,8 @@ function wireCypherDrawer() {
   }
   map.on("click", (mapEvent) => {
     if (!mapEvent || !mapEvent.latlng) return;
+    // The finger lifting after a long-press pin drop is not a tap.
+    if (isClickAfterLongPress(lastPinDrop, mapEvent.containerPoint, performance.now())) return;
     const clickedPair = [mapEvent.latlng.lat, mapEvent.latlng.lng];
     appState.lastClickedLatLng = clickedPair;
     if (handlePoiPlacementTap(clickedPair)) return;
@@ -1316,6 +1425,9 @@ function boot() {
   wirePoiTapGestures(map);
   initSmartSearch();
   initEdgeSelectionUi();
+  initRouteSync();
+  map.on("contextmenu", handleMapLongPress);
+  wireLongPressPinDrop(map);
   trackBottomOverlayHeight();
 
   appState.mapHistory = removeHistoryEntries(

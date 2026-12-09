@@ -30,6 +30,10 @@ function isFinitePair(pair) {
   return Array.isArray(pair) && pair.length >= 2 && isFiniteNumber(pair[0]) && isFiniteNumber(pair[1]);
 }
 
+function isPixelOnImage(x, y, width, height) {
+  return isFiniteNumber(x) && isFiniteNumber(y) && x >= 0 && y >= 0 && x <= width && y <= height;
+}
+
 function thinPlateKernel(distance) {
   return distance <= 1e-12 ? 0 : distance * distance * Math.log(distance);
 }
@@ -307,6 +311,26 @@ export function createRectificationProjection(model) {
       const planePoint = solvePlaneForPixel([x, y]) || invertAffine(fallbackAffine, [x, y]) || [0, 0];
       return planeKmToGps(planePoint);
     },
+    /**
+     * `[lat, lon]` of an original-photo pixel through the model itself, or `null` where it has no
+     * ground: off the photo, beyond the base homography's horizon (the plane point behind the
+     * camera, weight below `min_weight`), or where the inversion does not converge. No affine
+     * fallback: for positions that must be real ground (a dropped destination pin).
+     */
+    pixelToModelledGps(x, y) {
+      if (!isPixelOnImage(x, y, parsed.sourceWidth, parsed.sourceHeight)) return null;
+      if (baseInverse) {
+        const weight = baseInverse[6] * x + baseInverse[7] * y + baseInverse[8];
+        if (!(Math.abs(weight) > 1e-12)) return null;
+        const basePlanePoint = [
+          (baseInverse[0] * x + baseInverse[1] * y + baseInverse[2]) / weight,
+          (baseInverse[3] * x + baseInverse[4] * y + baseInverse[5]) / weight,
+        ];
+        if (!isFinitePair(basePlanePoint) || !applyBase(basePlanePoint)) return null;
+      }
+      const planePoint = solvePlaneForPixel([x, y]);
+      return planePoint ? planeKmToGps(planePoint) : null;
+    },
   };
 }
 
@@ -370,6 +394,10 @@ export function createSimilarityProjection(transform, width, height) {
       const worldX = scaleReal * x - scaleImaginary * -y;
       const worldY = scaleReal * -y + scaleImaginary * x;
       return [worldY + translation[1], (worldX + translation[0]) / longitudeScale];
+    },
+    /** A map drawn from above has ground under every pixel of the photo: the exact inverse there. */
+    pixelToModelledGps(x, y) {
+      return isPixelOnImage(x, y, width, height) ? this.pixelToGps(x, y) : null;
     },
   };
 }

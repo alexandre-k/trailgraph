@@ -574,6 +574,28 @@ export function extractOriginSnap(rawSnap) {
 }
 
 /**
+ * Normalize `/api/route`'s `destination_snap` (a route to a dropped pin, `to_lat`/`to_lon`) into
+ * `{ destinationLatLng, snapLatLng, snapDistM, nearestRoadM }`, the shape `routeStandaloneToPoint`
+ * returns; null without a found exit point.
+ */
+export function extractDestinationSnap(rawSnap) {
+  if (!rawSnap || typeof rawSnap !== "object") return null;
+  const destinationLat = finiteNumberOrNull(rawSnap.dest_lat);
+  const destinationLon = finiteNumberOrNull(rawSnap.dest_lon);
+  const snapLat = finiteNumberOrNull(rawSnap.snap_lat);
+  const snapLon = finiteNumberOrNull(rawSnap.snap_lon);
+  if (destinationLat === null || destinationLon === null || snapLat === null || snapLon === null) {
+    return null;
+  }
+  return {
+    destinationLatLng: [destinationLat, destinationLon],
+    snapLatLng: [snapLat, snapLon],
+    snapDistM: finiteNumberOrNull(rawSnap.snap_dist_m),
+    nearestRoadM: finiteNumberOrNull(rawSnap.nearest_road_m),
+  };
+}
+
+/**
  * Whether a rendered route starts at the user's own position (GPS → POI), in which case
  * the green user dot is the origin and no separate "A" marker is drawn.
  */

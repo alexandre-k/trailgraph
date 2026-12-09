@@ -9,6 +9,7 @@
 import { $, appState, setStatusLine, showToast } from "./state.js";
 import { map } from "./map-view.js";
 import { executeMapCypher, VLM_REQUEST_TIMEOUT_MS } from "./graph-api.js";
+import { SAVE_TEMPORARY_DESTINATION_EVENT } from "./route-sync.js";
 import {
   POI_CATEGORIES,
   buildCreatePoiCypher,
@@ -224,4 +225,13 @@ export function initPoiActions() {
       if (keyEvent.key === "Enter" && appState.poiDraftLatLng) confirmPoiCreation();
     });
   }
+  // Save POI on a dropped pin's route card: the pin becomes this card's draft, to be named and
+  // created (only then is anything written to RelateDB; Cancel keeps nothing).
+  window.addEventListener(SAVE_TEMPORARY_DESTINATION_EVENT, (saveEvent) => {
+    const latLng = saveEvent.detail && saveEvent.detail.latLng;
+    if (!latLng) return;
+    startPoiPlacement();
+    placeDraftAt(latLng);
+    showToast("Name the pin and tap Create to keep it as a POI");
+  });
 }

@@ -468,6 +468,46 @@ export function setPlacementIndicator(isPlacing) {
 }
 
 /**
+ * The temporary destination pin (a long-press drop, `route-target.js`): a dashed fuchsia target
+ * ring with a "B", unlike the solid blue dots of saved POIs and the orange B badge of a POI
+ * route. A marker, so it sits upright above the turning vector panes and stays put across
+ * Sat ↔ Map switches; taps go through it to the map. Only one exists at a time.
+ */
+const TEMPORARY_PIN_SIZE_PX = 34;
+let temporaryDestinationPin = null;
+
+/** Show the dropped pin at `destination` (`{ lat, lon, name }`), moving the one already shown. */
+export function showTemporaryDestinationPin(destination) {
+  if (!destination) return;
+  const latLng = [destination.lat, destination.lon];
+  if (temporaryDestinationPin) {
+    temporaryDestinationPin.setLatLng(latLng);
+    return;
+  }
+  temporaryDestinationPin = L.marker(latLng, {
+    icon: L.divIcon({
+      className: "",
+      html:
+        '<div class="temporary-destination-pin" title="' +
+        (destination.name || "Dropped Pin") +
+        ' (temporary)"><span>B</span></div>',
+      iconSize: [TEMPORARY_PIN_SIZE_PX, TEMPORARY_PIN_SIZE_PX],
+      iconAnchor: [TEMPORARY_PIN_SIZE_PX / 2, TEMPORARY_PIN_SIZE_PX / 2],
+    }),
+    zIndexOffset: 950,
+    interactive: false,
+    keyboard: false,
+  }).addTo(map);
+}
+
+/** Remove the dropped pin from the map. */
+export function hideTemporaryDestinationPin() {
+  if (!temporaryDestinationPin) return;
+  map.removeLayer(temporaryDestinationPin);
+  temporaryDestinationPin = null;
+}
+
+/**
  * Where `appState.userPosition` came from. `appState.userPosition` is the single
  * source of truth for the route/Cypher origin; `gps` and `manual` positions are
  * real and must never be overwritten by provisional ones (`default`, `map_center`).

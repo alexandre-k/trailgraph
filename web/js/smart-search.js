@@ -45,10 +45,11 @@ import {
   poiRecordsFromGraph,
 } from "./poi-keywords.js";
 import { hasRouteDestination, refreshDestinationRoute } from "./route-sync.js";
+import { MAP_CHANGING_EVENT } from "./route-target.js";
 
 const KEYWORD_LIMIT = 10;
-/** Fired (on `window`) when another map is about to replace the one on screen. */
-export const MAP_CHANGING_EVENT = "trailgraph:map-changing";
+/** Fired (on `window`) when another map is about to replace the one on screen (defined in `route-target.js`). */
+export { MAP_CHANGING_EVENT };
 const SEARCH_PLACEHOLDER_PREFIX = "Smart Search: ";
 const LOADING_PLACEHOLDER = SEARCH_PLACEHOLDER_PREFIX + "places on this map";
 const NO_PLACES_PLACEHOLDER = SEARCH_PLACEHOLDER_PREFIX + "no places on this map yet";

@@ -321,6 +321,21 @@
       <div id="placement-helper" class="hidden justify-center pointer-events-none" aria-live="polite">
         <span id="placement-helper-text" class="ios-glass-strong px-3.5 py-1.5 rounded-full border-amber-pin/60 font-label text-label-sm text-ink-primary text-center">Tap map to set your position • Tap Lock when done</span>
       </div>
+      <div id="route-card" class="hidden ios-glass self-start max-w-full rounded-2xl pl-3 pr-1 py-1 items-center gap-2" role="status" aria-live="polite" aria-label="Active route">
+        <span class="material-symbols-outlined shrink-0 text-[17px] text-accent-cyan" aria-hidden="true">directions_walk</span>
+        <span class="min-w-0 flex flex-col">
+          <span id="route-card-title" class="font-label text-label-sm text-ink-primary truncate"></span>
+          <span id="route-card-details" class="font-mono text-mono-sm ios-metric text-ink-secondary truncate"></span>
+        </span>
+        <button id="btn-route-save-poi" type="button" title="Keep this dropped pin as a POI on the map (name it in the Create POI card)" class="hidden ios-glass-btn shrink-0 px-2.5 py-1 font-label text-label-sm items-center gap-1">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">bookmark_add</span>
+          <span>Save POI</span>
+        </button>
+        <button id="btn-route-stop" type="button" title="Stop routing and remove the route (a dropped pin goes with it)" class="ios-glass-btn ios-glass-btn-danger shrink-0 px-2.5 py-1 font-label text-label-sm">
+          <span class="material-symbols-outlined text-[15px]" aria-hidden="true">stop_circle</span>
+          <span>Stop Route</span>
+        </button>
+      </div>
       <div id="edge-info-pill" class="hidden ios-glass self-start max-w-full rounded-2xl pl-3 pr-1 py-1 items-center gap-2" role="status" aria-live="polite" aria-label="Selected path">
         <span class="material-symbols-outlined text-[17px] text-amber-pin" aria-hidden="true">conversion_path</span>
         <span class="min-w-0 flex flex-col">

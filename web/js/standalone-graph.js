@@ -10,6 +10,9 @@
  *   the `All Grades` / `Step-free` filters. Like the backend, the position joins the nearest road
  *   that reaches the goal (other roads up to 12 m farther are also tried) by a straight connector
  *   weighted 2× as off-network walking.
+ * - `routeStandaloneToPoint`: the same route to arbitrary coordinates (a temporary dropped pin),
+ *   which leave the network the same way the origin joins it, like the backend's `to_lat`/`to_lon`
+ *   route. The pin lives in a copy of the graph for this one query: the graph is never changed.
  * - `buildStandaloneRouteJson`: the `/api/route`-shaped `{ network, all_nodes }` that `loadRoute`
  *   draws, so POI dots, tap targets and paths look and behave exactly as for a backend map.
  */
@@ -17,6 +20,7 @@
 import { applyPixelToGpsTransform } from "./coord-math.js";
 import { bridgeComponents, compactGraph, projectOntoPolyline, snapDeadEnds } from "./skeleton-graph.js";
 import { edgeMatchesPathFilter } from "./path-filter.js";
+import { TEMPORARY_DESTINATION_ID, TEMPORARY_DESTINATION_NAME } from "./route-target.js";
 
 const EARTH_RADIUS_M = 6371008.8;
 export const POI_SNAP_MAX_M = 120;
@@ -304,7 +308,8 @@ function shortestPathsFrom(graph, sourceId, filters) {
     if (settled.has(currentId)) continue;
     settled.add(currentId);
     for (const { edge, neighborId } of adjacency.get(currentId) || []) {
-      const candidate = currentDistance + edge.lengthM;
+      // `costM` weights off-network legs (a dropped pin's connector) above their length.
+      const candidate = currentDistance + (edge.costM ?? edge.lengthM);
       if (candidate < (distance.has(neighborId) ? distance.get(neighborId) : Infinity)) {
         distance.set(neighborId, candidate);
         viaEdge.set(neighborId, { edge, previousId: currentId });
@@ -387,6 +392,110 @@ export function routeStandaloneFromPosition(graph, userLatLng, goalId, filters =
       userLatLng: [userLatLng[0], userLatLng[1]],
       snapLatLng: best.snapLatLng,
       snapDistM: best.snapDistM,
+      nearestRoadM: nearestRoad ? nearestRoad.distanceM : null,
+    },
+  };
+}
+
+/** Ids of the nodes reachable from the walkable roads next to `latLng` under `filters`. */
+function nodesReachableFromRoadsNear(graph, latLng, filters) {
+  const point = graph.plane.toPlane(latLng);
+  const projections = [];
+  for (const edge of graph.edges) {
+    if (edge.type !== STANDALONE_EDGE_TYPES.PATH || !isEdgeAllowed(edge, filters)) continue;
+    projections.push({ edge, distanceM: projectOntoPolyline(point, edge.polyline.map(graph.plane.toPlane)).distance });
+  }
+  if (!projections.length) return new Set();
+  const nearestM = Math.min(...projections.map((projection) => projection.distanceM));
+  const reachable = new Set();
+  for (const { edge, distanceM } of projections) {
+    if (distanceM > nearestM + ORIGIN_ENTRY_SLACK_M || reachable.has(edge.from)) continue;
+    for (const nodeId of shortestPathsFrom(graph, edge.from, filters).distance.keys()) reachable.add(nodeId);
+  }
+  return reachable;
+}
+
+/**
+ * Route from `userLatLng` to the arbitrary point `destinationLatLng` (a temporary dropped pin),
+ * the standalone twin of the backend's `GET /api/route?to_lat=…&to_lon=…`. The pin leaves the
+ * network where it is nearest to a road reachable from the user (other such roads up to 12 m
+ * farther are also tried), by a straight connector weighted 2× as off-network walking. The pin,
+ * its road exit points and the split road pieces live in a copy of the graph for this query only.
+ * Returns what `routeStandaloneFromPosition` returns (`totalDist` is the real walking distance)
+ * plus `destinationSnap: { destinationLatLng, snapLatLng, snapDistM, nearestRoadM }`, or `{ error }`.
+ */
+export function routeStandaloneToPoint(graph, userLatLng, destinationLatLng, filters = {}) {
+  const [destinationLat, destinationLon] = destinationLatLng || [];
+  if (!Number.isFinite(destinationLat) || !Number.isFinite(destinationLon)) return { error: "invalid destination" };
+  const reachableFromUser = nodesReachableFromRoadsNear(graph, userLatLng, filters);
+  const nearestRoad = nearestEdgeProjection(graph, destinationLatLng, (edge) => edge.type === STANDALONE_EDGE_TYPES.PATH);
+  const destinationPoint = graph.plane.toPlane(destinationLatLng);
+  const exits = [];
+  for (const edge of graph.edges) {
+    if (edge.type !== STANDALONE_EDGE_TYPES.PATH || !isEdgeAllowed(edge, filters)) continue;
+    if (!reachableFromUser.has(edge.from) && !reachableFromUser.has(edge.to)) continue;
+    exits.push({ edge, projection: projectOntoPolyline(destinationPoint, edge.polyline.map(graph.plane.toPlane)) });
+  }
+  if (!exits.length) return { error: "no walkable path reachable from your position runs near the dropped pin" };
+  const nearestExitM = Math.min(...exits.map((exit) => exit.projection.distance));
+
+  const routingGraph = { ...graph, nodes: new Map(graph.nodes), edges: graph.edges.slice() };
+  routingGraph.nodes.set(TEMPORARY_DESTINATION_ID, {
+    id: TEMPORARY_DESTINATION_ID,
+    label: "TemporaryDestination",
+    name: TEMPORARY_DESTINATION_NAME,
+    temporary: true,
+    lat: destinationLat,
+    lon: destinationLon,
+  });
+  const exitPoints = [];
+  for (const { edge, projection } of exits) {
+    if (projection.distance > nearestExitM + ORIGIN_ENTRY_SLACK_M) continue;
+    const exitIndex = exitPoints.length;
+    const exitId = TEMPORARY_DESTINATION_ID + "-snap-" + exitIndex;
+    const snapLatLng = graph.plane.toLatLng(projection.point);
+    exitPoints.push({ snapLatLng, snapDistM: projection.distance });
+    routingGraph.nodes.set(exitId, { id: exitId, label: "Junction", lat: snapLatLng[0], lon: snapLatLng[1] });
+    // The road's two pieces up to the exit point (the user may also join them, so a pin on the
+    // user's own road is reached along it), and the straight leg off the road to the pin.
+    const head = edge.polyline.slice(0, projection.segmentIndex + 1).concat([snapLatLng]);
+    const tail = [snapLatLng].concat(edge.polyline.slice(projection.segmentIndex + 1));
+    routingGraph.edges.push(
+      { ...edge, id: exitId + "-head", to: exitId, polyline: head, lengthM: polylineMeters(head) },
+      { ...edge, id: exitId + "-tail", from: exitId, polyline: tail, lengthM: polylineMeters(tail) },
+      {
+        id: exitId + "-connector",
+        type: STANDALONE_EDGE_TYPES.SNAPPED_TO,
+        kind: "destination_connector",
+        from: exitId,
+        to: TEMPORARY_DESTINATION_ID,
+        polyline: [snapLatLng, [destinationLat, destinationLon]],
+        lengthM: projection.distance,
+        costM: Math.max(OFF_NETWORK_WEIGHT * projection.distance, 0.1),
+      },
+    );
+  }
+
+  const route = routeStandaloneFromPosition(routingGraph, userLatLng, TEMPORARY_DESTINATION_ID, filters);
+  if (route.error) return { error: route.error.replace(TEMPORARY_DESTINATION_NAME, "the dropped pin") };
+  // The route ends exit point → pin (an exit point on the pin itself leaves no separate vertex).
+  const coordinates = route.coordinates;
+  const lastCoordinate = coordinates[coordinates.length - 1];
+  const exitCoordinate = coordinates.length >= 2 ? coordinates[coordinates.length - 2] : lastCoordinate;
+  let usedExit = exitPoints[0];
+  for (const exitPoint of exitPoints) {
+    if (haversineMeters(exitPoint.snapLatLng, exitCoordinate) < haversineMeters(usedExit.snapLatLng, exitCoordinate)) {
+      usedExit = exitPoint;
+    }
+  }
+  return {
+    ...route,
+    totalDist: polylineMeters(coordinates),
+    endLabel: TEMPORARY_DESTINATION_NAME,
+    destinationSnap: {
+      destinationLatLng: [destinationLat, destinationLon],
+      snapLatLng: usedExit.snapLatLng,
+      snapDistM: usedExit.snapDistM,
       nearestRoadM: nearestRoad ? nearestRoad.distanceM : null,
     },
   };

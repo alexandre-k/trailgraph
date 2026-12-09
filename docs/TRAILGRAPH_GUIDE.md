@@ -987,6 +987,26 @@ Your GPS position is almost never on a path. `route_with_options` (`src/graph/ro
 
 > **Under the Hood.** The weighted route is available three ways: `GET /api/route?scenario=…&lat=…&lon=…&to=…`, the Cypher procedure `CALL trailgraph.route_from_gps($user_lat, $user_lon, "<goal>")` (which keeps `trailgraph.rl` strictly read-only), and on the phone `routeStandaloneFromPosition`. `to` resolves by node id, exact `name` / `name_en`, or substring. `web/js/route-sync.js` re-runs the route as the user moves (debounced), so the line always starts at the puck.
 
+### 19.4 Going anywhere: dropped pins and Stop Route
+
+Not every destination is a saved place. A **long-press** on an empty spot of the map (a right-click with a mouse) drops a **temporary destination pin**, "Dropped Pin", and routes to it at once. Routing to it is the origin problem of §19.3 run at the other end. The pin is projected perpendicularly (§18.1) onto the roads that the origin's own nearby roads can reach, the same rules choose its exits (the nearest one plus any within 12 m of it, at most 6), and the leg from each exit point to the pin is a temporary `DESTINATION_CONNECTOR` edge weighted ×2. With $\mathbf{u}$ the user, $\mathbf{e}_o$ the road entry, $\mathbf{e}_d$ the road exit and $\mathbf{q}$ the pin, Dijkstra minimises
+
+$$
+C = 2\,\|\mathbf{u} - \mathbf{e}_o\| + L_{\text{network}}(\mathbf{e}_o \to \mathbf{e}_d) + 2\,\|\mathbf{e}_d - \mathbf{q}\|,
+$$
+
+while the distance shown is the unweighted walk, $\|\mathbf{u} - \mathbf{e}_o\| + L + \|\mathbf{e}_d - \mathbf{q}\|$. The weight only decides where to join and leave the paths. Restricting the exits to roads reachable from the origin mirrors §19.3: a pin beside a stray fragment leaves from the nearest road you can actually walk to, and the reply's `nearest_road_m` still says how close the stray road was.
+
+One case needs care. When you and the pin are on the same road, the plain construction would walk to the road's end and back. The pieces of the road leading up to each exit point are therefore themselves offered to the origin as entries, so a pin 90 m along your own road is 90 m away (tested in `routing.rs`).
+
+Nothing about the pin is stored. On the server it is the virtual node `temp-dest`, living for one `GET /api/route?…&to_lat=…&to_lon=…` request: no `:POI` node, no `:SNAPPED_TO` edge, nothing in the export (`tests/api_integration.rs` compares the map detail, the export and the POI count before and after). On the phone, `routeStandaloneToPoint` builds the same graph pieces in a copy of the graph, and the pin is never added to the map's nodes, so it never becomes a POI dot or a Smart Search keyword.
+
+In the **Map** view (§9) a tap lands on a pixel of the original photo, not on the ground. The pin takes the GPS position of that pixel through the scan's own model, inverted exactly (`pixelToModelledGps`). A pixel off the photo, or one where the model has no ground (beyond the base homography's horizon, or where the Newton inversion fails), is refused with a short notice. The affine fallback that lets the view draw past the horizon is deliberately not used for a pin.
+
+The lifecycle is deliberately simple: **there is one route target at a time**. A new pin replaces the old one. Choosing a saved place, a Smart Search hit, a Cypher row or a path's *Route* replaces the pin. **Stop Route**, the red button on the route card shown whenever a route is drawn, ends whatever route is on screen: the destination is forgotten, the queued refresh is cancelled, and a reply already in flight is dropped when it arrives (each request carries an id that must still be the latest). The pin goes with it. Opening another map does the same (`MAP_CHANGING_EVENT`). To keep a spot, *Save POI* on the route card hands the pin to the Create POI card; only *Create* writes it to RelateDB, and the route then continues to the new, permanent place.
+
+> **Under the Hood.** The target and its lifecycle are a small pure module (`web/js/route-target.js`, `createRouteSession`), unit-tested with fake timers; `route-sync.js` draws it. The finger's long-press is detected from pointer events (`web/js/long-press.js`: one finger held 550 ms within 10 px), because browsers disagree on whether a held touch is a `contextmenu`. A long-press within a POI's 22 px hit circle or 6 px of a drawn path line drops nothing. The 22 px radius that selects a path by *tap* would leave almost no free spot on a dense town map at overview zoom, and a pin dropped just beside a path snaps onto it anyway.
+
 ## 20. Smart Search and the results table
 
 ### 20.1 Keywords from the map's own places
@@ -1023,7 +1043,7 @@ Every results row that names something on the map can be touched (`resolveCypher
 
 ### 20.3 What is drawn on top of what
 
-Vector layers sit in their own panes inside the rotating pane, bottom to top: the trail network (z 400) < the selected path (410) < the route to the destination (420) < POI dots and their tap targets (430) < Cypher result points (450) < markers (600: A / B badges, the puck). The route therefore always lies *on* the paths it follows, even after they are redrawn, and never hides a place.
+Vector layers sit in their own panes inside the rotating pane, bottom to top: the trail network (z 400) < the selected path (410) < the route to the destination (420) < POI dots and their tap targets (430) < Cypher result points (450) < markers (600: A / B badges, the dropped pin, the puck). A route to a dropped pin ends in a dashed fuchsia leg from the path to the pin, and the pin itself (a dashed, slowly turning fuchsia ring around a B) stands in for the orange B badge. The route therefore always lies *on* the paths it follows, even after they are redrawn, and never hides a place.
 
 \newpage
 
@@ -1186,6 +1206,7 @@ Every number in this guide comes from code that runs. The main checks:
 | ski runs, lifts and badges on Hakuba | `tests/ski_map.rs` |
 | upload, History, Cypher, routing, background jobs, sharing end to end | `tests/api_integration.rs` |
 | VLM JSON repair and 25-POI routing on a real board | `tests/funabashi_poi_routing.rs` |
+| a dropped pin is reached along the user's own road, leaves from a reachable road, and is never stored | `temporary_destination_*` in `src/graph/routing.rs`; `temporary_destination_route_leaves_the_stored_map_untouched` (`tests/api_integration.rs`); `web/js/test/temporary-destination.test.js`, `web/js/test/long-press.test.js` |
 | photo, paths and markers stay aligned at every bearing and mid-gesture | `scripts/verify-rotated-map.mjs`, `scripts/verify-map-interactions.mjs` (Firefox over WebDriver BiDi) |
 | the standalone pipeline on the phone matches the server | `web/js/test/standalone-map.test.js`, `scripts/verify-standalone-scan.mjs` |
 | POI keywords, scan jobs, GPS heading, path filters, … | `npm test` (`web/js/test/*.test.js`) |

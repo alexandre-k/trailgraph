@@ -28,7 +28,8 @@ pub use types_and_helpers::{
 };
 #[allow(unused_imports)]
 pub use routing::{
-    is_route_from_gps_procedure_call, route, route_from_gps_cypher, route_with_options, route_with_path_filter,
+    is_route_from_gps_procedure_call, route, route_from_gps_cypher, route_to_point, route_with_options, route_with_path_filter,
+    DESTINATION_CONNECTOR_EDGE_TYPE, TEMPORARY_DESTINATION_NAME, TEMPORARY_DESTINATION_NODE_ID,
 };
 #[allow(unused_imports)]
 pub use proximity::{

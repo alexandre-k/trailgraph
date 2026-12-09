@@ -282,10 +282,54 @@ async fn route_handler(
     let path_filter = query
         .get("path_filter")
         .and_then(|text| graph::PathFilter::from_json_text(text));
+    // A temporary destination (dropped pin): `to_lat` + `to_lon` instead of `to`. It is routed
+    // to in this request only and never stored.
+    let destination_point = match (query.get("to_lat"), query.get("to_lon")) {
+        (None, None) => None,
+        (Some(latitude_text), Some(longitude_text)) => {
+            match (latitude_text.trim().parse::<f64>(), longitude_text.trim().parse::<f64>()) {
+                (Ok(destination_latitude), Ok(destination_longitude)) => {
+                    Some((destination_latitude, destination_longitude))
+                }
+                _ => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "to_lat and to_lon must be numbers".to_string(),
+                    )
+                }
+            }
+        }
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "a temporary destination needs both to_lat and to_lon".to_string(),
+            )
+        }
+    };
+    if destination_point.is_some() && destination_id.is_some() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "give either to (a graph node) or to_lat/to_lon (a temporary destination), not both"
+                .to_string(),
+        );
+    }
 
     let database = app_state.database.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        graph::route_with_path_filter(
+    let result = tokio::task::spawn_blocking(move || match destination_point {
+        Some((destination_latitude, destination_longitude)) => graph::route_to_point(
+            &database,
+            &scenario,
+            latitude,
+            longitude,
+            require_step_free,
+            max_difficulty.as_deref(),
+            path_filter.as_ref(),
+            destination_latitude,
+            destination_longitude,
+            origin_id.as_deref(),
+        )
+        .map_err(|message| (StatusCode::BAD_REQUEST, message)),
+        None => graph::route_with_path_filter(
             &database,
             &scenario,
             latitude,
@@ -296,12 +340,13 @@ async fn route_handler(
             destination_id.as_deref(),
             origin_id.as_deref(),
         )
+        .map_err(|message| (StatusCode::NOT_FOUND, message)),
     })
     .await;
 
     match result {
         Ok(Ok(json_body)) => Json(json_body).into_response(),
-        Ok(Err(message)) => error_response(StatusCode::NOT_FOUND, message),
+        Ok(Err((status, message))) => error_response(status, message),
         Err(join_error) => error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("route task: {join_error}"),

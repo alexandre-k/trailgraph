@@ -296,8 +296,61 @@ fn gps_snap_node_id(entry_index: usize) -> String {
     format!("{GPS_SNAP_NODE_PREFIX}-{entry_index}")
 }
 
+/// Id of the virtual goal node standing for a temporary destination (a dropped pin) during a
+/// route query. It lives only in the query: nothing is written to the database.
+pub const TEMPORARY_DESTINATION_NODE_ID: &str = "temp-dest";
+/// Display name of the temporary destination in route results.
+pub const TEMPORARY_DESTINATION_NAME: &str = "Dropped Pin";
+/// Prefix for the virtual junctions where a road polyline is left for the temporary destination.
+const DESTINATION_SNAP_NODE_PREFIX: &str = "temp-dest-snap";
+/// Relationship type / kind of the straight off-network leg from a road exit point to the
+/// temporary destination.
+pub const DESTINATION_CONNECTOR_EDGE_TYPE: &str = "DESTINATION_CONNECTOR";
+const DESTINATION_CONNECTOR_EDGE_KIND: &str = "destination_connector";
+
+fn destination_snap_node_id(entry_index: usize) -> String {
+    format!("{DESTINATION_SNAP_NODE_PREFIX}-{entry_index}")
+}
+
 fn is_virtual_route_node(node_id: &str) -> bool {
-    node_id == USER_ORIGIN_NODE_ID || node_id.starts_with(GPS_SNAP_NODE_PREFIX)
+    node_id == USER_ORIGIN_NODE_ID
+        || node_id.starts_with(GPS_SNAP_NODE_PREFIX)
+        || node_id == TEMPORARY_DESTINATION_NODE_ID
+        || node_id.starts_with(DESTINATION_SNAP_NODE_PREFIX)
+}
+
+/// Where a route query ends.
+#[derive(Clone, Copy, Debug)]
+enum RouteDestination<'a> {
+    /// A graph node named by id or name (`None`: the map's goal, else its first visible node).
+    Node(Option<&'a str>),
+    /// Arbitrary coordinates (a temporary dropped pin), joined to the network by perpendicular
+    /// projection like the GPS origin and never stored.
+    Point { latitude: f64, longitude: f64 },
+}
+
+/// Nodes reachable from `start_ids` along `adjacency` (directed).
+fn compute_forward_reachable(
+    adjacency: &HashMap<String, Vec<(String, usize, f64)>>,
+    start_ids: impl Iterator<Item = String>,
+) -> HashSet<String> {
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    for start_id in start_ids {
+        if visited.insert(start_id.clone()) {
+            queue.push_back(start_id);
+        }
+    }
+    while let Some(current) = queue.pop_front() {
+        if let Some(neighbors) = adjacency.get(&current) {
+            for (next_id, _, _) in neighbors {
+                if visited.insert(next_id.clone()) {
+                    queue.push_back(next_id.clone());
+                }
+            }
+        }
+    }
+    visited
 }
 
 fn connector_weight(distance_meters: f64) -> f64 {
@@ -429,6 +482,76 @@ pub fn route_with_path_filter(
     max_difficulty: Option<&str>,
     path_filter: Option<&PathFilter>,
     destination_id: Option<&str>,
+    origin_id: Option<&str>,
+) -> GraphResult<JsonValue> {
+    route_to_destination(
+        database,
+        scenario,
+        latitude,
+        longitude,
+        require_step_free,
+        max_difficulty,
+        path_filter,
+        RouteDestination::Node(destination_id),
+        origin_id,
+    )
+}
+
+/// Route from `(latitude, longitude)` (or `origin_id`) to the arbitrary point
+/// `(destination_latitude, destination_longitude)`: a temporary destination that is never stored.
+/// The point joins the nearest roads reachable from the origin (others up to
+/// `ORIGIN_ENTRY_SLACK_METERS` farther too, at most `ORIGIN_ENTRY_CANDIDATE_LIMIT`) by a straight
+/// `DESTINATION_CONNECTOR` leg weighted `OFF_NETWORK_WEIGHT_FACTOR`×, exactly as the GPS origin
+/// does. The result adds `destination_snap` (`dest_lat`, `dest_lon`, `nearest_road_m`, and once a
+/// route is found `snap_lat`, `snap_lon`, `snap_dist_m`).
+#[allow(clippy::too_many_arguments)]
+pub fn route_to_point(
+    database: &Database,
+    scenario: &str,
+    latitude: f64,
+    longitude: f64,
+    require_step_free: Option<bool>,
+    max_difficulty: Option<&str>,
+    path_filter: Option<&PathFilter>,
+    destination_latitude: f64,
+    destination_longitude: f64,
+    origin_id: Option<&str>,
+) -> GraphResult<JsonValue> {
+    if !destination_latitude.is_finite()
+        || !destination_longitude.is_finite()
+        || destination_latitude.abs() > 90.0
+        || destination_longitude.abs() > 180.0
+    {
+        return Err(format!(
+            "invalid destination coordinates {destination_latitude}, {destination_longitude}"
+        ));
+    }
+    route_to_destination(
+        database,
+        scenario,
+        latitude,
+        longitude,
+        require_step_free,
+        max_difficulty,
+        path_filter,
+        RouteDestination::Point {
+            latitude: destination_latitude,
+            longitude: destination_longitude,
+        },
+        origin_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_to_destination(
+    database: &Database,
+    scenario: &str,
+    latitude: f64,
+    longitude: f64,
+    require_step_free: Option<bool>,
+    max_difficulty: Option<&str>,
+    path_filter: Option<&PathFilter>,
+    destination: RouteDestination<'_>,
     origin_id: Option<&str>,
 ) -> GraphResult<JsonValue> {
     let mut connection = database.connect().map_err(to_error_string)?;
@@ -589,9 +712,185 @@ pub fn route_with_path_filter(
         }
     }
 
-    let explicit_goal_id = destination_id.and_then(|destination| {
-        resolve_node_identifier(&all_nodes, destination).or_else(|| Some(destination.to_string()))
-    });
+    // Per network edge (virtual edges appended below get their entries too).
+    let mut edge_polylines: Vec<Vec<[f64; 2]>> = network
+        .iter()
+        .map(|edge| {
+            edge["polyline"]
+                .as_array()
+                .map(|pairs| {
+                    pairs
+                        .iter()
+                        .filter_map(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut edge_bidirectional_flags: Vec<bool> = network
+        .iter()
+        .map(|edge| {
+            let from_id = edge["from"].as_str().unwrap_or("").to_string();
+            let to_id = edge["to"].as_str().unwrap_or("").to_string();
+            edge["bidirectional"].as_bool().unwrap_or(false)
+                || directed_edge_pairs.contains(&(to_id, from_id))
+        })
+        .collect();
+
+    let mut virtual_nodes: Vec<JsonValue> = Vec::new();
+
+    let explicit_goal_id = match destination {
+        RouteDestination::Node(destination_id) => destination_id.and_then(|destination| {
+            resolve_node_identifier(&all_nodes, destination).or_else(|| Some(destination.to_string()))
+        }),
+        RouteDestination::Point {
+            latitude: destination_latitude,
+            longitude: destination_longitude,
+        } => {
+            // Roads the origin can get onto: from an explicit origin node, else from the roads
+            // next to the user's position (the same candidates the origin may join).
+            let origin_start_ids: Vec<String> = match origin_id {
+                Some(origin) => vec![
+                    resolve_node_identifier(&all_nodes, origin).unwrap_or_else(|| origin.to_string())
+                ],
+                None => collect_origin_entries(
+                    latitude,
+                    longitude,
+                    routable_edge_indices
+                        .iter()
+                        .map(|&edge_index| (edge_index, edge_polylines[edge_index].as_slice())),
+                )
+                .iter()
+                .flat_map(|entry| {
+                    let edge = &network[entry.candidate_index];
+                    let mut starts = vec![edge["to"].as_str().unwrap_or("").to_string()];
+                    if edge_bidirectional_flags[entry.candidate_index] {
+                        starts.push(edge["from"].as_str().unwrap_or("").to_string());
+                    }
+                    starts
+                })
+                .collect(),
+            };
+            let reachable_from_origin =
+                compute_forward_reachable(&adjacency, origin_start_ids.into_iter());
+            let edge_reached_from_origin = |edge_index: usize| {
+                let edge = &network[edge_index];
+                let from_id = edge["from"].as_str().unwrap_or("");
+                let to_id = edge["to"].as_str().unwrap_or("");
+                reachable_from_origin.is_empty()
+                    || reachable_from_origin.contains(from_id)
+                    || (edge_bidirectional_flags[edge_index] && reachable_from_origin.contains(to_id))
+            };
+            let nearest_road_m = nearest_polyline_distance_meters(
+                destination_latitude,
+                destination_longitude,
+                routable_edge_indices
+                    .iter()
+                    .map(|&edge_index| edge_polylines[edge_index].as_slice()),
+            );
+            let destination_entries = collect_origin_entries(
+                destination_latitude,
+                destination_longitude,
+                routable_edge_indices
+                    .iter()
+                    .copied()
+                    .filter(|&edge_index| edge_reached_from_origin(edge_index))
+                    .map(|edge_index| (edge_index, edge_polylines[edge_index].as_slice())),
+            );
+            let destination_node_id = TEMPORARY_DESTINATION_NODE_ID.to_string();
+            for (entry_index, entry) in destination_entries.iter().enumerate() {
+                let base_edge = network[entry.candidate_index].clone();
+                let from_id = base_edge["from"].as_str().unwrap_or("").to_string();
+                let to_id = base_edge["to"].as_str().unwrap_or("").to_string();
+                let weight_multiplier = if base_edge["bridged"].as_bool() == Some(true) {
+                    1.35
+                } else {
+                    1.0
+                };
+                let snap_id = destination_snap_node_id(entry_index);
+                virtual_nodes.push(json!({
+                    "id": snap_id,
+                    "name": "Road Exit Point",
+                    "kind": "junction",
+                    "category": "junction",
+                    "lat": entry.snap_point[0],
+                    "lon": entry.snap_point[1],
+                    "goal": false,
+                    "hidden": true,
+                    "label": "Junction",
+                }));
+                // Walking the edge forward passes the exit point coming from its start; a
+                // two-way edge is also left coming from its end.
+                let mut arriving_sub_edges = vec![(from_id, entry.toward_start.clone())];
+                if edge_bidirectional_flags[entry.candidate_index] {
+                    arriving_sub_edges.push((to_id, entry.toward_end.clone()));
+                }
+                for (source_id, snap_outward_polyline) in arriving_sub_edges {
+                    let mut sub_polyline = snap_outward_polyline;
+                    sub_polyline.reverse();
+                    let sub_distance_m = polyline_length_meters(&sub_polyline).max(0.5);
+                    let sub_edge_index = network.len();
+                    let mut sub_edge = base_edge.clone();
+                    sub_edge["from"] = json!(source_id);
+                    sub_edge["to"] = json!(snap_id);
+                    sub_edge["polyline"] = json!(sub_polyline);
+                    sub_edge["dist_m"] = json!(sub_distance_m.round() as i64);
+                    network.push(sub_edge);
+                    // The origin may join these partial edges too, so a pin on the user's own
+                    // road is reached along it without a detour to the road's end.
+                    routable_edge_indices.push(sub_edge_index);
+                    edge_polylines.push(sub_polyline);
+                    edge_bidirectional_flags.push(false);
+                    adjacency.entry(source_id).or_default().push((
+                        snap_id.clone(),
+                        sub_edge_index,
+                        sub_distance_m * weight_multiplier,
+                    ));
+                }
+                let connector_index = network.len();
+                network.push(json!({
+                    "type": DESTINATION_CONNECTOR_EDGE_TYPE,
+                    "from": snap_id,
+                    "to": destination_node_id,
+                    "polyline": [entry.snap_point, [destination_latitude, destination_longitude]],
+                    "dist_m": entry.distance_meters.round() as i64,
+                    "kind": DESTINATION_CONNECTOR_EDGE_KIND,
+                    "difficulty": "easy",
+                    "step_free": true,
+                    "source": "destination_snap",
+                    "color": JsonValue::Null,
+                    "bridged": false,
+                    "bidirectional": false,
+                }));
+                edge_polylines.push(vec![entry.snap_point, [destination_latitude, destination_longitude]]);
+                edge_bidirectional_flags.push(false);
+                adjacency.entry(snap_id.clone()).or_default().push((
+                    destination_node_id.clone(),
+                    connector_index,
+                    connector_weight(entry.distance_meters),
+                ));
+            }
+            virtual_nodes.push(json!({
+                "id": destination_node_id,
+                "name": TEMPORARY_DESTINATION_NAME,
+                "kind": "temporary_destination",
+                "category": "temporary_destination",
+                "lat": destination_latitude,
+                "lon": destination_longitude,
+                "goal": true,
+                "hidden": false,
+                "temporary": true,
+                "label": "TemporaryDestination",
+            }));
+            result["destination_snap"] = json!({
+                "dest_lat": destination_latitude,
+                "dest_lon": destination_longitude,
+                "nearest_road_m": nearest_road_m.map(|meters| (meters * 10.0).round() / 10.0),
+                "entry_candidates": destination_entries.len(),
+            });
+            Some(destination_node_id)
+        }
+    };
 
     let mut goal_id = if let Some(resolved_goal) = explicit_goal_id.clone() {
         resolved_goal
@@ -608,35 +907,10 @@ pub fn route_with_path_filter(
             .unwrap_or_default()
     };
 
-    let mut virtual_nodes: Vec<JsonValue> = Vec::new();
-
     let start_id = if let Some(origin) = origin_id {
         resolve_node_identifier(&all_nodes, origin).unwrap_or_else(|| origin.to_string())
     } else {
         let reachable_to_goal = compute_reverse_reachable(&adjacency, &goal_id);
-        let edge_polylines: Vec<Vec<[f64; 2]>> = network
-            .iter()
-            .map(|edge| {
-                edge["polyline"]
-                    .as_array()
-                    .map(|pairs| {
-                        pairs
-                            .iter()
-                            .filter_map(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            })
-            .collect();
-        let edge_bidirectional_flags: Vec<bool> = network
-            .iter()
-            .map(|edge| {
-                let from_id = edge["from"].as_str().unwrap_or("").to_string();
-                let to_id = edge["to"].as_str().unwrap_or("").to_string();
-                edge["bidirectional"].as_bool().unwrap_or(false)
-                    || directed_edge_pairs.contains(&(to_id, from_id))
-            })
-            .collect();
         let edge_reaches_goal_flags: Vec<bool> = network
             .iter()
             .enumerate()
@@ -876,6 +1150,15 @@ pub fn route_with_path_filter(
                 origin_snap.insert("snap_dist_m".into(), json!(connector_m));
             }
         }
+        if edge["type"].as_str() == Some(DESTINATION_CONNECTOR_EDGE_TYPE) {
+            let connector_m = edge["dist_m"].as_f64().unwrap_or(0.0);
+            let exit_point = edge["polyline"][0].clone();
+            if let Some(destination_snap) = result["destination_snap"].as_object_mut() {
+                destination_snap.insert("snap_lat".into(), exit_point[0].clone());
+                destination_snap.insert("snap_lon".into(), exit_point[1].clone());
+                destination_snap.insert("snap_dist_m".into(), json!(connector_m));
+            }
+        }
         path_edges.push(edge.clone());
     }
 
@@ -891,7 +1174,10 @@ pub fn route_with_path_filter(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or(&goal_id);
     let escaped_goal_name = goal_display_name.replace('\\', "\\\\").replace('"', "\\\"");
-    let cypher_query = if origin_id.is_none() {
+    let cypher_query = if matches!(destination, RouteDestination::Point { .. }) {
+        // A dropped pin is no graph node, so no Cypher reproduces the route: keep the node query.
+        nodes_query
+    } else if origin_id.is_none() {
         format!("CALL trailgraph.route_from_gps($user_lat, $user_lon, \"{escaped_goal_name}\")")
     } else {
         format!(
@@ -1887,6 +2173,67 @@ mod tests {
         // The network still lists every edge, with its path type, for the client to draw.
         assert_eq!(filtered["network"], unfiltered["network"]);
         assert!(filtered["network"].as_array().unwrap().iter().all(|edge| edge["path_type"].is_string()));
+    }
+
+    fn route_to_pin(database: &Database, user: (f64, f64), pin: (f64, f64)) -> JsonValue {
+        route_to_point(database, TEST_MAP_ID, user.0, user.1, None, None, None, pin.0, pin.1, None)
+            .expect("route_to_point")
+    }
+
+    fn count_stored_nodes(database: &Database) -> usize {
+        let mut connection = database.connect().expect("connect");
+        query_rows(&mut connection, "MATCH (n) RETURN n.id AS id").expect("count nodes").len()
+    }
+
+    #[test]
+    fn temporary_destination_on_the_users_road_is_reached_along_it() {
+        let database = seed_two_component_map();
+        let stored_before = count_stored_nodes(&database);
+        let (pin_lat, pin_lon) = (35.00003, 139.0015);
+
+        let route = route_to_pin(&database, (35.00002, 139.0005), (pin_lat, pin_lon));
+        let edges = route["edges"].as_array().unwrap();
+        assert_eq!(edges.first().unwrap()["type"], GPS_CONNECTOR_EDGE_TYPE);
+        let last_edge = edges.last().unwrap();
+        assert_eq!(last_edge["type"], DESTINATION_CONNECTOR_EDGE_TYPE);
+        assert_eq!(last_edge["polyline"][1][0].as_f64().unwrap(), pin_lat);
+        assert_eq!(last_edge["polyline"][1][1].as_f64().unwrap(), pin_lon);
+        let exit_lon = last_edge["polyline"][0][1].as_f64().unwrap();
+        assert!((exit_lon - pin_lon).abs() < 1e-6, "left the road at the pin's perpendicular foot");
+        // 0.001° of longitude at 35° N is 91 m; the two snaps add about 5 m.
+        let total_m = route["total_m"].as_i64().unwrap();
+        assert!((90..=100).contains(&total_m), "no detour to the road's end: {total_m}");
+        assert_eq!(route["goal_id"], TEMPORARY_DESTINATION_NODE_ID);
+        let goal_node = route["nodes"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(goal_node["name"], TEMPORARY_DESTINATION_NAME);
+        assert_eq!(goal_node["temporary"], true);
+        let destination_snap = &route["destination_snap"];
+        assert!(destination_snap["snap_dist_m"].as_f64().unwrap() <= 4.0);
+        assert!((destination_snap["snap_lon"].as_f64().unwrap() - pin_lon).abs() < 1e-6);
+        assert_eq!(count_stored_nodes(&database), stored_before, "nothing is written to the graph");
+    }
+
+    #[test]
+    fn temporary_destination_joins_a_road_reachable_from_the_user() {
+        let database = seed_two_component_map();
+        // ~5.5 m from the stray k-road, ~105 m from the user's road.
+        let route = route_to_pin(&database, (35.00002, 139.0005), (35.00095, 139.001));
+        let last_edge = route["edges"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last_edge["type"], DESTINATION_CONNECTOR_EDGE_TYPE);
+        let exit_lat = last_edge["polyline"][0][0].as_f64().unwrap();
+        assert!((exit_lat - 35.0).abs() < 1e-6, "leaves the user's road, not the stray one");
+        let nearest_road_m = route["destination_snap"]["nearest_road_m"].as_f64().unwrap();
+        assert!((4.0..7.0).contains(&nearest_road_m), "{nearest_road_m}");
+        let snap_m = route["destination_snap"]["snap_dist_m"].as_f64().unwrap();
+        assert!((100.0..110.0).contains(&snap_m), "{snap_m}");
+    }
+
+    #[test]
+    fn temporary_destination_rejects_invalid_coordinates() {
+        let database = seed_two_component_map();
+        for (latitude, longitude) in [(f64::NAN, 139.0), (95.0, 139.0), (35.0, 181.0)] {
+            assert!(route_to_point(&database, TEST_MAP_ID, 35.0, 139.0, None, None, None, latitude, longitude, None).is_err());
+        }
     }
 
     #[test]

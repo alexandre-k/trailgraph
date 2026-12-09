@@ -543,3 +543,57 @@ path.poi-tap-pulse {
   border: 2px solid #22d3ee;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.45);
 }
+
+/*
+ * Temporary destination pin (a long-press drop, never stored): a dashed fuchsia target ring with
+ * a "B", set apart from the solid blue POI dots and the orange B badge of a saved POI's route.
+ * The ring turns slowly so it reads as provisional.
+ */
+.temporary-destination-pin {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.temporary-destination-pin::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 2.5px dashed #e879f9;
+  background: rgba(232, 121, 249, 0.16);
+  box-shadow: 0 0 12px rgba(232, 121, 249, 0.6);
+  animation: trailgraph-temporary-pin-spin 9s linear infinite;
+}
+
+.temporary-destination-pin span {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #c026d3;
+  border: 2px solid #ffffff;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 1;
+}
+
+@keyframes trailgraph-temporary-pin-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .temporary-destination-pin::before {
+    animation: none;
+  }
+}
