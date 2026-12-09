@@ -160,11 +160,63 @@ export const INK_BAND_PARAMS = Object.freeze({
   thickAreaFactor: 2.2,
   minExtentFraction: 1 / 30,
   labelLightnessDrop: 25,
+  // White roads between cream blocks (`src/band.rs` `BandParams`, same values): on a board
+  // photo they are barely lighter than the blocks but clearly less coloured.
+  whitenessChromaWeight: 1.5,
+  minWhitenessContrast: 4,
+  maxWhiteRoadChroma: 8,
+  minWhiteRoadChromaDrop: 2,
+  minWhiteRoadReferenceChroma: 5.5,
+  whitenessReferenceMaxChroma: 12,
+  whitenessReferenceLightnessDrop: 8,
 });
 
 /**
+ * White-road ink, as `band.rs` finds it: near-neutral pixels whose whiteness `L* − k·C*` stands
+ * at least `minWhitenessContrast` above the local mean of light, low-chroma pixels (paper,
+ * blocks, roads; not text, buildings or coloured fills), where that local reference is tinted
+ * (cream blocks) and the pixel is clearly less coloured than it. On near-neutral paper the
+ * reference is untinted and nothing is found, so plain paper beside text never counts.
+ */
+export function findWhiteRoadInk(labPlanes, paperLightness, width, height, window, params = INK_BAND_PARAMS) {
+  const { lightness, greenRed, blueYellow } = labPlanes;
+  const pixelCount = width * height;
+  const chroma = new Float32Array(pixelCount);
+  const whiteness = new Float32Array(pixelCount);
+  const weightedWhiteness = new Float32Array(pixelCount);
+  const weightedChroma = new Float32Array(pixelCount);
+  const weight = new Float32Array(pixelCount);
+  for (let index = 0; index < pixelCount; index += 1) {
+    chroma[index] = Math.hypot(greenRed[index], blueYellow[index]);
+    whiteness[index] = lightness[index] - params.whitenessChromaWeight * chroma[index];
+    const isReference = chroma[index] < params.whitenessReferenceMaxChroma
+      && lightness[index] > paperLightness[index] - params.whitenessReferenceLightnessDrop;
+    if (isReference) {
+      weight[index] = 1;
+      weightedWhiteness[index] = whiteness[index];
+      weightedChroma[index] = chroma[index];
+    }
+  }
+  const whitenessSum = boxBlur(weightedWhiteness, width, height, window);
+  const chromaSum = boxBlur(weightedChroma, width, height, window);
+  const weightSum = boxBlur(weight, width, height, window);
+  const whiteRoad = new Uint8Array(pixelCount);
+  for (let index = 0; index < pixelCount; index += 1) {
+    if (!(weightSum[index] > 1e-3)) continue;
+    const referenceWhiteness = whitenessSum[index] / weightSum[index];
+    const referenceChroma = chromaSum[index] / weightSum[index];
+    whiteRoad[index] = whiteness[index] - referenceWhiteness > params.minWhitenessContrast
+      && referenceChroma > params.minWhiteRoadReferenceChroma
+      && referenceChroma - chroma[index] > params.minWhiteRoadChromaDrop
+      && chroma[index] < params.maxWhiteRoadChroma ? 1 : 0;
+  }
+  return whiteRoad;
+}
+
+/**
  * Road bands on maps without a park region: near-neutral strokes lighter or darker than the
- * local paper colour by an adaptive ΔE, kept when they have the map's dominant road width.
+ * local paper colour by an adaptive ΔE, kept when they have the map's dominant road width,
+ * plus white roads between cream blocks (`findWhiteRoadInk`), filtered at their own width.
  */
 export function extractInkBands(labPlanes, width, height, params = INK_BAND_PARAMS) {
   const { lightness, greenRed, blueYellow } = labPlanes;
@@ -191,18 +243,17 @@ export function extractInkBands(labPlanes, width, height, params = INK_BAND_PARA
     labelInk[index] = lightness[index] < paperLightness[index] - params.labelLightnessDrop ? 1 : 0;
   }
   const maxHalfWidth = Math.max(params.minHalfWidth + 1, longerSide * params.maxHalfWidthFraction);
-  const halfWidth = dominantHalfWidth(candidate, width, height, params.minHalfWidth, maxHalfWidth);
-  if (halfWidth === null) {
-    return { mask: new Uint8Array(pixelCount), halfWidth: null, labelInk, source: PATH_MASK_SOURCES.INK_BANDS };
+  const minExtent = Math.floor(longerSide * params.minExtentFraction);
+  const whiteRoadInk = findWhiteRoadInk(labPlanes, paperLightness, width, height, window, params);
+  const mask = new Uint8Array(pixelCount);
+  let halfWidth = null;
+  for (const ink of [candidate, whiteRoadInk]) {
+    const inkHalfWidth = dominantHalfWidth(ink, width, height, params.minHalfWidth, maxHalfWidth);
+    if (inkHalfWidth === null) continue;
+    if (halfWidth === null) halfWidth = inkHalfWidth;
+    const band = filterStrokeWidth(ink, width, height, inkHalfWidth, params.thickAreaFactor, minExtent);
+    for (let index = 0; index < pixelCount; index += 1) if (band[index]) mask[index] = 1;
   }
-  const mask = filterStrokeWidth(
-    candidate,
-    width,
-    height,
-    halfWidth,
-    params.thickAreaFactor,
-    Math.floor(longerSide * params.minExtentFraction),
-  );
   for (let index = 0; index < pixelCount; index += 1) if (mask[index]) labelInk[index] = 0;
   return { mask, halfWidth, labelInk, source: PATH_MASK_SOURCES.INK_BANDS };
 }

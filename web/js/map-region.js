@@ -26,6 +26,9 @@ export const MAP_REGION_PARAMS = Object.freeze({
   maxSurroundChroma: 6,
   minFillCoverage: 0.3,
   fillHueRangeDegrees: [100, 235],
+  // A park's green / teal fill (chroma 15–17 on the Gyoda boards), not the near-grey mean
+  // (chroma ~8) of a town map's scattered parks, water and cream blocks.
+  minMeanFillChroma: 12,
   labelMarginFraction: 0.03,
 });
 
@@ -83,6 +86,7 @@ export function detectMapRegion(labPlanes, width, height, params = MAP_REGION_PA
   }
   if (fillCount < params.minFillCoverage * regionArea) return null;
   const fillLab = fillSum.map((sum) => sum / fillCount);
+  if (Math.hypot(fillLab[1], fillLab[2]) < params.minMeanFillChroma) return null;
   const fillHueDegrees = ((Math.atan2(fillLab[2], fillLab[1]) * 180) / Math.PI + 360) % 360;
   if (fillHueDegrees < params.fillHueRangeDegrees[0] || fillHueDegrees > params.fillHueRangeDegrees[1]) return null;
 

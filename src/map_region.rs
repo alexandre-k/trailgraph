@@ -48,6 +48,10 @@ pub struct MapRegionParams {
     pub min_fill_coverage: f32,
     /// Accepted fill hue range (degrees, `atan2(b*, a*)`): green to teal.
     pub fill_hue_range_deg: (f32, f32),
+    /// The region's mean fill colour must be at least this chromatic: a park's green or teal
+    /// (chroma 15–17 on the Gyoda boards), not the near-grey average (chroma ~8) of a town
+    /// map's scattered parks, water and cream blocks.
+    pub min_mean_fill_chroma: f32,
     /// Margin around the artwork that still counts as map (labels), fraction of the longer side.
     pub label_margin_frac: f32,
 }
@@ -65,6 +69,7 @@ impl Default for MapRegionParams {
             max_surround_chroma: 6.0,
             min_fill_coverage: 0.3,
             fill_hue_range_deg: (100.0, 235.0),
+            min_mean_fill_chroma: 12.0,
             label_margin_frac: 0.03,
         }
     }
@@ -177,6 +182,9 @@ pub fn detect_map_region(
         return None;
     }
     let fill_lab = fill_sum.map(|sum| (sum / fill_count as f64) as f32);
+    if fill_lab[1].hypot(fill_lab[2]) < params.min_mean_fill_chroma {
+        return None;
+    }
     let fill_hue_deg = fill_lab[2].atan2(fill_lab[1]).to_degrees().rem_euclid(360.0);
     if !(params.fill_hue_range_deg.0..=params.fill_hue_range_deg.1).contains(&fill_hue_deg) {
         return None;
