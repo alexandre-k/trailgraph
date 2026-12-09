@@ -109,6 +109,7 @@ pub fn build_router(app_state: AppState) -> Router {
         )
         .route("/api/maps/{id}/export", get(export_map_handler))
         .route("/api/maps/{id}/image", get(get_map_image_handler))
+        .route("/api/maps/{id}/original-image", get(get_map_original_image_handler))
         .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
         .route("/api/maps/{id}/reextract", post(reextract_map_handler))
         .route("/api/maps/{id}/cypher", post(map_cypher_handler))
@@ -339,22 +340,22 @@ async fn get_map_handler(
     }
 }
 
-/// Remove a deleted map's stored image from `$DATA_DIR`, ignoring files that are already gone.
+/// Remove a deleted map's stored images (the map image and, for a rectified map, its original
+/// photo) from `$DATA_DIR`, ignoring files that are already gone.
 async fn remove_deleted_map_image(data_dir: &std::path::Path, deleted: &graph::DeletedMapRecord) {
-    let Some(relative_path) = deleted.image_path.as_deref() else {
-        return;
-    };
-    if relative_path.contains("..") {
-        return;
-    }
-    let disk_path = data_dir.join(relative_path);
-    if let Err(error) = tokio::fs::remove_file(&disk_path).await {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            eprintln!(
-                "delete map {}: could not remove image {}: {error}",
-                deleted.map_id,
-                disk_path.display()
-            );
+    for relative_path in [deleted.image_path.as_deref(), deleted.original_image_path.as_deref()].into_iter().flatten() {
+        if relative_path.contains("..") {
+            continue;
+        }
+        let disk_path = data_dir.join(relative_path);
+        if let Err(error) = tokio::fs::remove_file(&disk_path).await {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                eprintln!(
+                    "delete map {}: could not remove image {}: {error}",
+                    deleted.map_id,
+                    disk_path.display()
+                );
+            }
         }
     }
 }
@@ -442,6 +443,35 @@ async fn get_map_image_handler(
     }
 }
 
+/// `GET /api/maps/{id}/original-image`: the original (unwarped) photo of a rectified map, which
+/// the client's Map view draws in its own pixel space (404 for maps without one).
+async fn get_map_original_image_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+) -> Response {
+    let database = app_state.database.clone();
+    let lookup = tokio::task::spawn_blocking(move || graph::load_original_image(&database, &map_id)).await;
+    let original = match lookup {
+        Ok(Ok(Some(original))) => original,
+        Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map has no original photo"),
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, format!("original image task: {join_error}"));
+        }
+    };
+    if original.image_path.contains("..") {
+        return error_response(StatusCode::BAD_REQUEST, "invalid stored image path");
+    }
+    match tokio::fs::read(app_state.data_dir.join(&original.image_path)).await {
+        Ok(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, crate::stored_image_format(&bytes).1)
+            .header(header::CACHE_CONTROL, "public, max-age=3600")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => error_response(StatusCode::NOT_FOUND, "original photo missing on disk"),
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct ExportQuery {
     /// Embed the stored map image as base64 (default `true`).
@@ -484,6 +514,16 @@ async fn export_map_handler(
         None => JsonValue::Null,
     };
     entry["image"] = image_value;
+    if include_image {
+        if let Some(relative_path) = export.original_image_path.filter(|path| !path.contains("..")) {
+            if let Ok(bytes) = tokio::fs::read(app_state.data_dir.join(&relative_path)).await {
+                entry["original_image"] = json!({
+                    "mime": crate::stored_image_format(&bytes).1,
+                    "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                });
+            }
+        }
+    }
 
     Json(json!({
         "format": graph::SHARE_BUNDLE_FORMAT,
@@ -528,6 +568,12 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
     let mut failures = Vec::new();
     for entry in entries {
         let image_bytes = decode_bundle_image(&entry);
+        let original_image_bytes = entry
+            .get("original_image")
+            .and_then(|image| image.get("base64"))
+            .and_then(JsonValue::as_str)
+            .and_then(|encoded| decode_base64_payload(encoded).ok())
+            .filter(|bytes| !bytes.is_empty());
         let image_extension = image_bytes.as_deref().map(|bytes| crate::stored_image_format(bytes).0);
         let database = app_state.database.clone();
         let import_result =
@@ -544,7 +590,14 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
                 continue;
             }
         };
-        if let (Some(relative_path), Some(bytes)) = (&summary.image_path_to_write, image_bytes) {
+        let images_to_write = [
+            (summary.image_path_to_write.as_ref(), image_bytes),
+            (summary.original_image_path_to_write.as_ref(), original_image_bytes),
+        ];
+        for (relative_path, bytes) in images_to_write {
+            let (Some(relative_path), Some(bytes)) = (relative_path, bytes) else {
+                continue;
+            };
             let disk_path = app_state.data_dir.join(relative_path);
             // Never overwrite an image already on disk.
             if tokio::fs::metadata(&disk_path).await.is_err() {
@@ -641,9 +694,31 @@ async fn run_vlm_poi_refresh(
         error_response(StatusCode::NOT_FOUND, "map image file missing on disk")
     })?;
 
+    // A rectified map is read on its original photo, like the scan: the stored image is the
+    // stretched, partly transparent rectification, on which VLMs invent places.
+    let database = app_state.database.clone();
+    let map_id_for_original = map_record.id.clone();
+    let stored_original = tokio::task::spawn_blocking(move || graph::load_original_image(&database, &map_id_for_original))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    let mut original_source = None;
+    if let Some(original) = stored_original.filter(|original| !original.image_path.contains("..")) {
+        let rectification = serde_json::from_str::<crate::rectify::RectificationModel>(&original.model_json)
+            .map_err(|error| error.to_string())
+            .and_then(|model| crate::rectify::Rectification::from_model(&model));
+        match (rectification, tokio::fs::read(app_state.data_dir.join(&original.image_path)).await) {
+            (Ok(rectification), Ok(original_bytes)) => original_source = Some((rectification, original_bytes, original.width, original.height)),
+            (Err(error), _) => eprintln!("[refresh] {}: stored rectification unusable ({error}), reading the stored image", map_record.id),
+            (_, Err(error)) => eprintln!("[refresh] {}: original photo unreadable ({error}), reading the stored image", map_record.id),
+        }
+    }
+
     // The stored work image is already upright; decoding with orientation keeps that true
     // for images stored by older versions or copied in by hand.
-    let stored_image = tokio::task::spawn_blocking(move || crate::decode_oriented_image(&image_bytes))
+    let read_bytes = original_source.as_ref().map(|(_, bytes, _, _)| bytes.clone()).unwrap_or_else(|| image_bytes.clone());
+    let stored_image = tokio::task::spawn_blocking(move || crate::decode_oriented_image(&read_bytes))
         .await
         .map_err(|join_error| {
             error_response(
@@ -653,17 +728,32 @@ async fn run_vlm_poi_refresh(
         })?
         .map_err(|message| error_response(StatusCode::UNPROCESSABLE_ENTITY, message))?;
     if map_record.image_width == 0 || map_record.image_height == 0 {
-        map_record.image_width = stored_image.width() as usize;
-        map_record.image_height = stored_image.height() as usize;
+        if original_source.is_none() {
+            map_record.image_width = stored_image.width() as usize;
+            map_record.image_height = stored_image.height() as usize;
+        } else if let Ok(Ok(stored)) = tokio::task::spawn_blocking(move || crate::decode_oriented_image(&image_bytes)).await {
+            map_record.image_width = stored.width() as usize;
+            map_record.image_height = stored.height() as usize;
+        }
     }
-    let stored_rgb = stored_image.to_rgb8();
+    // Pixels the rectified image leaves transparent (outside the photo): POIs there are dropped.
+    let transparent_mask = (original_source.is_none() && stored_image.color().has_alpha()).then(|| stored_image.to_rgba8());
+    let stored_rgb = match original_source.as_ref() {
+        Some((_, _, work_width, work_height)) => image::imageops::resize(
+            &stored_image.to_rgb8(),
+            (*work_width).max(1) as u32,
+            (*work_height).max(1) as u32,
+            image::imageops::FilterType::Triangle,
+        ),
+        None => stored_image.to_rgb8(),
+    };
 
     let fixture_plan = match options.vlm_fixture.as_ref() {
         Some(value) if !value.is_null() => Some(
             normalize_plan_value(
                 value,
-                map_record.image_width.max(1) as f64,
-                map_record.image_height.max(1) as f64,
+                stored_rgb.width().max(1) as f64,
+                stored_rgb.height().max(1) as f64,
             )
             .map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?,
         ),
@@ -680,9 +770,21 @@ async fn run_vlm_poi_refresh(
         // A POI refresh never needs the frame/legend answer.
         vlm_stages: crate::VlmStages::POIS_ONLY,
     };
-    let plan_outcome = crate::plan_map_pois(&stored_rgb, &stored_image, &plan_options)
+    let mut plan_outcome = crate::plan_map_pois(&stored_rgb, &stored_image, &plan_options)
         .await
         .outcome;
+    if let Some((rectification, _, work_width, work_height)) = original_source.as_ref() {
+        let dropped = crate::rectify::rectify_plan_pois(&mut plan_outcome.plan, *work_width, *work_height, rectification);
+        plan_outcome.detail.push_str(&format!(
+            "; read on the original photo{}",
+            if dropped > 0 { format!(", {dropped} POIs outside the rectified map left out") } else { String::new() }
+        ));
+    } else if let Some(rgba) = transparent_mask.as_ref() {
+        let dropped = drop_pois_on_transparent_pixels(&mut plan_outcome.plan.pois, rgba);
+        if dropped > 0 {
+            plan_outcome.detail.push_str(&format!("; {dropped} POIs outside the photo left out"));
+        }
+    }
 
     if matches!(plan_outcome.status, PlanSource::OfflineCvOnly | PlanSource::VlmDisabled) {
         return Err(error_response(
@@ -725,6 +827,19 @@ async fn run_vlm_poi_refresh(
         refresh,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+/// Drop POIs (UV coordinates) that sit on a fully transparent pixel of `rgba`, i.e. outside the
+/// photo of a rectified map. Returns how many were dropped.
+fn drop_pois_on_transparent_pixels(pois: &mut Vec<crate::plan::VlmPoi>, rgba: &image::RgbaImage) -> usize {
+    let (width, height) = (rgba.width().max(1), rgba.height().max(1));
+    let before = pois.len();
+    pois.retain(|poi| {
+        let column = ((poi.x * width as f64).floor().max(0.0) as u32).min(width - 1);
+        let row = ((poi.y * height as f64).floor().max(0.0) as u32).min(height - 1);
+        rgba.get_pixel(column, row).0[3] > 0
+    });
+    before - pois.len()
 }
 
 async fn refresh_map_pois_handler(
@@ -1404,10 +1519,35 @@ async fn handle_map_ingest(
         source: "unified-cv-vlm".to_string(),
     };
 
+    // A rectified map keeps its original photo for the Map view and later POI refreshes.
+    let mut stored_original = None;
+    if let Some(original) = processed.original_image.as_ref() {
+        let original_rel_path = format!("maps/{}-original.jpg", processed.map_id);
+        match serde_json::to_string(&original.model) {
+            Ok(model_json) => match tokio::fs::write(app_state.data_dir.join(&original_rel_path), &original.jpeg_bytes).await {
+                Ok(()) => {
+                    stored_original = Some(graph::StoredOriginalImage {
+                        image_path: original_rel_path,
+                        width: original.width,
+                        height: original.height,
+                        model_json,
+                    });
+                }
+                Err(error) => eprintln!("[scan] {}: original photo not saved: {error}", processed.map_id),
+            },
+            Err(error) => eprintln!("[scan] {}: rectification model not serialized: {error}", processed.map_id),
+        }
+    }
+
     let database = app_state.database.clone();
     let merged_clone = processed.merged.clone();
+    let original_for_db = stored_original.clone();
     let persist_result = tokio::task::spawn_blocking(move || {
-        graph::persist_merged_graph(&database, &map_record, &merged_clone)
+        let statements = graph::persist_merged_graph(&database, &map_record, &merged_clone)?;
+        if let Some(original) = original_for_db.as_ref() {
+            graph::store_original_image(&database, &map_record.id, original)?;
+        }
+        Ok::<_, String>(statements)
     })
     .await;
 
@@ -1517,6 +1657,12 @@ async fn handle_map_ingest(
         "bounds": processed.bounds,
         "transform": processed.transform,
         "rectification": processed.rectification,
+        "original_image": stored_original.as_ref().zip(processed.original_image.as_ref()).map(|(_, original)| json!({
+            "image_url": format!("/api/maps/{}/original-image", processed.map_id),
+            "width": original.width,
+            "height": original.height,
+            "rectification": original.model,
+        })),
         "credits_left": credits_left,
         "landmarks": poi_count,
         "junctions": junction_count,

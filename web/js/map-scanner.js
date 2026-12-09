@@ -32,6 +32,7 @@ import {
   computeRotatedDimensions,
 } from "./coord-math.js";
 import { clearRouteDestination } from "./route-sync.js";
+import { MAP_CHANGING_EVENT } from "./smart-search.js";
 import { chooseScanUploadFormat, describeBackendVlmProblem } from "./endpoint-config.js";
 import { getBackendAssetUrl, getBackendBaseUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
 import { isNativeApp } from "./http-client.js";
@@ -404,6 +405,7 @@ export async function runMapScan() {
     return;
   }
   clearStandaloneMap();
+  window.dispatchEvent(new CustomEvent(MAP_CHANGING_EVENT));
   const vlmProblem = describeBackendVlmProblem(scanJson, appState.vlmStages);
   if (vlmProblem) console.error("[vlm] " + vlmProblem);
 
@@ -473,6 +475,11 @@ export async function runMapScan() {
         scanJson.transform,
         scanJson.image_width,
         scanJson.image_height,
+        {
+          originalImage: scanJson.original_image || null,
+          isRectified: Boolean(scanJson.rectification),
+          resolveUrl: getBackendAssetUrl,
+        },
       )
     : false;
   if (!overlayApplied && resolvedImageUrl && scanJson.bounds) {
@@ -584,6 +591,7 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
   }
 
   clearRouteDestination();
+  window.dispatchEvent(new CustomEvent(MAP_CHANGING_EVENT));
   appState.standaloneGraph = result.graph;
   appState.standaloneReport = result.report;
   appState.activeHistoryId = null;

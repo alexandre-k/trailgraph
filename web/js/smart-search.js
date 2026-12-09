@@ -5,6 +5,10 @@
  * (standalone scans, offline sample). A chip tap or a typed query sets `appState.pathFilter`, shows
  * the matching edges' Cypher (run against RelateDB when a server answers), and redraws: only
  * matching paths are drawn and routed until `Clear Filter`.
+ *
+ * Keywords belong to the map on screen: the chips are cleared as soon as another map is drawn,
+ * a reply for a previous map is dropped, and a typed query may only use attributes that exist on
+ * the current map's paths (`restrictFilterToMapKeywords`).
  */
 
 import { $, appState, setStatusLine, showToast } from "./state.js";
@@ -15,13 +19,18 @@ import {
   describePathFilter,
   parsePathFilterQuery,
   RECURRING_KEYWORDS_CYPHER,
+  restrictFilterToMapKeywords,
 } from "./path-filter.js";
 import { hasRouteDestination, refreshDestinationRoute } from "./route-sync.js";
 
 const KEYWORD_LIMIT = 8;
+/** Fired (on `window`) when another map is about to replace the one on screen. */
+export const MAP_CHANGING_EVENT = "trailgraph:map-changing";
 let keywordRequestId = 0;
-/** Map the keywords and the filter belong to (`activeScenario`, or `standalone`). */
+/** Map the keywords and the filter belong to (`activeScenario`, or `standalone:<scan>`). */
 let keywordMapKey = null;
+/** Every keyword of the map in `keywordMapKey` (not only the chips shown), or null while loading. */
+let mapKeywords = null;
 
 /** Rows of a Cypher reply as objects keyed by column name (rows may be arrays or objects). */
 function cypherRowsAsObjects(resultJson) {
@@ -67,24 +76,33 @@ function renderKeywordChips(keywords, sourceLabel) {
 
 /** Keywords from the drawn graph (standalone scan, offline sample, or a RelateDB reply that failed). */
 function localKeywords() {
-  return collectRecurringKeywords(appState.renderedNetwork || [], KEYWORD_LIMIT);
+  return collectRecurringKeywords(appState.renderedNetwork || [], Number.POSITIVE_INFINITY);
+}
+
+function showMapKeywords(keywords, sourceLabel) {
+  mapKeywords = keywords;
+  renderKeywordChips(keywords.slice(0, KEYWORD_LIMIT), sourceLabel);
 }
 
 /** Refresh the Recurring Keywords for the active map: RelateDB first, the drawn graph otherwise. */
 export async function refreshRecurringKeywords() {
   const requestId = ++keywordRequestId;
+  const requestedMapKey = keywordMapKey;
   if (appState.standaloneGraph || appState.isOffline) {
-    renderKeywordChips(localKeywords(), "from the graph on this device");
+    showMapKeywords(localKeywords(), "from the graph on this device");
     return;
   }
   const response = await postJson(
     "/api/maps/" + encodeURIComponent(appState.activeScenario || "park") + "/cypher",
     { query: RECURRING_KEYWORDS_CYPHER },
   );
-  if (requestId !== keywordRequestId) return;
-  const keywords = response && response.ok ? collectRecurringKeywords(cypherRowsAsObjects(response.json), KEYWORD_LIMIT) : [];
-  if (keywords.length) renderKeywordChips(keywords, "from RelateDB");
-  else renderKeywordChips(localKeywords(), "from the graph on this device");
+  // A reply for a map that is no longer on screen never shows its keywords.
+  if (requestId !== keywordRequestId || requestedMapKey !== keywordMapKey) return;
+  const keywords = response && response.ok
+    ? collectRecurringKeywords(cypherRowsAsObjects(response.json), Number.POSITIVE_INFINITY)
+    : [];
+  if (keywords.length) showMapKeywords(keywords, "from RelateDB · this map");
+  else showMapKeywords(localKeywords(), "from the graph on this device");
 }
 
 function renderActiveFilterPill() {
@@ -120,13 +138,29 @@ function countDrawnPaths() {
  * filter word leaves the current filter in place.
  */
 export async function applySmartSearch(queryText) {
-  const { filter, unknownWords } = parsePathFilterQuery(queryText);
+  const parsed = parsePathFilterQuery(queryText);
+  const unknownWords = parsed.unknownWords;
   const message = $("smart-search-message");
-  if (!filter) {
+  if (!parsed.filter) {
     const text = unknownWords.length
       ? "No path attribute matches “" + unknownWords.join(" ") + "”. Try a keyword below."
       : "Type a grade or path type, e.g. “beginner ski runs”.";
     if (message) message.textContent = text;
+    return;
+  }
+  if (!mapKeywords) {
+    if (message) message.textContent = "Loading this map's keywords… try again in a moment.";
+    refreshRecurringKeywords();
+    return;
+  }
+  // Only attributes of this map's own paths can be searched.
+  const { filter, absentKeywords } = restrictFilterToMapKeywords(parsed.filter, mapKeywords);
+  if (!filter) {
+    const onThisMap = mapKeywords.map((entry) => entry.keyword).join(", ");
+    if (message) {
+      message.textContent =
+        "“" + absentKeywords.join(", ") + "” is not on this map." + (onThisMap ? " This map has: " + onThisMap + "." : "");
+    }
     return;
   }
   appState.pathFilter = filter;
@@ -140,8 +174,9 @@ export async function applySmartSearch(queryText) {
   await redrawForFilter();
   const drawnCount = countDrawnPaths();
   const summary = describePathFilter(filter) + ": " + drawnCount + " path(s) shown, " + (appState.hiddenEdgeCount || 0) + " hidden";
+  const ignoredWords = [...absentKeywords.map((keyword) => keyword + " (not on this map)"), ...unknownWords];
   if (message) {
-    message.textContent = summary + (unknownWords.length ? " (ignored: " + unknownWords.join(", ") + ")" : "");
+    message.textContent = summary + (ignoredWords.length ? " (ignored: " + ignoredWords.join(", ") + ")" : "");
   }
   setStatusLine("Filter " + summary);
   if (!drawnCount) showToast("No path matches " + describePathFilter(filter));
@@ -197,8 +232,31 @@ export function initSmartSearch() {
     const mapKey = (renderEvent.detail && renderEvent.detail.mapKey) || "";
     if (mapKey === keywordMapKey) return;
     keywordMapKey = mapKey;
+    // The previous map's chips go at once: they must never be tappable on this map.
+    mapKeywords = null;
+    renderKeywordChips([], "");
+    const source = $("recurring-keywords-source");
+    if (source) source.textContent = "loading this map's keywords…";
     if (appState.pathFilter) clearSmartSearchFilter();
     refreshRecurringKeywords();
+  });
+  // Another map is being opened (History, scan): its predecessor's chips and filter go before it
+  // is even drawn, so no keyword of the previous map is ever tappable on the new one.
+  window.addEventListener(MAP_CHANGING_EVENT, () => {
+    keywordMapKey = null;
+    mapKeywords = null;
+    keywordRequestId += 1;
+    renderKeywordChips([], "");
+    const source = $("recurring-keywords-source");
+    if (source) source.textContent = "loading this map's keywords…";
+    if (appState.pathFilter) {
+      appState.pathFilter = null;
+      const searchInput = $("smart-search-input");
+      if (searchInput) searchInput.value = "";
+      const message = $("smart-search-message");
+      if (message) message.textContent = "";
+      renderActiveFilterPill();
+    }
   });
   // Edits (Create POI, Cypher mutations, Sync) can change the counts.
   window.addEventListener("trailgraph:map-graph-updated", () => refreshRecurringKeywords());

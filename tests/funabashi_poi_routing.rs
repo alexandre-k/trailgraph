@@ -115,6 +115,7 @@ fn vlm_prompt_request_config_and_resilient_json_parsing_for_funabashi_25_pois() 
     let request_body = build_vlm_request_body("gemma-3-12b-it-Q4_K_M", "data:image/jpeg;base64,AAAA");
     assert_eq!(request_body["temperature"], json!(0.1));
     assert_eq!(request_body["max_tokens"], json!(2048));
+    assert_eq!(request_body["reasoning"], json!({ "effort": "none" }));
     assert_eq!(request_body["response_format"]["type"], json!("json_object"));
 
     let raw_fixture = fs::read_to_string("tests/fixtures/funabashi_25_pois_vlm.json")

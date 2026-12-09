@@ -86,7 +86,26 @@ pub struct ProcessedMap {
     pub work_image_extension: String,
     /// Set when three or more pins rectified an oblique map.
     pub rectification: Option<rectify::RectificationSummary>,
+    /// For a rectified map: the original (unwarped) photo and the model that maps GPS onto it,
+    /// stored with the map for the client's Map view and for later POI refreshes.
+    pub original_image: Option<OriginalImage>,
 }
+
+/// The original photo of a rectified map and its georeferencing model.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OriginalImage {
+    /// JPEG bytes, at most `ORIGINAL_IMAGE_MAX_SIDE` on the longer side.
+    #[serde(skip)]
+    pub jpeg_bytes: Vec<u8>,
+    /// Pixel size of the model's source (work) image; the stored JPEG has the same aspect ratio
+    /// and is drawn at this size, so its extra resolution only sharpens it when zoomed in.
+    pub width: usize,
+    pub height: usize,
+    pub model: rectify::RectificationModel,
+}
+
+/// Longest side of a rectified map's stored original photo.
+pub const ORIGINAL_IMAGE_MAX_SIDE: u32 = 2560;
 
 /// Longest side of a rectified map image: 1.5 × the work image, within these bounds.
 const RECTIFIED_MIN_SIDE: usize = 1024;
@@ -500,6 +519,23 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         Some(fitted)
     };
     let rectified_image = rectification.as_ref().map(|rectification| rectification.render(&decoded_image.to_rgb8()));
+    let original_image = match rectification.as_ref() {
+        Some(rectification) => {
+            let original_side = decoded_image.width().max(decoded_image.height());
+            let original = if original_side > ORIGINAL_IMAGE_MAX_SIDE {
+                decoded_image.resize(ORIGINAL_IMAGE_MAX_SIDE, ORIGINAL_IMAGE_MAX_SIDE, FilterType::Triangle)
+            } else {
+                decoded_image.clone()
+            };
+            Some(OriginalImage {
+                jpeg_bytes: encode_jpeg_bytes(&original)?,
+                width: work_width,
+                height: work_height,
+                model: rectification.to_model(),
+            })
+        }
+        None => None,
+    };
     drop(decoded_image);
 
     // Run classical evidence + trace + style + solve on a blocking worker thread.
@@ -630,6 +666,7 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         work_image_bytes,
         work_image_extension,
         rectification: rectification.map(|rectification| rectification.summary),
+        original_image,
     })
 }
 

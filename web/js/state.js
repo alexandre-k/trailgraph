@@ -52,7 +52,14 @@ export const appState = {
   preferredGoalKind: null,
   photoOverlay: null,
   mapViewMode: "sat",
-  photoOpacity: 0.85,
+  /** Opacity of the transposed map over the satellite / slate background (0–1, slider steps of 0.1). */
+  photoOpacity: 0.8,
+  /** Map view of the active map (`describeOriginalMapView`): original photo + GPS projection. */
+  originalMapView: null,
+  /** Leaflet CRS of the Map view (`createOriginalImageCrs`), or null. */
+  originalMapCrs: null,
+  /** The original photo layer shown in the Map view. */
+  originalImageOverlay: null,
   photoPinPixels: [null, null],
   pinGps: [null, null],
   activeSampleId: null,
@@ -63,7 +70,6 @@ export const appState = {
   calibrationMarkers: null,
   selectedGoalId: "",
   selectedStartId: "",
-  stepFreeOnly: false,
   /** Compass double tap: North-up with gesture rotation disabled. */
   northLocked: false,
   /** Smart Search filter (`path-filter.js`): `{ difficulties, pathTypes, stepFreeOnly }` or null. */

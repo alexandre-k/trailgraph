@@ -18,6 +18,9 @@ pub const DEFAULT_VLM_URL: &str = "http://192.168.8.176:9931/v1/chat/completions
 pub const DEFAULT_VLM_MODEL: &str = "gemma-3-12b-it-Q4_K_M";
 pub const DEFAULT_VLM_TEMPERATURE: f64 = 0.1;
 pub const DEFAULT_VLM_MAX_TOKENS: u32 = 2048;
+/// Reasoning switched off in every VLM request (`"reasoning": {"effort": "none"}`): the map
+/// readings are short JSON answers, and thinking tokens only cost time and the token budget.
+pub const VLM_REASONING_EFFORT: &str = "none";
 pub const DEFAULT_VLM_TIMEOUT_SECONDS: u64 = 240;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -928,6 +931,7 @@ pub fn build_vlm_chat_body(model: &str, image_data_url: &str, prompt: &str) -> J
         "model": model,
         "temperature": DEFAULT_VLM_TEMPERATURE,
         "max_tokens": DEFAULT_VLM_MAX_TOKENS,
+        "reasoning": { "effort": VLM_REASONING_EFFORT },
         "response_format": { "type": "json_object" },
         "messages": [{
             "role": "user",
@@ -1068,6 +1072,8 @@ pub struct PoiSanitizeReport {
 
 /// Coordinates within this UV distance count as the same lattice line.
 const GRID_COORDINATE_TOLERANCE: f64 = 0.002;
+/// A lattice may skip up to this many steps between two occupied columns (or rows).
+const LATTICE_MAX_STEP_MULTIPLE: f64 = 4.0;
 /// Same-name POIs closer than this (UV) are one place.
 const DUPLICATE_DISTANCE_UV: f64 = 0.03;
 
@@ -1120,7 +1126,8 @@ pub fn sanitize_plan_pois(
 }
 
 /// Flags POIs that sit on a regular lattice: at least 3 distinct, evenly spaced columns
-/// and 2 rows, each column and row shared by several POIs, and the lattice mostly full.
+/// and 2 rows on whole multiples of one step, each column and row shared by several POIs, and
+/// at least half of the occupied rows × columns filled.
 /// Real map labels essentially never line up like that; weak VLMs do when they guess.
 fn find_lattice_members(pois: &[VlmPoi]) -> Vec<bool> {
     let mut flags = vec![false; pois.len()];
@@ -1145,25 +1152,46 @@ fn find_lattice_members(pois: &[VlmPoi]) -> Vec<bool> {
         values
     };
     let (columns, rows) = (distinct(|poi| poi.x), distinct(|poi| poi.y));
-    let evenly_spaced = |values: &[f64]| {
+    // Gaps are whole multiples (1–4) of the smallest gap: a weak VLM's guesses sit on a grid
+    // like 150, 250, 350, 450, 850, with whole columns or rows left out.
+    let on_regular_steps = |values: &[f64]| {
         if values.len() < 2 {
             return false;
         }
         let gaps: Vec<f64> = values.windows(2).map(|pair| pair[1] - pair[0]).collect();
-        let mean_gap = gaps.iter().sum::<f64>() / gaps.len() as f64;
-        mean_gap > 0.0 && gaps.iter().all(|gap| (gap - mean_gap).abs() <= 0.15 * mean_gap + GRID_COORDINATE_TOLERANCE)
+        let step = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+        step > 2.0 * GRID_COORDINATE_TOLERANCE
+            && gaps.iter().all(|gap| {
+                let multiple = (gap / step).round();
+                (1.0..=LATTICE_MAX_STEP_MULTIPLE).contains(&multiple)
+                    && (gap - multiple * step).abs() <= 0.15 * step + GRID_COORDINATE_TOLERANCE
+            })
     };
     let (long_axis, short_axis) = if columns.len() >= rows.len() { (&columns, &rows) } else { (&rows, &columns) };
     let lattice_size = columns.len() * rows.len();
     if long_axis.len() >= 3
         && short_axis.len() >= 2
         && candidates.len() >= 6
-        && candidates.len() * 4 >= lattice_size * 3
-        && evenly_spaced(&columns)
-        && evenly_spaced(&rows)
+        && candidates.len() * 2 >= lattice_size
+        && on_regular_steps(&columns)
+        && on_regular_steps(&rows)
     {
         for index in candidates {
             flags[index] = true;
+        }
+        // Lone guesses on the same grid (a column or row with a single POI) go too.
+        let step_of = |values: &[f64]| values.windows(2).map(|pair| pair[1] - pair[0]).fold(f64::INFINITY, f64::min);
+        let on_grid_line = |value: f64, values: &[f64]| {
+            let (first, last, step) = (values[0], values[values.len() - 1], step_of(values));
+            let multiple = ((value - first) / step).round();
+            value >= first - step - GRID_COORDINATE_TOLERANCE
+                && value <= last + step + GRID_COORDINATE_TOLERANCE
+                && (value - (first + multiple * step)).abs() <= GRID_COORDINATE_TOLERANCE
+        };
+        for (index, poi) in pois.iter().enumerate() {
+            if !flags[index] && on_grid_line(poi.x, &columns) && on_grid_line(poi.y, &rows) {
+                flags[index] = true;
+            }
         }
     }
     flags
@@ -1211,6 +1239,48 @@ pub async fn plan_map_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_vlm_request_switches_reasoning_off() {
+        let body = build_vlm_chat_body("gemma", "data:image/jpeg;base64,AA", "read the map");
+        assert_eq!(body["reasoning"], json!({ "effort": "none" }));
+        assert_eq!(build_vlm_request_body("gemma", "data:image/jpeg;base64,AA")["reasoning"]["effort"], json!("none"));
+    }
+
+    #[test]
+    fn lattice_with_skipped_columns_is_dropped_but_scattered_labels_stay() {
+        // The 22 POIs a VLM placed on the Niseko rectification (rectified UV): columns
+        // 0.15–0.45 and 0.85 (0.55–0.75 skipped), rows 0.25–0.85, park words included.
+        let invented = [
+            (0.85, 0.25, "Family"), (0.85, 0.35, "Family"), (0.85, 0.45, "Family"), (0.85, 0.55, "Family"),
+            (0.85, 0.65, "Family"), (0.85, 0.75, "Family"), (0.85, 0.85, "Family"), (0.35, 0.25, "Next Stage"),
+            (0.45, 0.35, "トイレ"), (0.45, 0.45, "WC"), (0.45, 0.55, "便所"), (0.45, 0.65, "トイレ"),
+            (0.45, 0.75, "トイレ"), (0.45, 0.85, "トイレ"), (0.25, 0.25, "駐車場"), (0.25, 0.45, "四阿"),
+            (0.25, 0.65, "管理事務所"), (0.25, 0.85, "展望台"), (0.15, 0.25, "入口"), (0.15, 0.45, "歩道橋"),
+            (0.15, 0.65, "1"), (0.15, 0.85, "2"),
+        ];
+        let scattered = [(0.123, 0.611, "Lodge"), (0.702, 0.198, "Summit"), (0.553, 0.871, "Gondola"), (0.318, 0.402, "Hut")];
+        let mut plan = VlmPlan {
+            pois: invented
+                .iter()
+                .chain(&scattered)
+                .enumerate()
+                .map(|(index, (x, y, name))| VlmPoi {
+                    id: format!("poi_{index}"),
+                    name: name.to_string(),
+                    name_en: None,
+                    category: "landmark".into(),
+                    x: *x,
+                    y: *y,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let report = sanitize_plan_pois(&mut plan, None);
+        assert_eq!(report.grid_pattern, invented.len());
+        let kept: Vec<&str> = plan.pois.iter().map(|poi| poi.name.as_str()).collect();
+        assert_eq!(kept, vec!["Lodge", "Summit", "Gondola", "Hut"]);
+    }
 
     #[test]
     fn normalizes_unit_thousand_and_pixel_coordinates() {

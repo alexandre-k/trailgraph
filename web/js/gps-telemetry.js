@@ -149,7 +149,8 @@ function renderSignal() {
   const label = $("gps-signal-label");
   if (label) {
     let labelText = signal.label;
-    if (fix && isStale) labelText = "Stale";
+    if (!telemetryState.isActive) labelText = "GPS off";
+    else if (fix && isStale) labelText = "Stale";
     else if (!fix && telemetryState.lastError) labelText = "Searching";
     label.textContent = labelText;
     label.style.color = fix && !isStale ? signal.color : "";
@@ -187,7 +188,10 @@ function renderDetail(nowMs) {
   const headingText =
     fix && Number.isFinite(fix.heading) ? Math.round(fix.heading) + "°" : "—";
   setDetailText("gps-detail-motion", speedText + " · " + headingText);
-  setDetailText("gps-detail-age", fix ? formatFixAge(fix.receivedAt, nowMs) + " ago" : "—");
+  setDetailText(
+    "gps-detail-age",
+    fix ? formatFixAge(fix.receivedAt, nowMs) + " ago" : telemetryState.isActive ? "waiting for a fix" : "Live GPS off",
+  );
 
   const gnssStatus = telemetryState.gnssStatus;
   let satelliteText = gnssPlugin()
@@ -214,7 +218,7 @@ function renderDetail(nowMs) {
 function setDetailOpen(isOpen) {
   const pill = $("gps-telemetry");
   const detail = $("gps-telemetry-detail");
-  const shouldOpen = Boolean(isOpen) && telemetryState.isActive;
+  const shouldOpen = Boolean(isOpen);
   if (pill) pill.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
   if (detail) {
     detail.classList.toggle("hidden", !shouldOpen);
@@ -230,21 +234,16 @@ export function initGpsTelemetry() {
   window.addEventListener(GNSS_STATUS_EVENT, (event) => updateGnssStatus(event && event.detail));
 }
 
-/** Show the pill and start listening for satellites (Live GPS turned on). */
+/** Start listening for fixes and satellites (Live GPS turned on). The pill in the top bar is always shown. */
 export function startGpsTelemetry() {
   telemetryState.isActive = true;
-  const pill = $("gps-telemetry");
-  if (pill) {
-    pill.classList.remove("hidden");
-    pill.classList.add("inline-flex");
-  }
   clearInterval(telemetryState.ageTimer);
   telemetryState.ageTimer = setInterval(renderSignal, 1000);
   subscribeNativeGnss();
   renderSignal();
 }
 
-/** Hide the pill and forget every reading (Live GPS turned off). */
+/** Forget every reading (Live GPS turned off); the pill shows "GPS off". */
 export function stopGpsTelemetry() {
   telemetryState.isActive = false;
   telemetryState.latestFix = null;
@@ -255,11 +254,6 @@ export function stopGpsTelemetry() {
   telemetryState.ageTimer = null;
   unsubscribeNativeGnss();
   setDetailOpen(false);
-  const pill = $("gps-telemetry");
-  if (pill) {
-    pill.classList.add("hidden");
-    pill.classList.remove("inline-flex");
-  }
   renderSignal();
 }
 

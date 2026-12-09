@@ -495,6 +495,45 @@ pub struct Rectification {
     pub width: usize,
     pub height: usize,
     pub summary: RectificationSummary,
+    /// The pins the model passes through (source pixels of the work image).
+    pub control_points: Vec<ControlPoint>,
+}
+
+/// A `Rectification` in a serializable form: stored with the map (`original_model_json`) so the
+/// server can map later VLM answers on the original photo the same way as the scan did, and so
+/// the client can draw GPS positions on the original photo (`web/js/original-image-projection.js`
+/// evaluates `gps → plane → base + spline` exactly as `BackwardModel::apply`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RectificationModel {
+    /// Size of the original (work) image the model maps into.
+    pub source_width: f64,
+    pub source_height: f64,
+    /// Tangent plane: `east = (lon − origin_longitude) · longitude_scale · meters_per_degree`,
+    /// `north = (lat − origin_latitude) · meters_per_degree`, both divided by `plane_unit_meters`.
+    pub origin_latitude: f64,
+    pub origin_longitude: f64,
+    pub longitude_scale: f64,
+    pub meters_per_degree: f64,
+    pub plane_unit_meters: f64,
+    /// `affine` (row-major 2×3) or `homography` (row-major 3×3) from plane km to source pixels.
+    pub base_model: String,
+    pub base_matrix: Vec<f64>,
+    /// Homography weight below which a plane point is behind the horizon (0 for affine).
+    pub min_weight: f64,
+    /// Thin-plate spline on top of the base model (empty without a spline): pixel offset
+    /// `= affine[0] + affine[1] · east + affine[2] · north + Σ weight · r² ln r`.
+    pub spline_centers: Vec<[f64; 2]>,
+    pub spline_weights: Vec<[f64; 2]>,
+    pub spline_affine: Vec<[f64; 2]>,
+    pub orientation_sign: f64,
+    /// The rectified (stored) image: west and north edges in plane metres, its scale and size.
+    pub east_min: f64,
+    pub north_max: f64,
+    pub meters_per_pixel: f64,
+    pub width: usize,
+    pub height: usize,
+    pub summary: RectificationSummary,
+    pub control_points: Vec<ControlPoint>,
 }
 
 impl Rectification {
@@ -640,7 +679,113 @@ impl Rectification {
             width,
             height,
             summary,
+            control_points: points.to_vec(),
         })
+    }
+
+    /// The serializable form of this rectification (see `RectificationModel`).
+    pub fn to_model(&self) -> RectificationModel {
+        let (base_model, base_matrix, min_weight) = match &self.backward.base {
+            BaseModel::Affine(matrix) => ("affine".to_string(), matrix.to_vec(), 0.0),
+            BaseModel::Homography { matrix, min_weight } => ("homography".to_string(), matrix.to_vec(), *min_weight),
+        };
+        let (spline_centers, spline_weights, spline_affine) = match &self.backward.spline {
+            Some(spline) => (spline.centers.clone(), spline.weights.clone(), spline.affine.to_vec()),
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
+        RectificationModel {
+            source_width: self.source_width,
+            source_height: self.source_height,
+            origin_latitude: self.plane.origin_latitude,
+            origin_longitude: self.plane.origin_longitude,
+            longitude_scale: self.plane.longitude_scale,
+            meters_per_degree: METERS_PER_DEGREE,
+            plane_unit_meters: PLANE_UNIT_METERS,
+            base_model,
+            base_matrix,
+            min_weight,
+            spline_centers,
+            spline_weights,
+            spline_affine,
+            orientation_sign: self.backward.orientation_sign,
+            east_min: self.east_min,
+            north_max: self.north_max,
+            meters_per_pixel: self.meters_per_pixel,
+            width: self.width,
+            height: self.height,
+            summary: self.summary.clone(),
+            control_points: self.control_points.clone(),
+        }
+    }
+
+    /// Rebuild a rectification from its stored model, exactly as fitted.
+    pub fn from_model(model: &RectificationModel) -> Result<Self, String> {
+        let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
+        if !finite(&[
+            model.source_width,
+            model.source_height,
+            model.origin_latitude,
+            model.origin_longitude,
+            model.longitude_scale,
+            model.min_weight,
+            model.orientation_sign,
+            model.east_min,
+            model.north_max,
+            model.meters_per_pixel,
+        ]) || !finite(&model.base_matrix)
+            || model.meters_per_pixel <= 0.0
+            || model.width == 0
+            || model.height == 0
+        {
+            return Err("stored rectification has non-numeric or empty values".to_string());
+        }
+        if (model.meters_per_degree - METERS_PER_DEGREE).abs() > 1e-9 || (model.plane_unit_meters - PLANE_UNIT_METERS).abs() > 1e-9 {
+            return Err("stored rectification uses a different ground plane".to_string());
+        }
+        let base = match (model.base_model.as_str(), model.base_matrix.len()) {
+            ("affine", 6) => BaseModel::Affine(model.base_matrix.clone().try_into().map_err(|_| "affine matrix")?),
+            ("homography", 9) => BaseModel::Homography {
+                matrix: model.base_matrix.clone().try_into().map_err(|_| "homography matrix")?,
+                min_weight: model.min_weight,
+            },
+            (other, length) => return Err(format!("stored rectification has an unknown base model '{other}' with {length} values")),
+        };
+        let spline = if model.spline_centers.is_empty() {
+            None
+        } else {
+            if model.spline_weights.len() != model.spline_centers.len() || model.spline_affine.len() != 3 {
+                return Err("stored rectification spline is incomplete".to_string());
+            }
+            Some(ThinPlateSpline {
+                centers: model.spline_centers.clone(),
+                weights: model.spline_weights.clone(),
+                affine: [model.spline_affine[0], model.spline_affine[1], model.spline_affine[2]],
+            })
+        };
+        Ok(Self {
+            plane: LocalPlane {
+                origin_latitude: model.origin_latitude,
+                origin_longitude: model.origin_longitude,
+                longitude_scale: model.longitude_scale,
+            },
+            backward: BackwardModel { base, spline, orientation_sign: model.orientation_sign },
+            source_width: model.source_width,
+            source_height: model.source_height,
+            east_min: model.east_min,
+            north_max: model.north_max,
+            meters_per_pixel: model.meters_per_pixel,
+            width: model.width,
+            height: model.height,
+            summary: model.summary.clone(),
+            control_points: model.control_points.clone(),
+        })
+    }
+
+    /// Original-photo pixel of a GPS `[latitude, longitude]` (the inverse georeferencing the
+    /// client's Map view uses), `None` beyond the horizon or where the model folds.
+    pub fn gps_to_source(&self, gps: [f64; 2]) -> Option<[f64; 2]> {
+        let plane_meters = self.plane.to_plane(gps);
+        self.backward.apply_unfolded([plane_meters[0] / PLANE_UNIT_METERS, plane_meters[1] / PLANE_UNIT_METERS])
     }
 
     fn rectified_to_plane_km(&self, rectified: [f64; 2]) -> [f64; 2] {
@@ -863,28 +1008,7 @@ pub fn rectify_extraction(
         edges.push(SolvedEdge { edge, ..solved_edge.clone() });
     }
 
-    let (source_width, source_height) = (solved.width.max(1) as f64, solved.height.max(1) as f64);
-    let (rectified_width, rectified_height) = (rectification.width.max(1) as f64, rectification.height.max(1) as f64);
-    let to_rectified_uv = |uv: [f64; 2]| {
-        rectification
-            .source_to_rectified_inside([uv[0] * source_width, uv[1] * source_height])
-            .map(|rectified| [rectified[0] / rectified_width, rectified[1] / rectified_height])
-    };
-    let uv_pois = normalize_poi_coords_to_uv(&plan.pois, source_width, source_height);
-    let poi_count = uv_pois.len();
-    plan.pois = uv_pois
-        .into_iter()
-        .filter_map(|mut poi| {
-            let [x, y] = to_rectified_uv([poi.x, poi.y])?;
-            poi.x = x;
-            poi.y = y;
-            Some(poi)
-        })
-        .collect();
-    let dropped_pois = poi_count - plan.pois.len();
-    plan.you_are_here = plan.you_are_here.and_then(to_rectified_uv);
-    // The artwork box was for the source image's CV mask only.
-    plan.map_bbox = None;
+    let dropped_pois = rectify_plan_pois(plan, solved.width, solved.height, rectification);
 
     RectifiedExtraction {
         solved: SolvedGraph {
@@ -903,6 +1027,33 @@ pub fn rectify_extraction(
 
 /// A source polyline sampled densely, mapped, and simplified again; `None` when any sample
 /// falls outside the rectified image.
+/// Move a plan's POIs (and you-are-here) from the original photo's UV space into the rectified
+/// image's UV space through the same model the image and the paths use; POIs that fall outside
+/// the rectified image are dropped. Returns how many were dropped.
+pub fn rectify_plan_pois(plan: &mut VlmPlan, source_width: usize, source_height: usize, rectification: &Rectification) -> usize {
+    let (source_width, source_height) = (source_width.max(1) as f64, source_height.max(1) as f64);
+    let (rectified_width, rectified_height) = (rectification.width.max(1) as f64, rectification.height.max(1) as f64);
+    let to_rectified_uv = |uv: [f64; 2]| {
+        rectification
+            .source_to_rectified_inside([uv[0] * source_width, uv[1] * source_height])
+            .map(|rectified| [rectified[0] / rectified_width, rectified[1] / rectified_height])
+    };
+    let uv_pois = normalize_poi_coords_to_uv(&plan.pois, source_width, source_height);
+    let poi_count = uv_pois.len();
+    plan.pois = uv_pois
+        .into_iter()
+        .filter_map(|mut poi| {
+            let [x, y] = to_rectified_uv([poi.x, poi.y])?;
+            poi.x = x;
+            poi.y = y;
+            Some(poi)
+        })
+        .collect();
+    plan.you_are_here = plan.you_are_here.and_then(to_rectified_uv);
+    plan.map_bbox = None;
+    poi_count - plan.pois.len()
+}
+
 fn rectify_polyline(points: &[[f32; 2]], rectification: &Rectification) -> Option<Vec<[f32; 2]>> {
     let mut dense = Vec::new();
     for (index, pair) in points.windows(2).enumerate() {
@@ -993,6 +1144,32 @@ mod tests {
             let back = rectification.rectified_to_source(rectified).expect("back");
             assert!((back[0] - source[0]).hypot(back[1] - source[1]) < 0.05);
         }
+    }
+
+    #[test]
+    fn stored_model_rebuilds_the_same_rectification_and_maps_gps_onto_the_original_photo() {
+        let pins = pins_from_view(synthetic_view, &PLANE_PINS);
+        let fitted = Rectification::fit(&pins, 1200, 900, 1600).expect("fit");
+        let model_json = serde_json::to_string(&fitted.to_model()).expect("serialize");
+        let rebuilt = Rectification::from_model(&serde_json::from_str(&model_json).expect("parse")).expect("rebuild");
+        assert_eq!(rebuilt.control_points, pins);
+        assert_eq!((rebuilt.width, rebuilt.height), (fitted.width, fitted.height));
+        for source in [[310.0, 420.0], [640.0, 380.0], [900.0, 560.0], [520.0, 610.0]] {
+            let original = fitted.source_to_rectified(source).expect("fitted maps");
+            let again = rebuilt.source_to_rectified(source).expect("rebuilt maps");
+            assert!((original[0] - again[0]).hypot(original[1] - again[1]) < 1e-9);
+            // GPS of the rectified pixel, then back onto the original photo.
+            let (latitude, longitude) = rebuilt.transform().apply((again[0], again[1]));
+            let back = rebuilt.gps_to_source([latitude, longitude]).expect("in front of the horizon");
+            assert!((back[0] - source[0]).hypot(back[1] - source[1]) < 0.05, "{back:?} vs {source:?}");
+        }
+        for pin in &pins {
+            let on_photo = rebuilt.gps_to_source(pin.gps).expect("pin maps");
+            assert!((on_photo[0] - pin.pixel[0]).hypot(on_photo[1] - pin.pixel[1]) < 1e-6);
+        }
+        let mut broken = fitted.to_model();
+        broken.base_matrix.pop();
+        assert!(Rectification::from_model(&broken).is_err());
     }
 
     #[test]

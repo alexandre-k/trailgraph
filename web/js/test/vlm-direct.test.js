@@ -24,6 +24,7 @@ describe("Standalone llama-server transposition", () => {
     const body = buildDirectVlmRequestBody({ model: "gemma", prompt: "read", imageDataUrl: "data:image/jpeg;base64,AA" });
     assert.equal(body.model, "gemma");
     assert.equal(body.stream, false);
+    assert.deepEqual(body.reasoning, { effort: "none" });
     assert.deepEqual(body.messages[0].content[1], { type: "image_url", image_url: { url: "data:image/jpeg;base64,AA" } });
   });
 

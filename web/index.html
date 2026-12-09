@@ -187,12 +187,17 @@
           <button id="btn-mode-map" type="button" class="px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm">Map</button>
           <button id="btn-mode-sat" type="button" class="ios-glass-pill-active px-3 py-1 font-label text-label-sm">Sat</button>
         </div>
-        <div class="flex items-center gap-1.5">
-          <label class="ios-glass inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-label text-label-sm cursor-pointer whitespace-nowrap">
-            <input id="filter-step-free" type="checkbox" class="w-3.5 h-3.5 rounded-full bg-white/20 border-white/50 text-accent-cyan focus:ring-0" />
-            <span>Step-free</span>
-          </label>
+        <div id="overlay-opacity-control" class="hidden ios-glass items-center gap-1.5 rounded-full pl-2.5 pr-3 py-1 min-w-0 flex-1 max-w-[200px]" title="Transposed map opacity: 0 shows only the background, 1 only the map">
+          <span class="material-symbols-outlined text-[15px] text-accent-cyan shrink-0" aria-hidden="true">opacity</span>
+          <input id="overlay-opacity" type="range" min="0" max="1" step="0.1" value="0.8" aria-label="Transposed map opacity" class="overlay-opacity-range min-w-0 flex-1" />
+          <output id="overlay-opacity-value" for="overlay-opacity" class="font-mono text-mono-sm tabular-nums text-ink-primary shrink-0 w-[3ch] text-right">0.8</output>
         </div>
+        <button id="gps-telemetry" type="button" aria-expanded="false" aria-label="GPS signal telemetry" title="GPS info: accuracy, altitude, speed, satellites" class="ios-glass shrink-0 inline-flex rounded-full px-3 py-1 items-center gap-1.5 font-mono text-mono-sm ios-metric whitespace-nowrap">
+          <span id="gps-fix-pulse" class="gps-fix-pulse" aria-hidden="true"></span>
+          <span id="gps-signal-bars" class="gps-signal-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span id="gps-accuracy" class="text-ink-primary">±— m</span>
+          <span id="gps-signal-label" class="font-label text-label-sm text-ink-muted">GPS off</span>
+        </button>
       </div>
       <div id="active-filter-pill" class="hidden ios-glass self-start items-center gap-1.5 rounded-full pl-3 pr-1 py-0.5 border-accent-cyan/60 max-w-full pointer-events-auto" role="status" aria-live="polite">
         <span class="material-symbols-outlined text-[15px] text-accent-cyan" aria-hidden="true">filter_alt</span>
@@ -203,15 +208,7 @@
           <span>Clear Filter</span>
         </button>
       </div>
-      <button id="gps-telemetry" type="button" aria-expanded="false" aria-label="GPS signal telemetry" class="hidden ios-glass self-start rounded-full px-3 py-1.5 items-center gap-2 pointer-events-auto font-mono text-mono-sm ios-metric">
-        <span id="gps-fix-pulse" class="gps-fix-pulse" aria-hidden="true"></span>
-        <span id="gps-signal-bars" class="gps-signal-bars" aria-hidden="true"><span></span><span></span><span></span></span>
-        <span id="gps-accuracy" class="text-ink-primary">±— m</span>
-        <span id="gps-signal-label" class="font-label text-label-sm text-ink-muted">No fix</span>
-        <span class="w-px h-3 bg-white/30" aria-hidden="true"></span>
-        <span id="gps-satellites" class="text-ink-secondary">Sats: N/A (Web API)</span>
-      </button>
-      <div id="gps-telemetry-detail" class="hidden ios-glass-strong self-start rounded-2xl px-3.5 py-2.5 pointer-events-auto font-mono text-mono-sm ios-metric flex-col gap-1 min-w-[220px]" aria-live="polite">
+      <div id="gps-telemetry-detail" class="hidden ios-glass-strong self-end rounded-2xl px-3.5 py-2.5 pointer-events-auto font-mono text-mono-sm ios-metric flex-col gap-1 min-w-[220px]" aria-live="polite">
         <div class="flex justify-between gap-4"><span class="text-ink-muted">Position</span><span id="gps-detail-position" class="text-ink-primary">—</span></div>
         <div class="flex justify-between gap-4"><span class="text-ink-muted">Accuracy</span><span id="gps-detail-accuracy" class="text-ink-primary">—</span></div>
         <div class="flex justify-between gap-4"><span class="text-ink-muted">Altitude</span><span id="gps-detail-altitude" class="text-ink-primary">—</span></div>

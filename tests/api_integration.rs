@@ -471,3 +471,116 @@ async fn vlm_poi_refresh_cypher_hook_and_manual_poi_auto_snap_end_to_end() {
     assert!(shortest_json["rows"][0]["total_dist"].as_f64().unwrap() > 0.0);
     assert!(!shortest_json["rows"][0]["path"].as_array().unwrap().is_empty());
 }
+
+/// Togakushi panorama pins (photo pixel of the 1313 × 982 image, GPS), as in `oblique_ski_map.rs`.
+const TOGAKUSHI_PINS: [([f64; 2], [f64; 2]); 13] = [
+    ([403.0, 121.0], [36.74648, 138.12039]),
+    ([520.0, 367.0], [36.74863, 138.1083]),
+    ([318.0, 211.0], [36.75056, 138.11311]),
+    ([420.0, 494.0], [36.75239, 138.1022]),
+    ([446.0, 493.0], [36.752, 138.10247]),
+    ([381.0, 717.0], [36.7548, 138.09556]),
+    ([811.0, 390.0], [36.74689, 138.10022]),
+    ([464.0, 713.0], [36.75447, 138.09497]),
+    ([580.0, 767.0], [36.75355, 138.09331]),
+    ([707.0, 665.0], [36.75162, 138.09424]),
+    ([826.0, 393.0], [36.74665, 138.09999]),
+    ([1170.0, 703.0], [36.74679, 138.09063]),
+    ([1187.0, 620.0], [36.74464, 138.09238]),
+];
+
+#[tokio::test]
+async fn rectified_map_keeps_its_original_photo_for_map_view_poi_refresh_and_sharing() {
+    let (base_url, guard) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let image_b64 = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(fs::read("maps/togakushi_ski.png").unwrap())
+    };
+    let extra_anchors: Vec<JsonValue> = TOGAKUSHI_PINS[2..]
+        .iter()
+        .map(|(pixel, gps)| json!({ "px": pixel, "gps": gps }))
+        .collect();
+    let create_response = client
+        .post(format!("{base_url}/api/maps"))
+        .json(&json!({
+            "image_base64": image_b64,
+            "name": "Togakushi Original",
+            "map_type": "ski",
+            "anchor1_px": TOGAKUSHI_PINS[0].0,
+            "anchor1_gps": TOGAKUSHI_PINS[0].1,
+            "anchor2_px": TOGAKUSHI_PINS[1].0,
+            "anchor2_gps": TOGAKUSHI_PINS[1].1,
+            "img_w": 1313.0,
+            "img_h": 982.0,
+            "use_vlm_pois": false,
+            "use_vlm_paths": false,
+            "extra_anchors": extra_anchors,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_response.status(), 201);
+    let created: JsonValue = create_response.json().await.unwrap();
+    let map_id = created["id"].as_str().unwrap().to_string();
+
+    // The scan response and the map detail both describe the original photo and its model.
+    let original = &created["original_image"];
+    assert_eq!(original["image_url"], format!("/api/maps/{map_id}/original-image"));
+    let (original_width, original_height) = (original["width"].as_f64().unwrap(), original["height"].as_f64().unwrap());
+    assert_eq!((original_width, original_height), (1280.0, 957.0));
+    assert_eq!(original["rectification"]["control_points"].as_array().unwrap().len(), 13);
+    assert_eq!(original["rectification"]["base_model"], "homography");
+    let detail: JsonValue = client.get(format!("{base_url}/api/maps/{map_id}")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(detail["original_image"], *original);
+    let original_photo = client.get(format!("{base_url}/api/maps/{map_id}/original-image")).send().await.unwrap();
+    assert_eq!(original_photo.status(), 200);
+    assert_eq!(original_photo.headers()[reqwest::header::CONTENT_TYPE], "image/jpeg");
+    assert!(guard.path.join(format!("maps/{map_id}-original.jpg")).exists());
+
+    // Refresh VLM reads the original photo: a POI the VLM puts on a pin comes back at the pin's
+    // GPS position, through the same model as the rectified image.
+    let pin_uv = |index: usize| [TOGAKUSHI_PINS[index].0[0] / 1313.0, TOGAKUSHI_PINS[index].0[1] / 982.0];
+    let mock_vlm_url = spawn_mock_vlm_server(json!({
+        "map_type": "ski",
+        "pois": [
+            {"id": "vlm_1", "name": "Lift station", "category": "station", "x": pin_uv(5)[0], "y": pin_uv(5)[1]},
+            {"id": "vlm_2", "name": "Lodge", "category": "landmark", "x": pin_uv(9)[0], "y": pin_uv(9)[1]}
+        ],
+        "legend": []
+    }))
+    .await;
+    let refresh_response = client
+        .post(format!("{base_url}/api/maps/{map_id}/pois/refresh"))
+        .json(&json!({ "vlm_url": mock_vlm_url }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refresh_response.status(), 200);
+    let refreshed: JsonValue = refresh_response.json().await.unwrap();
+    assert!(refreshed["vlm_detail"].as_str().unwrap().contains("original photo"), "{}", refreshed["vlm_detail"]);
+    let refreshed_pois = refreshed["pois"].as_array().unwrap();
+    assert_eq!(refreshed_pois.len(), 2);
+    for (poi, pin_index) in refreshed_pois.iter().zip([5usize, 9]) {
+        let pin_gps = TOGAKUSHI_PINS[pin_index].1;
+        let error_meters = trailgraph::haversine(
+            (poi["lat"].as_f64().unwrap(), poi["lon"].as_f64().unwrap()),
+            (pin_gps[0], pin_gps[1]),
+        );
+        assert!(error_meters < 5.0, "{} is {error_meters:.1} m from its pin", poi["name"]);
+    }
+
+    // Export carries the original photo; deleting removes its file; import restores it.
+    let bundle: JsonValue = client.get(format!("{base_url}/api/maps/{map_id}/export")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(bundle["maps"][0]["original_image"]["mime"], "image/jpeg");
+    assert!(bundle["maps"][0]["map"].get("original_image_path").is_none());
+    let deleted = client.delete(format!("{base_url}/api/maps/{map_id}")).send().await.unwrap();
+    assert_eq!(deleted.status(), 200);
+    assert!(!guard.path.join(format!("maps/{map_id}-original.jpg")).exists());
+    let imported = client.post(format!("{base_url}/api/maps/import")).json(&bundle).send().await.unwrap();
+    assert_eq!(imported.status(), 200);
+    let reimported: JsonValue = client.get(format!("{base_url}/api/maps/{map_id}")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(reimported["original_image"]["rectification"], original["rectification"]);
+    let restored_photo = client.get(format!("{base_url}/api/maps/{map_id}/original-image")).send().await.unwrap();
+    assert_eq!(restored_photo.status(), 200);
+}

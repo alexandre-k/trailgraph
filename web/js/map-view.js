@@ -12,6 +12,8 @@ import {
 import { installRotationRenderSync, ROTATION_SAFE_RENDERER_PADDING } from "./rotation-render-sync.js";
 import { chooseClickTolerancePx } from "./poi-tap.js";
 import { shouldMarkMapRotated } from "./map-orientation.js";
+import { describeOriginalMapView, fitOriginalImageZoom } from "./original-image-projection.js";
+import { createOriginalImageCrs, originalPixelLatLng } from "./original-map-crs.js";
 
 /** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
 const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
@@ -59,11 +61,6 @@ export const STABLE_ZOOM_TILE_OPTIONS = Object.freeze({ updateWhenZooming: false
 export const satLayer = L.tileLayer(
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
   { maxZoom: 19, attribution: "Esri World Imagery", ...STABLE_ZOOM_TILE_OPTIONS },
-);
-
-export const streetLayer = L.tileLayer(
-  "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
-  { maxZoom: 19, attribution: "OpenStreetMap CARTO", ...STABLE_ZOOM_TILE_OPTIONS },
 );
 
 /**
@@ -126,26 +123,205 @@ export const puck = L.marker(appState.userPosition, {
   zIndexOffset: 1000,
 }).addTo(map);
 
-export function applyView() {
-  const mode = appState.mapViewMode;
-  if (mode === "sat") {
-    if (!map.hasLayer(satLayer)) satLayer.addTo(map);
-    if (map.hasLayer(streetLayer)) map.removeLayer(streetLayer);
-  } else {
-    if (!map.hasLayer(streetLayer)) streetLayer.addTo(map);
-    if (map.hasLayer(satLayer)) map.removeLayer(satLayer);
+/** Web Mercator, the CRS of the satellite view (Leaflet's default). */
+const SATELLITE_CRS = L.CRS.EPSG3857;
+/** On the map container while the Map view (original photo on slate) is shown. */
+export const ORIGINAL_MAP_CLASS = "original-map-mode";
+/** Zoom range of the Map view around the zoom that fits the whole photo. */
+const ORIGINAL_MAP_ZOOM_OUT_LEVELS = 2;
+const ORIGINAL_MAP_ZOOM_IN_LEVELS = 6;
+/** `localStorage` key of the overlay opacity slider (0–1). */
+export const OVERLAY_OPACITY_STORAGE_KEY = "trailgraph_overlay_opacity_v1";
+
+/** True while the Map view draws everything on the active map's original photo. */
+export function isOriginalMapMode() {
+  return appState.mapViewMode === "map" && Boolean(appState.originalMapView) && map.options.crs === appState.originalMapCrs;
+}
+
+/** Overlay opacity from `localStorage`, rounded to the slider's 0.1 steps (default 0.8). */
+export function loadOverlayOpacity(storage = globalThis.localStorage) {
+  try {
+    const stored = storage ? Number.parseFloat(storage.getItem(OVERLAY_OPACITY_STORAGE_KEY)) : Number.NaN;
+    if (Number.isFinite(stored)) return Math.round(Math.min(Math.max(stored, 0), 1) * 10) / 10;
+  } catch (error) {
+    console.warn("overlay opacity not readable", error);
   }
+  return 0.8;
+}
+
+/** Set the transposed map's opacity over the satellite (or slate) background: 0 = hidden, 1 = opaque. */
+export function setOverlayOpacity(opacity) {
+  const clamped = Math.round(Math.min(Math.max(Number(opacity) || 0, 0), 1) * 10) / 10;
+  appState.photoOpacity = clamped;
+  if (appState.photoOverlay) appState.photoOverlay.setOpacity(clamped);
+  if (appState.originalImageOverlay) appState.originalImageOverlay.setOpacity(clamped);
+  try {
+    globalThis.localStorage.setItem(OVERLAY_OPACITY_STORAGE_KEY, String(clamped));
+  } catch (error) {
+    console.warn("overlay opacity not saved", error);
+  }
+  syncOverlayOpacityControl();
+}
+
+/** Show the opacity slider while a transposed map is drawn, with its value in 0.1 steps. */
+export function syncOverlayOpacityControl() {
+  const control = $("overlay-opacity-control");
+  const slider = $("overlay-opacity");
+  const valueLabel = $("overlay-opacity-value");
+  const hasOverlay = Boolean(appState.photoOverlay || appState.originalImageOverlay);
+  if (control) {
+    control.classList.toggle("hidden", !hasOverlay);
+    control.classList.toggle("flex", hasOverlay);
+  }
+  if (slider && Number(slider.value) !== appState.photoOpacity) slider.value = String(appState.photoOpacity);
+  if (valueLabel) valueLabel.textContent = appState.photoOpacity.toFixed(1);
+}
+
+/** Zoom that fits the whole original photo, and the `LatLng` of its centre, under the Map CRS. */
+function originalImageFit() {
+  const view = appState.originalMapView;
+  return {
+    fitZoom: appState.originalMapCrs.fitZoom,
+    center: originalPixelLatLng(appState.originalMapCrs, view.width / 2, view.height / 2),
+  };
+}
+
+/**
+ * Swap the map's CRS (Web Mercator ↔ the original photo's pixels) without re-creating the map:
+ * Leaflet re-projects every layer on `viewreset`. Entering the Map view fits the whole photo;
+ * leaving it keeps the place and zoom that were on screen.
+ */
+function switchMapCrs(targetCrs) {
+  if (map.options.crs === targetCrs) return;
+  map.stop();
+  const enteringOriginal = targetCrs !== SATELLITE_CRS;
+  const previousCenter = map.getCenter();
+  const previousZoom = map.getZoom();
+  map.options.crs = targetCrs;
+  if (enteringOriginal) {
+    const { fitZoom, center } = originalImageFit();
+    map.options.minZoom = fitZoom - ORIGINAL_MAP_ZOOM_OUT_LEVELS;
+    map.options.maxZoom = fitZoom + ORIGINAL_MAP_ZOOM_IN_LEVELS;
+    setMapBearing(map, 0);
+    map._resetView(center, fitZoom);
+  } else {
+    map.options.minZoom = undefined;
+    map.options.maxZoom = undefined;
+    map._resetView(L.latLng(previousCenter.lat, previousCenter.lng), Math.min(previousZoom, 19));
+  }
+  map.fire("zoomlevelschange");
+}
+
+export function applyView() {
+  if (appState.mapViewMode === "map" && !appState.originalMapView) appState.mapViewMode = "sat";
+  const showOriginal = appState.mapViewMode === "map";
+  // Layers that do not belong to the target view leave before the CRS changes, so the
+  // satellite tiles are never requested in photo pixels (or the photo placed in Mercator).
+  if (showOriginal) {
+    if (map.hasLayer(satLayer)) map.removeLayer(satLayer);
+    if (appState.photoOverlay && map.hasLayer(appState.photoOverlay)) map.removeLayer(appState.photoOverlay);
+  } else if (appState.originalImageOverlay && map.hasLayer(appState.originalImageOverlay)) {
+    map.removeLayer(appState.originalImageOverlay);
+  }
+  switchMapCrs(showOriginal ? appState.originalMapCrs : SATELLITE_CRS);
+  if (showOriginal) {
+    if (!appState.originalImageOverlay) appState.originalImageOverlay = createOriginalImageOverlay();
+    if (appState.originalImageOverlay && !map.hasLayer(appState.originalImageOverlay)) appState.originalImageOverlay.addTo(map);
+  } else {
+    if (!map.hasLayer(satLayer)) satLayer.addTo(map);
+    if (appState.photoOverlay && !map.hasLayer(appState.photoOverlay)) appState.photoOverlay.addTo(map);
+  }
+  map.getContainer().classList.toggle(ORIGINAL_MAP_CLASS, showOriginal);
+
   const btnMap = $("btn-mode-map");
   const btnSat = $("btn-mode-sat");
   if (btnMap && btnSat) {
     const activeClass = "ios-glass-pill-active px-3 py-1 font-label text-label-sm";
     const idleClass = "px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm";
-    btnSat.className = mode === "sat" ? activeClass : idleClass;
-    btnMap.className = mode === "sat" ? idleClass : activeClass;
+    btnSat.className = showOriginal ? idleClass : activeClass;
+    btnMap.className = showOriginal ? activeClass : idleClass;
+    const hasOriginalView = Boolean(appState.originalMapView);
+    btnMap.setAttribute("aria-disabled", hasOriginalView ? "false" : "true");
+    btnMap.classList.toggle("opacity-50", !hasOriginalView);
+    btnMap.title = hasOriginalView
+      ? "Map: the original map image, with your GPS position drawn on it"
+      : "Map: open or transpose a map first";
+    btnMap.setAttribute("aria-pressed", showOriginal ? "true" : "false");
+    btnSat.setAttribute("aria-pressed", showOriginal ? "false" : "true");
   }
-  if (appState.photoOverlay) {
-    appState.photoOverlay.setOpacity(appState.photoOpacity);
+  if (appState.photoOverlay) appState.photoOverlay.setOpacity(appState.photoOpacity);
+  if (appState.originalImageOverlay) appState.originalImageOverlay.setOpacity(appState.photoOpacity);
+  syncOverlayOpacityControl();
+}
+
+/** The original photo, placed in its own pixel space under the Map CRS. */
+function createOriginalImageOverlay() {
+  const view = appState.originalMapView;
+  const crs = appState.originalMapCrs;
+  if (!view || !crs) return null;
+  return createAffineImageOverlay(
+    view.imageUrl,
+    {
+      topLeft: originalPixelLatLng(crs, 0, 0),
+      topRight: originalPixelLatLng(crs, view.width, 0),
+      bottomLeft: originalPixelLatLng(crs, 0, view.height),
+      bottomRight: originalPixelLatLng(crs, view.width, view.height),
+    },
+    { width: view.width, height: view.height },
+    { opacity: appState.photoOpacity, pane: "photo", className: "original-map-image" },
+  );
+}
+
+/**
+ * Make `descriptor` (`describeOriginalMapView`) the Map view of the active map, or clear it
+ * with `null`. In the Map view, a new map is shown at once, fitted; without one, Sat returns.
+ */
+export function setOriginalMapView(descriptor) {
+  if (appState.originalImageOverlay) {
+    if (map.hasLayer(appState.originalImageOverlay)) map.removeLayer(appState.originalImageOverlay);
+    appState.originalImageOverlay = null;
   }
+  appState.originalMapView = descriptor || null;
+  appState.originalMapCrs = null;
+  if (descriptor) {
+    const size = map.getSize();
+    const { fitZoom, scaleAtZoomZero } = fitOriginalImageZoom(descriptor.projection, size.x, size.y);
+    appState.originalMapCrs = createOriginalImageCrs(descriptor.projection, scaleAtZoomZero);
+    appState.originalMapCrs.fitZoom = fitZoom;
+  }
+  applyView();
+}
+
+/**
+ * Bring `latLngs` into view if they are not all on screen: `fitBounds` in the satellite view,
+ * and the same fit in photo pixels in the Map view (where a GPS bounding box is not a
+ * rectangle on screen).
+ */
+export function fitLatLngsIntoView(latLngs, { paddingFraction = 0.22, maxZoom = 18, animate = true } = {}) {
+  const points = (latLngs || []).map((latLng) => L.latLng(latLng));
+  if (!points.length) return;
+  const size = map.getSize();
+  const allVisible = points.every((latLng) => {
+    const containerPoint = map.latLngToContainerPoint(latLng);
+    return containerPoint.x >= 0 && containerPoint.y >= 0 && containerPoint.x <= size.x && containerPoint.y <= size.y;
+  });
+  if (allVisible) return;
+  if (!isOriginalMapMode()) {
+    const bounds = L.latLngBounds(points);
+    if (bounds.isValid()) map.fitBounds(bounds.pad(paddingFraction), { animate, duration: 0.65, maxZoom });
+    return;
+  }
+  const crs = appState.originalMapCrs;
+  const pixels = points.map((latLng) => crs.projection.project(latLng));
+  const minX = Math.min(...pixels.map((pixel) => pixel.x));
+  const maxX = Math.max(...pixels.map((pixel) => pixel.x));
+  const minY = Math.min(...pixels.map((pixel) => pixel.y));
+  const maxY = Math.max(...pixels.map((pixel) => pixel.y));
+  const spanX = Math.max((maxX - minX) * (1 + 2 * paddingFraction), 1);
+  const spanY = Math.max((maxY - minY) * (1 + 2 * paddingFraction), 1);
+  const scaleNeeded = Math.min(size.x / spanX, size.y / spanY);
+  const fitZoom = Math.floor(Math.log2(scaleNeeded / crs.scaleAtZoomZero));
+  map.setView(originalPixelLatLng(crs, (minX + maxX) / 2, (minY + maxY) / 2), Math.min(fitZoom, map.getMaxZoom()), { animate });
 }
 
 /** Show or hide the dashed placement ring around the user puck and the crosshair map cursor. */
@@ -197,19 +373,31 @@ export function hasRealUserPosition() {
  * Show `imageUrl` placed exactly by a Rust-shaped pixel→GPS `transform`
  * (`scale_rotate`, `translation`, `longitude_scale`) for an image of
  * `imageWidth` × `imageHeight` pixels. Returns `true` when the overlay was placed.
+ * `options.originalImage` is a map's `original_image` (rectified maps), used by the Map view;
+ * `options.isRectified` marks a stored image that is a rectification without one.
  */
-export function showTransformedPhotoOverlay(imageUrl, transform, imageWidth, imageHeight) {
-  clearPhotoOverlay();
+export function showTransformedPhotoOverlay(imageUrl, transform, imageWidth, imageHeight, options = {}) {
+  removeSatellitePhotoOverlay();
   const cornerLatLngs = computeImageCornerLatLngs(transform, imageWidth, imageHeight);
-  if (!imageUrl || !cornerLatLngs) return false;
+  if (!imageUrl || !cornerLatLngs) {
+    setOriginalMapView(null);
+    return false;
+  }
   try {
     appState.photoOverlay = createAffineImageOverlay(
       imageUrl,
       cornerLatLngs,
       { width: imageWidth, height: imageHeight },
       { opacity: appState.photoOpacity, pane: "photo" },
-    ).addTo(map);
-    map.fitBounds(appState.photoOverlay.getBounds().pad(0.12));
+    );
+    setOriginalMapView(
+      describeOriginalMapView(
+        { imageUrl, transform, width: imageWidth, height: imageHeight, isRectified: Boolean(options.isRectified) },
+        options.originalImage || null,
+        options.resolveUrl,
+      ),
+    );
+    if (!isOriginalMapMode()) map.fitBounds(appState.photoOverlay.getBounds().pad(0.12));
     return true;
   } catch (error) {
     console.warn("transformed photo overlay failed", error);
@@ -229,6 +417,7 @@ export function showPhotoOverlay(imageUrl, pixel1, gps1, pixel2, gps2, imageWidt
 /**
  * Legacy fallback for records without a stored transform: stretches the image to the
  * north-aligned bounding box, which is only exact when the calibration has no rotation.
+ * Such a map has no Map view.
  */
 export function showBoundsPhotoOverlay(imageUrl, bounds) {
   clearPhotoOverlay();
@@ -252,6 +441,7 @@ export function showBoundsPhotoOverlay(imageUrl, bounds) {
       pane: "photo",
       interactive: false,
     }).addTo(map);
+    syncOverlayOpacityControl();
     map.fitBounds(latLngBounds.pad(0.12));
     return true;
   } catch (error) {
@@ -260,12 +450,19 @@ export function showBoundsPhotoOverlay(imageUrl, bounds) {
   }
 }
 
-export function clearPhotoOverlay() {
+function removeSatellitePhotoOverlay() {
   if (appState.photoOverlay) {
-    map.removeLayer(appState.photoOverlay);
+    if (map.hasLayer(appState.photoOverlay)) map.removeLayer(appState.photoOverlay);
     appState.photoOverlay = null;
   }
 }
 
+/** Remove the transposed map from both views (back to Sat when the Map view was open). */
+export function clearPhotoOverlay() {
+  removeSatellitePhotoOverlay();
+  setOriginalMapView(null);
+}
+
+appState.photoOpacity = loadOverlayOpacity();
 satLayer.addTo(map);
 applyView();

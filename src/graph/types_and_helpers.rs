@@ -867,7 +867,7 @@ pub fn load_map_record_and_graph(
 
     let record_rows = query_to_row_maps(
         &mut connection,
-        "MATCH (m:MapRecord {id: $id}) RETURN m.id AS id, m.name AS name, m.map_type AS map_type, m.created_at AS created_at, m.center_lat AS center_lat, m.center_lon AS center_lon, m.min_lat AS min_lat, m.max_lat AS max_lat, m.min_lon AS min_lon, m.max_lon AS max_lon, m.image_width AS image_width, m.image_height AS image_height, m.transform_json AS transform_json, m.image_path AS image_path, m.vlm_status AS vlm_status, m.source AS source, m.node_count AS node_count, m.poi_count AS poi_count, m.edge_count AS edge_count",
+        "MATCH (m:MapRecord {id: $id}) RETURN m.id AS id, m.name AS name, m.map_type AS map_type, m.created_at AS created_at, m.center_lat AS center_lat, m.center_lon AS center_lon, m.min_lat AS min_lat, m.max_lat AS max_lat, m.min_lon AS min_lon, m.max_lon AS max_lon, m.image_width AS image_width, m.image_height AS image_height, m.transform_json AS transform_json, m.image_path AS image_path, m.vlm_status AS vlm_status, m.source AS source, m.node_count AS node_count, m.poi_count AS poi_count, m.edge_count AS edge_count, m.original_image_path AS original_image_path, m.original_width AS original_width, m.original_height AS original_height, m.original_model_json AS original_model_json",
         &params,
     )?;
 
@@ -1010,6 +1010,17 @@ pub fn load_map_record_and_graph(
     let transform: Option<JsonValue> = record
         .and_then(|r| row_string(r, "transform_json"))
         .and_then(|raw| serde_json::from_str(&raw).ok());
+    let original_image = record
+        .and_then(original_image_from_row)
+        .and_then(|original| {
+            let model: JsonValue = serde_json::from_str(&original.model_json).ok()?;
+            Some(json!({
+                "image_url": format!("/api/maps/{map_id}/original-image"),
+                "width": original.width,
+                "height": original.height,
+                "rectification": model,
+            }))
+        });
     let bounds = record.and_then(|r| {
         Some(json!({
             "min_lat": row_f64(r, "min_lat")?,
@@ -1048,6 +1059,7 @@ pub fn load_map_record_and_graph(
         "vlm_status": record.and_then(|r| row_string(r, "vlm_status")).unwrap_or_default(),
         "bounds": bounds,
         "transform": transform,
+        "original_image": original_image,
         "geojson": {
             "type": "FeatureCollection",
             "features": features
@@ -1122,6 +1134,59 @@ pub fn load_map_record(database: &Database, map_id: &str) -> GraphResult<Option<
 }
 
 /// Resolve the relative image path stored on a `:MapRecord`.
+/// The original (unwarped) photo of a rectified map, as stored on its `:MapRecord`
+/// (`original_image_path`, `original_width`, `original_height`, `original_model_json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredOriginalImage {
+    /// Relative to `$DATA_DIR`.
+    pub image_path: String,
+    /// Pixel size the model maps into (the scan's work image).
+    pub width: usize,
+    pub height: usize,
+    /// `rectify::RectificationModel` as JSON.
+    pub model_json: String,
+}
+
+fn original_image_from_row(row: &HashMap<String, Value>) -> Option<StoredOriginalImage> {
+    let image_path = row_string(row, "original_image_path").filter(|path| !path.trim().is_empty())?;
+    let model_json = row_string(row, "original_model_json").filter(|json| !json.trim().is_empty())?;
+    let width = row_i64(row, "original_width").filter(|width| *width > 0)? as usize;
+    let height = row_i64(row, "original_height").filter(|height| *height > 0)? as usize;
+    Some(StoredOriginalImage { image_path, width, height, model_json })
+}
+
+/// Record a rectified map's original photo and model on its `:MapRecord`.
+pub fn store_original_image(database: &Database, map_id: &str, original: &StoredOriginalImage) -> GraphResult<()> {
+    let mut connection = database.connect().map_err(to_error_string)?;
+    let mut params = BTreeMap::new();
+    params.insert("id".into(), str_param(map_id));
+    params.insert("original_image_path".into(), str_param(&original.image_path));
+    params.insert("original_width".into(), Value::Int(original.width as i64));
+    params.insert("original_height".into(), Value::Int(original.height as i64));
+    params.insert("original_model_json".into(), str_param(&original.model_json));
+    connection
+        .query_with_params(
+            "MATCH (m:MapRecord {id: $id}) SET m.original_image_path = $original_image_path, m.original_width = $original_width, m.original_height = $original_height, m.original_model_json = $original_model_json",
+            params,
+        )
+        .map_err(to_error_string)?;
+    database.checkpoint().map_err(to_error_string)?;
+    Ok(())
+}
+
+/// A map's stored original photo, when it was rectified and the photo was kept.
+pub fn load_original_image(database: &Database, map_id: &str) -> GraphResult<Option<StoredOriginalImage>> {
+    let mut connection = database.connect().map_err(to_error_string)?;
+    let mut params = BTreeMap::new();
+    params.insert("id".into(), str_param(map_id));
+    let rows = query_to_row_maps(
+        &mut connection,
+        "MATCH (m:MapRecord {id: $id}) RETURN m.original_image_path AS original_image_path, m.original_width AS original_width, m.original_height AS original_height, m.original_model_json AS original_model_json",
+        &params,
+    )?;
+    Ok(rows.first().and_then(original_image_from_row))
+}
+
 pub fn get_map_image_path(database: &Database, map_id: &str) -> GraphResult<Option<String>> {
     let mut connection = database.connect().map_err(to_error_string)?;
     let mut params = BTreeMap::new();
@@ -1143,6 +1208,8 @@ pub fn get_map_image_path(database: &Database, map_id: &str) -> GraphResult<Opti
 pub struct DeletedMapRecord {
     pub map_id: String,
     pub image_path: Option<String>,
+    /// The original photo of a rectified map (`original_image_path`), if stored.
+    pub original_image_path: Option<String>,
 }
 
 fn delete_map_from_connection(
@@ -1153,13 +1220,14 @@ fn delete_map_from_connection(
     params.insert("id".into(), str_param(map_id));
     let record_rows = query_to_row_maps(
         connection,
-        "MATCH (m:MapRecord {id: $id}) RETURN m.image_path AS image_path",
+        "MATCH (m:MapRecord {id: $id}) RETURN m.image_path AS image_path, m.original_image_path AS original_image_path",
         &params,
     )?;
     let Some(record_row) = record_rows.first() else {
         return Ok(None);
     };
     let image_path = row_string(record_row, "image_path").filter(|path| !path.is_empty());
+    let original_image_path = row_string(record_row, "original_image_path").filter(|path| !path.is_empty());
 
     connection
         .query_with_params(
@@ -1183,6 +1251,7 @@ fn delete_map_from_connection(
     Ok(Some(DeletedMapRecord {
         map_id: map_id.to_string(),
         image_path,
+        original_image_path,
     }))
 }
 

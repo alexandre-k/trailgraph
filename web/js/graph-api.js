@@ -10,7 +10,7 @@ import {
   setStatusLine,
   showToast,
 } from "./state.js";
-import { map, puck, CYPHER_HITS_PANE } from "./map-view.js";
+import { map, puck, CYPHER_HITS_PANE, fitLatLngsIntoView, isOriginalMapMode } from "./map-view.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
 import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
 import { waitForEmbeddedBackend } from "./embedded-backend.js";
@@ -299,16 +299,30 @@ export function selectEdge(edgeKey) {
   return true;
 }
 
+/** One serial per standalone scan graph, so each scan is its own map for the Smart Search. */
+const STANDALONE_SCAN_SERIALS = new WeakMap();
+let nextStandaloneScanSerial = 1;
+function standaloneScanSerial(standaloneGraph) {
+  if (!standaloneGraph || typeof standaloneGraph !== "object") return "sample";
+  if (!STANDALONE_SCAN_SERIALS.has(standaloneGraph)) {
+    STANDALONE_SCAN_SERIALS.set(standaloneGraph, nextStandaloneScanSerial);
+    nextStandaloneScanSerial += 1;
+  }
+  return String(STANDALONE_SCAN_SERIALS.get(standaloneGraph));
+}
+
 /**
  * Select the drawn trail edge passing nearest `containerPoint` within `EDGE_TAP_RADIUS_PX`.
  * Called after the POI test (a POI dot near the finger wins). Returns true when one was selected.
  */
 export function selectEdgeNearContainerPoint(containerPoint, maxRadiusPx = EDGE_TAP_RADIUS_PX) {
   if (!containerPoint || !appState.edgeTapTargets.length || appState.poiPlacementActive) return false;
-  const viewBounds = map.getBounds().pad(0.2);
+  // In the Map view a GPS bounding box of the screen is not a rectangle on the photo (and has no
+  // exact corners beyond the model's horizon), so every edge is tested there.
+  const viewBounds = isOriginalMapMode() ? null : map.getBounds().pad(0.2);
   const candidates = [];
   for (const target of appState.edgeTapTargets) {
-    if (!target.bounds.intersects(viewBounds)) continue;
+    if (viewBounds && !target.bounds.intersects(viewBounds)) continue;
     candidates.push({
       edgeKey: target.edgeKey,
       points: target.latLngs.map((latLng) => map.latLngToContainerPoint(latLng)),
@@ -499,17 +513,8 @@ export function renderGlowingCypherRoute(routeInfo) {
   }).addTo(routeLayerGroup);
   endMarker.bindPopup("B • " + routeInfo.endLabel + distanceNote);
 
-  const routeBounds = L.latLngBounds(coordinates);
-  if (
-    routeInfo.fitRouteToView !== false &&
-    routeBounds.isValid() &&
-    !map.getBounds().contains(routeBounds)
-  ) {
-    map.fitBounds(routeBounds.pad(0.22), {
-      animate: true,
-      duration: 0.65,
-      maxZoom: 18,
-    });
+  if (routeInfo.fitRouteToView !== false) {
+    fitLatLngsIntoView(coordinates, { paddingFraction: 0.22, maxZoom: 18 });
   }
 }
 
@@ -828,8 +833,10 @@ function wireCypherRowSelection(rowHits, pointMarkers) {
       map.setView(pointLatLng, Math.max(map.getZoom(), CYPHER_SELECTED_MIN_ZOOM));
       selectedMarkers[0].openPopup();
     } else {
-      const bounds = L.latLngBounds(selectedMarkers.map((marker) => marker.getLatLng()));
-      map.fitBounds(bounds, { padding: [40, 40], maxZoom: CYPHER_SELECTED_MIN_ZOOM });
+      fitLatLngsIntoView(
+        selectedMarkers.map((marker) => marker.getLatLng()),
+        { paddingFraction: 0.12, maxZoom: CYPHER_SELECTED_MIN_ZOOM },
+      );
     }
   }
 
@@ -1056,7 +1063,6 @@ export async function loadRoute() {
   if (appState.selectedGoalId) params.set("to", appState.selectedGoalId);
   const pathFilterWire = pathFilterToWire(appState.pathFilter);
   if (pathFilterWire) params.set("path_filter", JSON.stringify(pathFilterWire));
-  if (appState.stepFreeOnly) params.set("step_free", "true");
 
   let routeResponse = await getJson("/api/route?" + params.toString());
   if (appState.standaloneGraph) {
@@ -1245,9 +1251,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
   window.dispatchEvent(
     new CustomEvent("trailgraph:graph-rendered", {
       detail: {
-        mapKey: isStandalone
-          ? "standalone:" + (routeJson.network || []).length + ":" + (routeJson.all_nodes || []).length
-          : appState.activeScenario || "park",
+        mapKey: isStandalone ? "standalone:" + standaloneScanSerial(appState.standaloneGraph) : appState.activeScenario || "park",
       },
     }),
   );

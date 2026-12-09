@@ -58,13 +58,12 @@ function describeRouteOrigin() {
 
 /**
  * Standalone map (app without a backend): route on the in-memory graph from the green dot to
- * the destination POI with the active Smart Search / step-free filters, drawn with the same layers as a
+ * the destination POI with the active Smart Search filter (step-free included), drawn with the same layers as a
  * backend route (dashed green connector, cyan halo under a white core, B badge).
  */
 function runStandaloneDestinationRoute({ fitRouteToView }) {
   const destination = appState.standaloneGraph.nodes.get(appState.selectedGoalId);
   const route = routeStandaloneFromPosition(appState.standaloneGraph, appState.userPosition, appState.selectedGoalId, {
-    stepFreeOnly: appState.stepFreeOnly,
     pathFilter: appState.pathFilter,
   });
   if (route.error) {
@@ -107,7 +106,7 @@ async function runDestinationRoute({ fitRouteToView }) {
   const resultJson = await executeMapCypher(
     appState.activeScenario,
     routeQuery,
-    buildRouteFilterParams(pathFilterToWire(appState.pathFilter), appState.stepFreeOnly),
+    buildRouteFilterParams(pathFilterToWire(appState.pathFilter)),
     null,
     {
       isCurrent: () =>

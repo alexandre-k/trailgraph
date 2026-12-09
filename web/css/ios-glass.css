@@ -469,3 +469,64 @@ path.poi-tap-pulse {
     transition: none;
   }
 }
+
+/* Map view: the original map image on slate, with no tile layer behind it, so the artwork and
+   the glass controls keep their contrast. */
+#main-map.original-map-mode,
+#main-map.original-map-mode .leaflet-map-pane {
+  background-color: var(--slate-deep);
+}
+
+#main-map.original-map-mode .original-map-image {
+  image-rendering: auto;
+  box-shadow: 0 0 0 1px rgba(226, 232, 240, 0.18);
+}
+
+/* Overlay opacity slider: a thin cyan track with a glass thumb, 0–1 in steps of 0.1. */
+.overlay-opacity-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 22px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+.overlay-opacity-range:focus-visible {
+  outline: 2px solid var(--accent-cyan, #22d3ee);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+
+.overlay-opacity-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(226, 232, 240, 0.25), #22d3ee);
+}
+
+.overlay-opacity-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(226, 232, 240, 0.25), #22d3ee);
+}
+
+.overlay-opacity-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.45);
+}
+
+.overlay-opacity-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #22d3ee;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.45);
+}

@@ -6,6 +6,7 @@ import {
   describePathFilter,
   edgeMatchesPathFilter,
   parsePathFilterQuery,
+  restrictFilterToMapKeywords,
   pathFilterToWire,
 } from "../path-filter.js";
 import { isEdgeAllowed } from "../standalone-graph.js";
@@ -91,5 +92,30 @@ describe("Smart Search path filter", () => {
     ]);
     assert.ok(park.some((entry) => entry.keyword === "step-free"));
     assert.ok(park.some((entry) => entry.keyword === "trail"));
+  });
+});
+
+describe("Smart Search keywords belong to the map on screen", () => {
+  const parkKeywords = [{ keyword: "walkway", count: 120 }, { keyword: "beginner", count: 120 }, { keyword: "step-free", count: 80 }];
+
+  it("keeps the terms this map has and reports the others", () => {
+    const { filter } = parsePathFilterQuery("beginner lifts");
+    const restricted = restrictFilterToMapKeywords(filter, parkKeywords);
+    assert.deepEqual(restricted.filter, { difficulties: ["beginner"], pathTypes: [], stepFreeOnly: false });
+    assert.deepEqual(restricted.absentKeywords, ["lift"]);
+  });
+
+  it("refuses a search made only of another map's attributes", () => {
+    const { filter } = parsePathFilterQuery("expert ski runs");
+    const restricted = restrictFilterToMapKeywords(filter, parkKeywords);
+    assert.equal(restricted.filter, null);
+    assert.deepEqual(restricted.absentKeywords, ["expert", "ski run"]);
+  });
+
+  it("allows step-free only where some paths are not step-free", () => {
+    const { filter } = parsePathFilterQuery("step-free walkways");
+    assert.deepEqual(restrictFilterToMapKeywords(filter, parkKeywords).filter, { difficulties: [], pathTypes: ["walkway"], stepFreeOnly: true });
+    const allStepFree = restrictFilterToMapKeywords(filter, ["walkway"]);
+    assert.deepEqual(allStepFree.absentKeywords, ["step-free"]);
   });
 });

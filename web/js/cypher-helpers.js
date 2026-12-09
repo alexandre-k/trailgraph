@@ -128,12 +128,11 @@ export function buildRouteFromGpsCypher(availableNodes = [], selectedGoalId = ""
 
 /**
  * Optional `route_from_gps` params mirroring the active Smart Search filter (`path_filter`, the
- * wire object of `pathFilterToWire`) and the step-free toggle.
+ * wire object of `pathFilterToWire`; step-free is its `step_free` field).
  */
-export function buildRouteFilterParams(pathFilterWire, stepFreeOnly) {
+export function buildRouteFilterParams(pathFilterWire) {
   const params = {};
   if (pathFilterWire) params.path_filter = pathFilterWire;
-  if (stepFreeOnly) params.step_free = true;
   return params;
 }
 

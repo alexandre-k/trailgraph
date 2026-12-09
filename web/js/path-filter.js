@@ -169,6 +169,33 @@ export function parsePathFilterQuery(queryText) {
   return { filter: isEmptyFilter(filter) ? null : filter, unknownWords };
 }
 
+/**
+ * Keep only the filter terms that exist on the current map: `mapKeywords` are that map's Recurring
+ * Keywords (all of them, from `collectRecurringKeywords`). Returns the narrowed filter (null when
+ * nothing is left) and the keywords that were asked for but are not on this map, so a search can
+ * never select paths by another map's attributes.
+ */
+export function restrictFilterToMapKeywords(filter, mapKeywords) {
+  if (isEmptyFilter(filter)) return { filter: null, absentKeywords: [] };
+  const available = new Set((mapKeywords || []).map((entry) => (typeof entry === "string" ? entry : entry.keyword)));
+  const absentKeywords = [];
+  const difficulties = filter.difficulties.filter((grade) => {
+    const isPresent = available.has(grade);
+    if (!isPresent) absentKeywords.push(grade);
+    return isPresent;
+  });
+  const pathTypes = filter.pathTypes.filter((pathType) => {
+    const keyword = PATH_TYPE_KEYWORDS[pathType] || pathType;
+    const isPresent = available.has(keyword);
+    if (!isPresent) absentKeywords.push(keyword);
+    return isPresent;
+  });
+  const stepFreeOnly = filter.stepFreeOnly && available.has("step-free");
+  if (filter.stepFreeOnly && !stepFreeOnly) absentKeywords.push("step-free");
+  const narrowed = { difficulties, pathTypes, stepFreeOnly };
+  return { filter: isEmptyFilter(narrowed) ? null : narrowed, absentKeywords };
+}
+
 /** Whether `edge` (backend network edge or standalone edge) is drawn and routed under `filter`. */
 export function edgeMatchesPathFilter(edge, filter) {
   if (isEmptyFilter(filter) || isConnectorEdge(edge)) return true;

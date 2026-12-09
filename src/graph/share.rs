@@ -38,6 +38,8 @@ pub struct MapExport {
     pub entry: JsonValue,
     /// Stored image path relative to `$DATA_DIR`, if the map has one.
     pub image_path: Option<String>,
+    /// A rectified map's original photo, relative to `$DATA_DIR`, if stored.
+    pub original_image_path: Option<String>,
 }
 
 /// What importing one bundle entry changed.
@@ -66,6 +68,10 @@ pub struct ImportedMapSummary {
     /// imported map has no image yet.
     #[serde(skip)]
     pub image_path_to_write: Option<String>,
+    /// Where the caller should write the bundle's `original_image` (a rectified map's original
+    /// photo), when the map is imported as a new record.
+    #[serde(skip)]
+    pub original_image_path_to_write: Option<String>,
 }
 
 fn is_cypher_identifier(text: &str) -> bool {
@@ -136,6 +142,10 @@ pub fn export_map_bundle_entry(database: &Database, map_id: &str) -> GraphResult
         .remove("image_path")
         .and_then(|path| path.as_str().map(str::to_string))
         .filter(|path| !path.trim().is_empty());
+    let original_image_path = record_properties
+        .remove("original_image_path")
+        .and_then(|path| path.as_str().map(str::to_string))
+        .filter(|path| !path.trim().is_empty());
 
     let node_rows = query_to_row_maps(
         &mut connection,
@@ -201,7 +211,7 @@ pub fn export_map_bundle_entry(database: &Database, map_id: &str) -> GraphResult
         "nodes": nodes,
         "relationships": relationships,
     });
-    Ok(Some(MapExport { entry, image_path }))
+    Ok(Some(MapExport { entry, image_path, original_image_path }))
 }
 
 /// Cypher property map literal `{key: $prefix0, …}` and its parameters. Keys that are not
@@ -356,6 +366,19 @@ pub fn import_map_bundle_entry(
             "image_path".into(),
             json!(if has_image { image_file(&target_map_id) } else { String::new() }),
         );
+        // The original photo travels as `original_image`; without it the stored path would dangle.
+        let has_original_image = entry
+            .get("original_image")
+            .and_then(|image| image.get("base64"))
+            .and_then(JsonValue::as_str)
+            .is_some_and(|encoded| !encoded.trim().is_empty());
+        if has_original_image {
+            let original_path = format!("maps/{target_map_id}-original.jpg");
+            record_properties.insert("original_image_path".into(), json!(original_path));
+            summary.original_image_path_to_write = Some(original_path);
+        } else {
+            record_properties.remove("original_image_path");
+        }
         if renamed {
             record_properties.insert("name".into(), json!(format!("{incoming_name} (imported)")));
             summary.name = format!("{incoming_name} (imported)");

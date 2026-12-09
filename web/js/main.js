@@ -17,6 +17,8 @@ import {
 import {
   map,
   applyView,
+  isOriginalMapMode,
+  setOverlayOpacity,
   setPlacementIndicator,
   setUserPosition,
   hasRealUserPosition,
@@ -95,7 +97,7 @@ import {
   stopGpsTelemetry,
 } from "./gps-telemetry.js";
 import { initMapCompass } from "./map-compass.js";
-import { initSmartSearch, refreshRecurringKeywords } from "./smart-search.js";
+import { initSmartSearch, MAP_CHANGING_EVENT, refreshRecurringKeywords } from "./smart-search.js";
 import { initEdgeSelectionUi } from "./edge-selection-ui.js";
 import {
   addExtraPin,
@@ -120,14 +122,28 @@ function wireLayerToggle() {
   const btnSat = $("btn-mode-sat");
   if (btnMap)
     btnMap.onclick = () => {
+      if (!appState.originalMapView) {
+        setStatusLine("Map view: open a map from History or transpose one first");
+        return;
+      }
       appState.mapViewMode = "map";
       applyView();
+      setStatusLine(
+        appState.originalMapView.isOriginalPhoto
+          ? "Map view: original map image · your GPS position is projected onto it"
+          : "Map view: this map was rectified before original photos were kept — transpose it again to see the original",
+      );
     };
   if (btnSat)
     btnSat.onclick = () => {
       appState.mapViewMode = "sat";
       applyView();
     };
+  const opacitySlider = $("overlay-opacity");
+  if (opacitySlider) {
+    opacitySlider.value = String(appState.photoOpacity);
+    opacitySlider.addEventListener("input", () => setOverlayOpacity(opacitySlider.value));
+  }
   applyView();
 }
 
@@ -472,26 +488,6 @@ function wireCypherDrawer() {
   }
 }
 
-function refreshRoutesAfterFilterChange() {
-  if (hasRouteDestination()) {
-    loadRoute();
-    refreshDestinationRoute({ immediate: true });
-    return;
-  }
-  clearActiveCypherRouteLayer();
-  loadRoute();
-}
-
-function wireRouteFilters() {
-  const stepFreeCheckbox = $("filter-step-free");
-  if (stepFreeCheckbox) {
-    stepFreeCheckbox.onchange = () => {
-      appState.stepFreeOnly = Boolean(stepFreeCheckbox.checked);
-      refreshRoutesAfterFilterChange();
-    };
-  }
-}
-
 function formatHistoryTime(ts) {
   if (!ts) return "";
   const d = new Date(ts);
@@ -749,6 +745,7 @@ async function selectHistoryItem(item) {
   if (sheet) sheet.classList.add("hidden");
 
   clearStandaloneMap();
+  window.dispatchEvent(new CustomEvent(MAP_CHANGING_EVENT));
   const detail = await fetchMapDetail(item.id);
   appState.activeMapDetail = detail;
   if (detail && detail.bounds) {
@@ -762,6 +759,11 @@ async function selectHistoryItem(item) {
         detail.transform,
         detail.image_width,
         detail.image_height,
+        {
+          originalImage: detail.original_image || null,
+          isRectified: /\.png$/i.test(detail.image_path || ""),
+          resolveUrl: getBackendAssetUrl,
+        },
       );
       if (!placedExactly) {
         showBoundsPhotoOverlay(getBackendAssetUrl(detail.image_url), detail.bounds);
@@ -933,7 +935,9 @@ function wireRecenter() {
   const btn = $("btn-recenter");
   if (btn)
     btn.onclick = () => {
-      map.setView(appState.userPosition, 17);
+      // The Map view keeps its zoom and pans smoothly over the original photo.
+      if (isOriginalMapMode()) map.panTo(appState.userPosition, { animate: true, duration: 0.6 });
+      else map.setView(appState.userPosition, 17);
       loadRoute();
     };
 }
@@ -1292,7 +1296,6 @@ function wireCalibration() {
 function boot() {
   initGpsTelemetry();
   wireLayerToggle();
-  wireRouteFilters();
   wireCypherDrawer();
   wireHistorySheet();
   wireTransposeNav();

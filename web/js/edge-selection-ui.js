@@ -57,7 +57,6 @@ async function routeAlongSelectedEdge() {
   let originSnap = null;
   if (appState.standaloneGraph) {
     const route = routeStandaloneFromPosition(appState.standaloneGraph, userLatLng, plan.entryNodeId, {
-      stepFreeOnly: appState.stepFreeOnly,
       pathFilter: appState.pathFilter,
     });
     if (route.error) {
@@ -76,7 +75,6 @@ async function routeAlongSelectedEdge() {
     params.set("to", plan.entryNodeId);
     const pathFilterWire = pathFilterToWire(appState.pathFilter);
     if (pathFilterWire) params.set("path_filter", JSON.stringify(pathFilterWire));
-    if (appState.stepFreeOnly) params.set("step_free", "true");
     const response = await getJson("/api/route?" + params.toString());
     if (requestId !== routeRequestId) return;
     if (!response || !response.ok) {

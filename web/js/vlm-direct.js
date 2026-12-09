@@ -13,6 +13,8 @@ import { POI_CATEGORIES } from "./cypher-helpers.js";
 export const DIRECT_VLM_TIMEOUT_MS = 240 * 1000;
 export const DIRECT_VLM_TEMPERATURE = 0.1;
 export const DIRECT_VLM_MAX_TOKENS = 4096;
+/** Reasoning switched off in every on-device VLM request, like the backend (`VLM_REASONING_EFFORT`). */
+export const DIRECT_VLM_REASONING = Object.freeze({ effort: "none" });
 const COORDINATE_GRID = 1000;
 const MAX_PATHS = 24;
 const MAX_POINTS_PER_PATH = 24;
@@ -71,6 +73,7 @@ export function buildDirectVlmRequestBody({ model, prompt, imageDataUrl }) {
     model,
     temperature: DIRECT_VLM_TEMPERATURE,
     max_tokens: DIRECT_VLM_MAX_TOKENS,
+    reasoning: { ...DIRECT_VLM_REASONING },
     stream: false,
     messages: [
       {
