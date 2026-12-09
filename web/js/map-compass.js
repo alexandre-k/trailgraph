@@ -16,18 +16,13 @@
  */
 
 import { $, appState, showToast } from "./state.js";
-import { getMapBearing, getNorthOffsetDegrees, getNorthUpBearing, isOriginalMapMode, setMapBearing, supportsMapRotation } from "./map-view.js";
-import { classifyCompassTap, interpolateBearing, isNorthUp, normalizeBearingDegrees } from "./map-orientation.js";
+import { getMapBearing, getNorthOnScreenDegrees, getNorthUpBearing, isOriginalMapMode, setMapBearing, supportsMapRotation } from "./map-view.js";
+import { classifyCompassTap, interpolateBearing, isNorthUp } from "./map-orientation.js";
 
 const RESET_DURATION_MS = 380;
 
 let resetAnimationFrame = null;
 let previousTap = null;
-
-/** Screen direction of North, clockwise from "up": what the needle shows. */
-function northOnScreenDegrees(map) {
-  return normalizeBearingDegrees(getMapBearing(map) + getNorthOffsetDegrees(map));
-}
 
 function renderMapDirectionButton(map) {
   const button = $("btn-map-direction");
@@ -39,7 +34,7 @@ function renderMapDirectionButton(map) {
 
 function renderCompass(map) {
   renderMapDirectionButton(map);
-  const bearing = northOnScreenDegrees(map);
+  const bearing = getNorthOnScreenDegrees(map);
   const needle = $("compass-needle");
   if (needle) needle.style.transform = "rotate(" + bearing.toFixed(1) + "deg)";
   const button = $("btn-compass");

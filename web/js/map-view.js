@@ -11,7 +11,13 @@ import {
 
 import { installRotationRenderSync, ROTATION_SAFE_RENDERER_PADDING } from "./rotation-render-sync.js";
 import { chooseClickTolerancePx } from "./poi-tap.js";
-import { shouldMarkMapRotated } from "./map-orientation.js";
+import { normalizeBearingDegrees, shouldMarkMapRotated } from "./map-orientation.js";
+import {
+  headingExpiresInMilliseconds,
+  isHeadingCurrent,
+  nextHeadingState,
+  puckArrowRotationDegrees,
+} from "./gps-heading.js";
 import { describeOriginalMapView, fitOriginalImageZoom, northBearingOnImage } from "./original-image-projection.js";
 import { createOriginalImageCrs, originalPixelLatLng } from "./original-map-crs.js";
 
@@ -112,16 +118,29 @@ export const CYPHER_HITS_PANE = "cypherHits";
 map.createPane(CYPHER_HITS_PANE, ROTATING_PANE_CONTAINER);
 map.getPane(CYPHER_HITS_PANE).style.zIndex = 450;
 
+/**
+ * The user puck: a green dot, or a green arrow pointing along the GNSS course while the phone
+ * moves (`updateUserHeading`). The arrow's tip and notch sit symmetric about the icon centre, so
+ * the position is the arrow's middle at every rotation.
+ */
+const PUCK_SIZE_PX = 28;
 export const puck = L.marker(appState.userPosition, {
   icon: L.divIcon({
     className: "",
     html:
-      '<div class="puck-wrap" title="YOU (GPS)"><div class="placement-ring"></div><div class="puck"></div></div>',
-    iconSize: [16, 16],
-    iconAnchor: [8, 8],
+      '<div class="puck-wrap" title="YOU (GPS)"><div class="placement-ring"></div>' +
+      '<svg class="puck-heading" viewBox="0 0 28 28" aria-hidden="true">' +
+      '<circle class="puck-heading-halo" cx="14" cy="14" r="13"></circle>' +
+      '<path class="puck-heading-arrow" d="M14 3.5 L21.5 23 L14 18.6 L6.5 23 Z"></path></svg>' +
+      '<div class="puck"></div></div>',
+    iconSize: [PUCK_SIZE_PX, PUCK_SIZE_PX],
+    iconAnchor: [PUCK_SIZE_PX / 2, PUCK_SIZE_PX / 2],
   }),
   zIndexOffset: 1000,
 }).addTo(map);
+let headingExpiryTimer = null;
+/** Last arrow rotation drawn, unwrapped, so an animated turn takes the short way round. */
+let drawnArrowRotation = null;
 
 /** Web Mercator, the CRS of the satellite view (Leaflet's default). */
 const SATELLITE_CRS = L.CRS.EPSG3857;
@@ -360,6 +379,64 @@ export function fitLatLngsIntoView(latLngs, { paddingFraction = 0.22, maxZoom = 
   map.setView(originalPixelLatLng(crs, (minX + maxX) / 2, (minY + maxY) / 2), Math.min(fitZoom, map.getMaxZoom()), { animate });
 }
 
+/** Where North points on screen, degrees clockwise from screen-up (the compass needle's angle). */
+export function getNorthOnScreenDegrees(targetMap = map) {
+  return normalizeBearingDegrees(getMapBearing(targetMap) + getNorthOffsetDegrees(targetMap));
+}
+
+/**
+ * Draw the puck as the heading arrow while a GNSS course is current, else as the dot. `animate`
+ * eases a new course in; map rotations follow at once so the arrow never lags the map.
+ */
+export function renderPuckHeading({ animate = false } = {}) {
+  const puckElement = puck.getElement();
+  const puckWrap = puckElement && puckElement.querySelector(".puck-wrap");
+  if (!puckWrap) return;
+  const headingState = appState.userHeading;
+  const hasHeading = isHeadingCurrent(headingState, Date.now());
+  puckWrap.classList.toggle("has-heading", hasHeading);
+  puckWrap.title = hasHeading ? "YOU (GPS) · heading " + Math.round(headingState.degrees) + "°" : "YOU (GPS)";
+  if (!hasHeading) {
+    drawnArrowRotation = null;
+    return;
+  }
+  const arrow = puckWrap.querySelector(".puck-heading");
+  const targetRotation = puckArrowRotationDegrees(headingState.degrees, getNorthOnScreenDegrees(map));
+  const rotation =
+    drawnArrowRotation === null
+      ? targetRotation
+      : drawnArrowRotation + ((((targetRotation - drawnArrowRotation) % 360) + 540) % 360) - 180;
+  arrow.style.transition = animate && drawnArrowRotation !== null ? "transform 0.4s ease-out" : "none";
+  arrow.style.transform = "rotate(" + rotation.toFixed(1) + "deg)";
+  drawnArrowRotation = rotation;
+}
+
+/** Take the course of a GPS fix (`GeolocationCoordinates`) for the puck arrow. */
+export function updateUserHeading(fix) {
+  appState.userHeading = nextHeadingState(appState.userHeading, fix, Date.now());
+  renderPuckHeading({ animate: true });
+  clearTimeout(headingExpiryTimer);
+  const expiresIn = headingExpiresInMilliseconds(appState.userHeading, Date.now());
+  // When the held course runs out the puck turns back into the dot.
+  headingExpiryTimer = expiresIn ? setTimeout(() => renderPuckHeading(), expiresIn + 50) : null;
+}
+
+/** Forget the course (Live GPS off, or a position that is not a GPS fix). */
+export function clearUserHeading() {
+  clearTimeout(headingExpiryTimer);
+  headingExpiryTimer = null;
+  appState.userHeading = null;
+  renderPuckHeading();
+}
+
+// North on screen changes with rotation, and on the Map view with every pan and zoom; Leaflet
+// rebuilds the icon when the puck is added again (a Sat ↔ Map switch).
+map.on("rotate moveend zoomend viewreset", () => renderPuckHeading());
+puck.on("add", () => {
+  drawnArrowRotation = null;
+  renderPuckHeading();
+});
+
 /** Show or hide the dashed placement ring around the user puck and the crosshair map cursor. */
 export function setPlacementIndicator(isPlacing) {
   const puckElement = puck.getElement();
@@ -385,6 +462,8 @@ export function setUserPosition(latLng, source = USER_POSITION_SOURCES.DEFAULT) 
   appState.userPosition = [latLng[0], latLng[1]];
   appState.userPositionSource = source;
   puck.setLatLng(appState.userPosition);
+  // Only a GPS fix has a course; a placed pin or a provisional position shows the dot.
+  if (source !== USER_POSITION_SOURCES.GPS && appState.userHeading) clearUserHeading();
   // Keep an active route's dashed origin connector attached to the green dot until the
   // reactive route refresh replaces it.
   if (appState.originConnectorLine) {

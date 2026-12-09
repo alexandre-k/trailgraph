@@ -26,6 +26,8 @@ import {
   showBoundsPhotoOverlay,
   showTransformedPhotoOverlay,
   clearPhotoOverlay,
+  clearUserHeading,
+  updateUserHeading,
 } from "./map-view.js";
 import {
   loadRoute,
@@ -167,6 +169,7 @@ function stopGpsWatch() {
     navigator.geolocation.clearWatch(appState.geoWatchId);
   }
   appState.geoWatchId = null;
+  clearUserHeading();
 }
 
 function startGpsWatch() {
@@ -179,6 +182,7 @@ function startGpsWatch() {
       const latLng = [pos.coords.latitude, pos.coords.longitude];
       appState.manualPositionSet = false;
       setUserPositionWithSync(latLng, USER_POSITION_SOURCES.GPS);
+      updateUserHeading(pos.coords);
       if (isFirstFix) {
         isFirstFix = false;
         map.setView(latLng, Math.max(map.getZoom(), 16));

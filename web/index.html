@@ -96,11 +96,16 @@
       background: #10B981; border: 2.5px solid #FFFFFF;
       box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.22);
     }
-    .puck-wrap { position: relative; width: 16px; height: 16px; }
-    .puck-wrap .puck { position: absolute; inset: 1px; width: auto; height: auto; }
+    .puck-wrap { position: relative; width: 28px; height: 28px; }
+    .puck-wrap .puck { position: absolute; left: 7px; top: 7px; }
+    .puck-heading { display: none; position: absolute; inset: 0; width: 28px; height: 28px; overflow: visible; transform-origin: 50% 50%; }
+    .puck-heading-halo { fill: rgba(16, 185, 129, 0.22); }
+    .puck-heading-arrow { fill: #10B981; stroke: #FFFFFF; stroke-width: 2.2; stroke-linejoin: round; filter: drop-shadow(0 1px 1.5px rgba(15, 23, 42, 0.55)); }
+    .puck-wrap.has-heading .puck-heading { display: block; }
+    .puck-wrap.has-heading .puck { display: none; }
     .placement-ring {
       display: none;
-      position: absolute; inset: -14px;
+      position: absolute; inset: -8px;
       border-radius: 9999px;
       border: 2px dashed rgba(251, 191, 36, 0.9);
       animation: trailgraph-placement-spin 14s linear infinite;

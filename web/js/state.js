@@ -40,6 +40,8 @@ export const appState = {
   activeScenario: "park",
   userPosition: SCENARIO_STARTS.park.slice(),
   userPositionSource: "default",
+  /** GNSS course of the user, `{ degrees, receivedAt }` (gps-heading.js), or null. */
+  userHeading: null,
   liveGpsEnabled: false,
   locationMode: "live_gps",
   geoWatchId: null,
