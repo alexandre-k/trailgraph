@@ -110,6 +110,7 @@ import {
 } from "./extra-pins.js";
 import { clearStandaloneMap } from "./standalone-transpose.js";
 import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
+import { initPathActions } from "./path-actions.js";
 import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
 import {
   describeVlmStages,
@@ -1309,6 +1310,7 @@ function boot() {
   wireCalibration();
   wireVlmStageToggles();
   initPoiActions();
+  initPathActions();
   initShareSheet();
   initMapCompass(map);
   wirePoiTapGestures(map);

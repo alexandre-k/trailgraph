@@ -106,6 +106,7 @@ export const appState = {
   /** Rendered POI dots for finger-tap resolution: `[{ nodeId, latLng, dotMarker }]` (graph-api.js). */
   poiTapTargets: [],
   poiRefreshInFlight: false,
+  pathRefreshInFlight: false,
   /**
    * On-device map of a standalone scan (app without a backend, standalone-transpose.js): the
    * routable GPS graph `loadRoute` draws and `route-sync.js` routes on. Not persisted.

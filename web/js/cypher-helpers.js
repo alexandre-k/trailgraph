@@ -624,3 +624,18 @@ export function describeOriginSnap(originSnap, destinationLabel, networkWord = "
   }
   return snapDistM < 1 ? "on " + networkWord : formatMeters(snapDistM) + " to " + networkWord;
 }
+
+/** One-line result of `POST /api/maps/{id}/reextract` (Refresh paths) for the toast and the status line. */
+export function describePathRefresh(result) {
+  const pathCount = Number(result && result.edge_count) || 0;
+  const junctionCount = Number(result && result.junction_count) || 0;
+  const restoredCount = Number(result && result.pois_restored) || 0;
+  const snappedCount = Number(result && result.pois_snapped) || 0;
+  const seconds = Number(result && result.elapsed_ms) / 1000;
+  const parts = [
+    "Paths rebuilt: " + pathCount + " path" + (pathCount === 1 ? "" : "s") + ", " + junctionCount + " junction" + (junctionCount === 1 ? "" : "s"),
+  ];
+  if (restoredCount) parts.push(snappedCount + " of " + restoredCount + " POI" + (restoredCount === 1 ? "" : "s") + " snapped");
+  if (Number.isFinite(seconds) && seconds > 0) parts.push(seconds.toFixed(1) + " s");
+  return parts.join(" · ");
+}
