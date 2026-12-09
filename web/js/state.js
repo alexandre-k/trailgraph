@@ -2,6 +2,8 @@
  * Shared application state and constants for TrailGraph v2 UI.
  */
 
+import { createTransientNotice, NOTICE_VISIBLE_MS } from "./transient-notice.js";
+
 export const byId = (id) => document.getElementById(id);
 export const $ = byId;
 
@@ -139,28 +141,57 @@ export function setScanMessage(text, tone = SCAN_MESSAGE_TONES.NEUTRAL) {
   el.classList.add(SCAN_MESSAGE_TONE_CLASSES[tone] || SCAN_MESSAGE_TONE_CLASSES.neutral);
 }
 
-export function setStatusLine(text) {
-  const el = $("status-line");
-  if (!el) return;
-  if (text) {
-    el.textContent = text;
-    el.classList.remove("hidden");
-  } else {
-    el.classList.add("hidden");
-  }
+/** Wire a transient notice to element `elementId`; a tap on it dismisses it at once. */
+function createElementNotice(elementId, { render, hide }) {
+  let isWired = false;
+  const notice = createTransientNotice({
+    render: (text) => {
+      const element = $(elementId);
+      if (element) render(element, text);
+    },
+    hide: () => {
+      const element = $(elementId);
+      if (element) hide(element);
+    },
+  });
+  return {
+    show(text, visibleMs) {
+      const element = $(elementId);
+      if (!element) return;
+      if (!isWired) {
+        element.addEventListener("click", () => notice.dismiss());
+        isWired = true;
+      }
+      notice.show(text, visibleMs);
+    },
+  };
 }
 
-const TOAST_VISIBLE_MS = 3200;
-let toastTimer = null;
+const statusLineNotice = createElementNotice("status-line", {
+  render: (element, text) => {
+    element.textContent = text;
+    element.classList.remove("hidden");
+  },
+  hide: (element) => element.classList.add("hidden"),
+});
 
-/** Brief frosted-glass confirmation at the top of the map. */
-export function showToast(text, visibleMs = TOAST_VISIBLE_MS) {
-  const toast = $("toast");
-  if (!toast || !text) return;
-  toast.textContent = text;
-  toast.classList.remove("is-hidden");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toast.classList.add("is-hidden"), visibleMs);
+/** Informational line above the map buttons: hides after 3 s or when tapped. */
+export function setStatusLine(text) {
+  statusLineNotice.show(text);
+}
+
+const toastNotice = createElementNotice("toast", {
+  render: (element, text) => {
+    element.textContent = text;
+    element.classList.remove("is-hidden");
+  },
+  hide: (element) => element.classList.add("is-hidden"),
+});
+
+/** Brief frosted-glass confirmation at the top of the map: hides after 3 s or when tapped. */
+export function showToast(text, visibleMs = NOTICE_VISIBLE_MS) {
+  if (!text) return;
+  toastNotice.show(text, visibleMs);
 }
 
 export function loadHistoryFromStorage() {

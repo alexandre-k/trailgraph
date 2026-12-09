@@ -969,7 +969,7 @@ pub(crate) async fn post_vlm_chat(
             .timeout_seconds
             .unwrap_or(DEFAULT_VLM_TIMEOUT_SECONDS),
     );
-    let client = reqwest::Client::builder()
+    let client = crate::http_client::client_builder()?
         .connect_timeout(Duration::from_secs(5))
         .timeout(total_timeout)
         .build()

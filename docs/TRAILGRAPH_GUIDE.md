@@ -1,8 +1,13 @@
 ---
 title: "TrailGraph: The Complete Guide"
 subtitle: "From a photo of a signboard to turn-by-turn directions: geometry, vision, graphs and GNSS, with every derivation shown"
+geometry:
+  - margin=0.85in
 header-includes: |
   ```{=latex}
+  \emergencystretch=3em
+  \relpenalty=100
+  \binoppenalty=150
   \directlua{
     luaotfload.add_fallback("notoseriffallback", {
       "Noto Serif CJK JP:mode=harf;",
@@ -168,11 +173,11 @@ To keep the book effortless to navigate, six color-coded callout boxes and dark-
 :::
 
 ::: {.exercise}
-**Lavender Pattern-Interrupt Exercises (`exercisebox`).** Quick, hands-on napkin challenges and bug hunts placed throughout every chapter to reset reading fatigue and lock the intuition into muscle memory.
+**Lavender 3-Tier Chapter Workshops (`exercisebox`).** Hands-on *Head First*-style "Sharpen Your Pencil" workouts at the end of every chapter, progressing from **Level 1 — Warm-Up (Simple)** to **Level 2 — Field Practice (Intermediate)** to **Level 3 — Deep Dive (Difficult)** to build real fluency without reader fatigue.
 :::
 
 ::: {.solution}
-**Teal Worked Solutions (`solutionbox`).** Every single exercise is followed immediately by a complete, line-by-line worked solution—never a hand-wavy *"left to the reader."*
+**Teal Worked Solutions (`solutionbox`).** Every single exercise across all three difficulty levels is followed immediately by a complete, line-by-line worked solution showing every intermediate number, unit conversion, and *"Why it matters in TrailGraph"* takeaway.
 :::
 
 All Rust, JavaScript, SQL/Cypher, and shell snippets are rendered in a **Visual Studio Code Dark+ (`#1E1E1E`)** theme so code stands out cleanly from prose. In addition, the original three depth markers remain intact:
@@ -190,7 +195,7 @@ Four **war stories** recount bugs that shaped the design: the pinch-zoom drift (
 ### Conventions
 
 | Symbol | Meaning |
-|---|---|
+| :--------------- | :------------------------------------------------- |
 | $(x, y)$ or $(u, v)$ | image pixel coordinates: origin top-left, $x$ right, $y$ **down** |
 | $z = x - i\,y$ | the same pixel as a complex number with the imaginary axis pointing **up** |
 | $\phi,\ \lambda$ | latitude and longitude in degrees (WGS84), positive north and east |
@@ -267,25 +272,43 @@ Before we go one step further, let's unpack six everyday computing words you jus
 - **Embedded server (`127.0.0.1`)**: `127.0.0.1` is a special internet address that always means *"talk to yourself."* On Android, TrailGraph runs its Rust server *inside the phone itself*, so the web interface can talk to it even with airplane mode on!
 :::
 
+::: {.concept}
+**There are No Dumb Questions (Chapter 1)**
+
+**Q: Wait—why not just look at the signboard photo in my phone's gallery? Why do we need math at all?**
+**A:** A photo in your gallery has *no idea where you are standing*. You can pinch-zoom it, sure, but you can't see your live blue GPS arrow walking along the painted trails, and you can't ask *"which way to the nearest open toilet?"* Turning paint into coordinates is what introduces the signboard to your GPS chip.
+
+**Q: Why on earth does the phone run a "web server" inside itself (`127.0.0.1`)? Doesn't a server require the internet?**
+**A:** Nope! A "server" is just a program that listens for HTTP questions and sends back JSON answers. Running the exact same Rust server *locally* on `127.0.0.1` inside the Android app means TrailGraph needs zero cell reception on the mountain—and we only have to write and test the core routing/CV brain *once* for desktop, server, and phone!
+:::
+
 ::: {.exercise}
-**Pattern-Interrupt Challenge #1 — Put Down the Coffee, Count the Dots!**
-Suppose you photograph a park signboard on a modern smartphone (`4000 × 3000` pixels). TrailGraph shrinks it to a "work image" whose longer side is at most `1280` pixels before running computer vision.
-1. Keeping the exact same shape (aspect ratio), what are the width and height of the shrunk work image?
-2. Roughly how many *times fewer* pixels does the computer-vision pipeline have to inspect after shrinking? Why does that matter when you're standing in freezing snow?
+**Chapter 1–3 Workshop — Sharpen Your Pencil! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** You photograph a park signboard at `4000 × 3000` pixels. TrailGraph shrinks the longer side to `1280` pixels to create the "work image" before running computer vision. Keeping the same aspect ratio, what are the width and height of the work image?
+- **Level 2 — Field Practice (Intermediate):** How many *times fewer* pixels does the computer-vision pipeline inspect on that `1280 × 960` work image compared to the raw `4000 × 3000` photo? And during a 330-second scan where the app polls `GET /api/jobs/{id}` every 2 seconds, how many status polls happen?
+- **Level 3 — Deep Dive (Difficult):** A teammate proposes two "clever shortcuts": (A) skip peeling wide green ski slopes down to a 1-pixel spine and just route along the green blob's outer border; (B) skip splitting a 400 m trail edge when snapping a toilet sitting 8 m off its midpoint, and connect the toilet straight to the trail's far endpoint instead. Diagnose *exact* failure modes for both shortcuts!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. The longer side is `4000` px, and we shrink it to `1280` px. The shrink factor is:
-   $$\text{scale} = \frac{1280}{4000} = 0.32.$$
-   Multiply the shorter side by the exact same factor so nothing gets squished:
-   $$3000 \times 0.32 = 960\text{ px}.$$
-   So the work image is **`1280 × 960` pixels**.
-2. Count total pixels (width $\times$ height):
-   - Original photo: $4000 \times 3000 = 12\,000\,000$ pixels (12 megapixels).
-   - Work image: $1280 \times 960 = 1\,228\,800$ pixels ($\approx 1.23$ megapixels).
-   - Ratio: $12\,000\,000 / 1\,228\,800 \approx \mathbf{9.77\times}$ fewer pixels!
-   (Notice that $1 / 0.32^2 = 1 / 0.1024 = 9.77$: shrinking each side by a factor of $3$ cuts the *area*—and therefore the CPU work—by nearly $10\times$!)
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. The shrink factor is $\text{scale} = 1280 / 4000 = 0.32$.
+  2. Multiply the shorter side by the exact same factor: $3000 \times 0.32 = \mathbf{960\text{ px}}$.
+  3. Work image size: **`1280 × 960` pixels**.
+  *Why it matters in TrailGraph:* Keeping the aspect ratio identical ensures a circle on the photo stays a circle in the work image—no accidental anisotropic stretching!
+
+- **Level 2 (Field Practice):**
+  1. Raw pixels: $4000 \times 3000 = 12\,000\,000$ px. Work pixels: $1280 \times 960 = 1\,228\,800$ px.
+  2. Ratio: $12\,000\,000 / 1\,228\,800 = 1 / 0.32^2 \approx \mathbf{9.77\times}$ fewer pixels—cutting CPU time and battery drain by nearly $10\times$!
+  3. Over $330\text{ s}$ at 1 poll per $2\text{ s}$: $330 / 2 = \mathbf{165}$ tiny HTTP polls (each taking milliseconds, cleanly bypassing the 120-second browser HTTP timeout!).
+  *Why it matters in TrailGraph:* Shrinking and async polling (`202 Accepted`) are what let an offline phone scan a giant ski panorama without freezing or timing out.
+
+- **Level 3 (Deep Dive):**
+  1. **Shortcut A fails**: Tracing the *border* of a 20-px wide slope produces **two parallel rails** (left bank and right bank) separated by empty space—and at crossroads, their outlines form an empty ring instead of a 4-way junction dot!
+  2. **Shortcut B fails**: A hiker approaching from Junction A passes the midpoint toilet at $200\text{ m}$, keeps walking another $200\text{ m}$ to Junction B, and doubles back $200\text{ m}$ to the toilet—a **$600\text{ m}$ detour** for a $208\text{ m}$ walk!
+  *Why it matters in TrailGraph:* Medial-axis thinning (§14) and perpendicular edge splitting (§18) guarantee clean topology and accurate turn-by-turn distances.
 :::
 
 ## 2. Six tricks, explained with stickers and LEGO
@@ -540,7 +563,7 @@ Two junctions on a park map sit at pixels $\mathbf{p} = (10, 12)$ and $\mathbf{q
 A point on the signboard is written down in up to seven different ways on its way to your screen. Most bugs in this kind of software are a point written in one system and read in another, so it is worth naming them all once.
 
 | # | System | Units and orientation | Who uses it |
-|---|---|---|---|
+| :--- | :---------------------- | :---------------- | :----------------------- |
 | 1 | **Photo pixels** $(x, y)$ | px; origin top-left, $y$ down | the uploaded photo, CV, pins |
 | 2 | **VLM grid** $[0, 1000]^2$ | thousandths of width and height, $y$ down | what the VLM is asked to answer in |
 | 3 | **UV** $[0, 1]^2$ | fractions of width and height | everything about POIs after parsing (`normalize_poi_coords_to_uv`) |
@@ -586,18 +609,33 @@ CoordSpace::NormalizedThousand
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #5 — Spot the Teleporting Tokyo Toilet!**
-A VLM inspects a `1280 × 960` station map and returns two places:
-- `Toilet` at `[0.8, 0.9]`
-- `Exit A` at `[450, 620]`
-1. Which `CoordSpace` does `detect_coord_space` choose for this batch?
-2. What UV coordinate (`[0.0, 1.0]`) does `Exit A` get? And what would happen if a buggy parser decided *point by point* instead of batch-wide?
+**Chapter 4 Workshop — Coordinate Systems & Teleporting Toilets! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** A pixel sits at `(x = 300, y = 200)` in photo coordinates (where $y$ points **down**). Write its flipped complex coordinate $z = x - iy$. If you forget the minus sign on $y$, which way does the map flip?
+- **Level 2 — Field Practice (Intermediate):** A VLM inspects a `1280 × 960` station board and returns `Toilet` at `[0.8, 0.9]` and `Exit A` at `[450, 620]`. Which `CoordSpace` does `detect_coord_space` select for the batch, and what pixel coordinate `(x, y)` does `Exit A` land on?
+- **Level 3 — Deep Dive (Difficult):** Suppose a VLM returns 10 places in `[0, 1000]` coordinates, including a genuinely top-left entrance at `[1, 1]` and a central station at `[500, 500]`. Explain what happens if a naive parser classifies *each point individually* instead of choosing one space per reply—and calculate how many pixels `[1, 1]` teleports on a `1000 × 1000` photo!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Check `all_unit`: `Exit A` has `450 > 1.0`, so `all_unit` is `false`. Next check `exceeds_thousand`: neither `450` nor `620` exceeds `1000.0`, so `exceeds_thousand` is `false`. Therefore `detect_coord_space` returns **`CoordSpace::NormalizedThousand`** (`[0, 1000]` grid) for the *whole reply*.
-2. Dividing by `1000` gives `Exit A` at UV `(0.450, 0.620)` (pixel `(576, 595)`). Meanwhile, if a buggy parser had inspected each point separately, a genuine corner label at `(1, 1)` on the `[0, 1000]` grid would look like `all_unit` (`1.0, 1.0`), teleporting a top-left label straight to the **bottom-right corner** of the map! One decision per payload prevents split-brain teleportation.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. Plug $x = 300, y = 200$ into $z = x - iy$: **$z = 300 - 200i$**.
+  2. Forgetting the minus sign keeps $y$ pointing downward while north points upward—so the map comes out **mirror-imaged upside down** (east and west swapped or north and south flipped)!
+  *Why it matters in TrailGraph:* Complex multiplication can spin and zoom, never mirror—so flipping $y$ once up front makes photo space right-handed, matching Earth's `(east, north)`.
+
+- **Level 2 (Field Practice):**
+  1. `all_unit` is `false` because `Exit A` has `450 > 1.0`.
+  2. `exceeds_thousand` is `false` because no value exceeds `1000.0`.
+  3. Therefore `detect_coord_space` picks **`CoordSpace::NormalizedThousand`** (`[0, 1000]` grid) for the entire batch.
+  4. Convert `Exit A`: UV $= (450/1000,\; 620/1000) = (0.45, 0.62)$. Multiply by `(1280, 960)`:
+     $$x = 0.45 \times 1280 = \mathbf{576\text{ px}}, \qquad y = 0.62 \times 960 = \mathbf{595.2\text{ px}}.$$
+  *Why it matters in TrailGraph:* Normalizing everything into `[0, 1]` UV means downscaling the photo for the VLM never shifts a single POI!
+
+- **Level 3 (Deep Dive):**
+  1. A point-by-point parser sees `[1, 1]` has both values in `[0.0, 1.0]`, so it misclassifies `[1, 1]` as `UnitFloat` (`UV = (1.0, 1.0)` $\to$ pixel **`(1000, 1000)`**, bottom-right corner!) instead of `[0, 1000]` (`UV = (0.001, 0.001)` $\to$ pixel **`(1, 1)`**, top-left corner!).
+  2. Teleport distance: $\sqrt{(1000 - 1)^2 + (1000 - 1)^2} = 999\sqrt{2} \approx \mathbf{1\,413\text{ px}}$—literally across the entire diagonal of the map!
+  *Why it matters in TrailGraph:* One coordinate-space decision per payload (`src/plan.rs`) eliminates split-brain POI teleportation forever.
 :::
 
 > **Under the Hood.** Steps 2 → 3 happen in `src/plan.rs`: a VLM may answer in $[0, 1]$ floats, $[0, 1000]$ integers or raw pixels, and it does not always say which. `detect_coord_space` decides **one space for the whole reply** (all values in $[0,1]$ → unit floats; any value above 1000 with known image size → raw pixels; otherwise the $[0, 1000]$ grid), so a reply never mixes interpretations point by point (otherwise half the toilets in Tokyo would quietly teleport into the top-left corner of the map); out-of-range, `NaN` and infinite values are dropped. Steps 4 → 6 are `pixel_to_gps` and `AffineTransform::apply` in `src/graph/types_and_helpers.rs` (mirrored by `createPixelToGpsTransform` / `applyPixelToGpsTransform` in `web/js/coord-math.js`). Step 7 is Leaflet's job; Chapter 9 explains how the rotated screen relates to it.
@@ -646,6 +684,19 @@ where $|c| = s$ is the scale (degrees of latitude per pixel), $\arg c = \alpha$ 
 **Why the flip?** Image $y$ points down, so pixel axes $(x, y)$ form a *left-handed* frame when north is up. Multiplying by $c$ can rotate and scale but never mirror. Writing $z = x - iy$ makes the pixel frame right-handed, matching (east, north); without the flip the fit would need a reflection that a complex multiplication cannot express.
 
 **Why $\gamma$?** One degree of latitude is about 111 km everywhere, but one degree of longitude is $111\,\mathrm{km}\cdot\cos\phi$: 90 km at Tokyo. Raw $(\lambda, \phi)$ degrees are therefore *anisotropic*, and a similarity, which scales both axes equally, would distort shapes. Multiplying longitude by $\cos\bar\phi$ makes one unit east the same length as one unit north. Then the plane is locally conformal and the similarity is metric. The clamp at $10^{-4}$ keeps the division $\lambda = \operatorname{Re}(w)/\gamma$ finite near the poles. Nobody photographs a ski map at the pole, but division by zero has a way of finding a test case.
+
+::: {.concept}
+**There are No Dumb Questions (Chapter 5)**
+
+**Q: Wait—why on earth does $i^2 = -1$ have anything to do with rotating a trail map?**
+**A:** Think of $i$ as a **90° left-turn instruction**! Start facing East (`+1`). Turn left 90° once: you face North (`+i`). Turn left 90° a *second* time (`i × i = i²`): you now face West (`-1`)! That's why $i^2 = -1$ isn't mystical at all—it is literally the geometry of turning left twice to face backwards!
+
+**Q: Why can't we just use plain `(longitude, latitude)` as `(x, y)` without that $\gamma = \cos\bar\phi$ factor?**
+**A:** Because lines of longitude pinch together as you walk north toward the North Pole! At Tokyo's latitude ($35.7^\circ$ N), $1^\circ$ of longitude is only $90.4\text{ km}$ wide while $1^\circ$ of latitude is still $111\text{ km}$ tall. Without $\gamma$, your map behaves like the stretched rubber band in Chapter 4—tilted signboards would shear every $90^\circ$ street corner into a crooked diamond!
+
+**Q: What actually happens if a user accidentally drops both pins on the exact same pixel?**
+**A:** Our formula computes $c = (w_2 - w_1) / (z_2 - z_1)$, which tries to divide by $z_2 - z_1 = 0$! That's why both Rust (`pixel_to_gps`) and JavaScript (`createPixelToGpsTransform`) refuse pins closer than `1e-3` px (`"anchors must be distinct pixels"`).
+:::
 
 ### 5.2 Solving with two pins
 
@@ -702,7 +753,7 @@ The matrix has determinant $-(p^2 + q^2) < 0$: it maps the left-handed pixel fra
 Two pins on a park board near Chiba:
 
 | | pixel $(x, y)$ | GPS $(\phi, \lambda)$ |
-|---|---|---|
+| :----------- | :--------------------- | :-------------------------------- |
 | Pin 1 | $(120, 340)$ | $(35.71737, 139.97467)$ |
 | Pin 2 | $(800, 340)$ | $(35.71571, 139.98020)$ |
 
@@ -728,7 +779,7 @@ In linear algebra, this is called *least squares*, and in shape matching it is p
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :----------------- | :----------------------------------------------- |
 | $z_k = x_k - i y_k$ | $k$-th pin in flipped pixel coordinates (px) |
 | $w_k = \gamma\lambda_k + i\phi_k$ | $k$-th pin on the local tangent plane (isotropic deg) |
 | $c \in \mathbb{C}$ | complex scale-and-rotation factor ($\lvert c\rvert$ = scale, $\arg c$ = rotation) |
@@ -804,20 +855,37 @@ export function createPixelToGpsTransform(px1, gps1, px2, gps2) {
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #6 — Spin the Photo, Check the Fraction!**
-1. Using the Procrustes formula $c = \frac{\sum_k \overline{z'_k}\,w'_k}{\sum_k |z'_k|^2}$, verify that if you rotate every photo pin $z'_k$ by angle $\theta$ (multiplying each $z'_k$ by $e^{i\theta}$) while keeping the GPS pins $w'_k$ fixed, the fitted factor $c$ automatically multiplies by $e^{-i\theta}$, keeping every mapped GPS point $c\,z'_k$ unchanged!
-2. What happens to the denominator $\sum_k |z'_k|^2$ if all pins are placed at the exact same pixel? How does `pixel_to_gps` guard against this for $n = 2$?
+**Chapter 5 Workshop — Complex Similarities & Procrustes! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Two pins sit at pixels `(0, 0)` and `(100, 0)` on a flat map aligned with true north, corresponding to local plane positions $w_1 = 0$ and $w_2 = 200$ (metres east). Compute $c = (w_2 - w_1)/(z_2 - z_1)$ and the Ground Sample Distance ($\mathrm{GSD}$) in metres per pixel.
+- **Level 2 — Field Practice (Intermediate):** Now rotate the signboard $90^\circ$ clockwise so Pin 1 is at `(0, 0)` ($z_1 = 0$) and Pin 2 is at `(0, 100)` ($z_2 = -100i$), while the ground positions are still $w_1 = 0$ and $w_2 = 200$ (metres east). Compute $c = (w_2 - w_1)/(z_2 - z_1)$, its zoom $|c|$, and its rotation angle $\arg c$. Then predict where pixel `(50, 50)` lands!
+- **Level 3 — Deep Dive (Difficult):** Using the $n$-pin Procrustes formula $c = \frac{\sum_k \overline{z'_k}\,w'_k}{\sum_k |z'_k|^2}$, prove that rotating every photo pin $z'_k$ by any angle $\theta$ (multiplying each $z'_k$ by $e^{i\theta}$) while keeping $w'_k$ fixed multiplies $c$ by $e^{-i\theta}$, keeping every mapped ground position $c\,z'_k$ completely unchanged! Also explain how `pixel_to_gps` guards against coincident pins.
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Replace each $z'_k$ by $z^{\text{new}}_k = e^{i\theta} z'_k$.
-   - Take the complex conjugate: $\overline{e^{i\theta} z'_k} = e^{-i\theta}\overline{z'_k}$ (flipping the imaginary sign flips the angle from $+\theta$ to $-\theta$).
-   - Check the denominator: $|e^{i\theta} z'_k|^2 = |e^{i\theta}|^2 |z'_k|^2 = 1 \cdot |z'_k|^2 = |z'_k|^2$ (a pure rotation never changes length!).
-   - Substitute into the Procrustes fraction:
-     $$c_{\text{new}} = \frac{\sum_k (e^{-i\theta}\overline{z'_k})\,w'_k}{\sum_k |z'_k|^2} = e^{-i\theta} \cdot \frac{\sum_k \overline{z'_k}\,w'_k}{\sum_k |z'_k|^2} = e^{-i\theta} c.$$
-   - Check that the mapped position is unchanged: $c_{\text{new}}\,z^{\text{new}}_k = (e^{-i\theta}c)(e^{i\theta}z'_k) = e^{0}\,c\,z'_k = c\,z'_k$!
-2. If all pins sit on the exact same pixel, every $z'_k = z_k - \bar z = 0$, so the denominator becomes $0$ (`0 / 0 = NaN`!). For two pins, `pixel_to_gps` checks `(pixel_2.0 - pixel_1.0).hypot(pixel_2.1 - pixel_1.1) < 1e-3` and refuses with `"anchors must be distinct pixels"` before dividing.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. $z_1 = 0$, $z_2 = 100$.
+  2. $c = (200 - 0)/(100 - 0) = \mathbf{2.0\text{ m/px}}$ with $0^\circ$ rotation ($\mathrm{GSD} = 2.0\text{ m/px}$).
+  *Why it matters in TrailGraph:* One complex division recovers scale and compass bearing simultaneously.
+
+- **Level 2 (Field Practice):**
+  1. Compute $c$:
+     $$c = \frac{200 - 0}{-100i - 0} = \frac{2}{-i} = \frac{2 \cdot i}{(-i)(i)} = \frac{2i}{+1} = \mathbf{2i}.$$
+  2. Read zoom and angle: $|c| = |2i| = \mathbf{2.0\text{ m/px}}$; $\arg(2i) = \mathbf{+90^\circ}$ (rotating photo pixels $90^\circ$ counter-clockwise undoes the signboard's $90^\circ$ clockwise tilt!).
+  3. Map pixel `(50, 50)`: first flip $y$ to get $z = 50 - 50i$. Then:
+     $$w = c\,z + 0 = (2i)(50 - 50i) = 100i - 100i^2 = \mathbf{100 + 100i}$$
+     ($100\text{ m}$ east, $100\text{ m}$ north!).
+  *Why it matters in TrailGraph:* Even a sideways signboard becomes perfectly north-up with zero trigonometric `if/else` quadrant bugs.
+
+- **Level 3 (Deep Dive):**
+  1. Replace each $z'_k$ by $z^{\text{new}}_k = e^{i\theta} z'_k$. Its conjugate is $\overline{e^{i\theta} z'_k} = e^{-i\theta}\overline{z'_k}$, and its squared length is $|e^{i\theta} z'_k|^2 = |z'_k|^2$ (rotation preserves length!).
+  2. Substitute into the Procrustes fraction:
+     $$c_{\text{new}} = \frac{\sum_k (e^{-i\theta}\overline{z'_k})\,w'_k}{\sum_k |z'_k|^2} = e^{-i\theta} c.$$
+  3. Check the mapped spot: $c_{\text{new}}\,z^{\text{new}}_k = (e^{-i\theta} c)(e^{i\theta} z'_k) = c\,z'_k$!
+  4. If all pins share the exact same pixel, $\sum |z'_k|^2 = 0$ (`0 / 0 = NaN`). For $n = 2$, `pixel_to_gps` guards with `(pixel_2.0 - pixel_1.0).hypot(pixel_2.1 - pixel_1.1) < 1e-3`, returning an explicit error instead of dividing by zero.
+  *Why it matters in TrailGraph:* Rotational invariance guarantees that how you hold your phone camera never changes the least-squares fit.
 :::
 
 **Going further / potential improvements.**
@@ -851,7 +919,7 @@ Imagine balancing a long wooden plank on two fingers placed near the middle. Eve
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------------ | :---------------------------------------------- |
 | $z_1,\ z_2$ | true pixel coordinates of pins 1 and 2 |
 | $\delta_1,\ \delta_2 \in \mathbb{C}$ | small random tap errors on pins 1 and 2 (px) |
 | $\sigma$ | per-axis standard deviation of tap error (e.g. $3$ px) |
@@ -895,22 +963,37 @@ if (pixel_2.0 - pixel_1.0).hypot(pixel_2.1 - pixel_1.1) < 1e-3 {
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #7 — Prove the Concentric Error Circles!**
-1. Expand $|1 - t|^2 + |t|^2$ (for any complex number $t$) to show it equals $2|t - \tfrac{1}{2}|^2 + \tfrac{1}{2}$. Why does this prove that the error contours in `anchor_conditioning.png` are exact concentric circles centred on the pins' midpoint?
-2. What is the lever multiplier $M(t) = \sqrt{|1 - t|^2 + |t|^2}$ if you stand on the line through the two pins, one full pin-spacing past pin 2 ($t = 2$)? If $\mathrm{GSD} = 1.0$ m/px and $\sigma = 3$ px, what is your RMS ground error in metres?
+**Chapter 6 Workshop — Mastering the Pin Lever! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Using the lever multiplier $M(t) = \sqrt{|1 - t|^2 + |t|^2}$, evaluate $M(t)$ at three landmarks: Pin 1 ($t = 0$), Pin 2 ($t = 1$), and their exact midpoint ($t = \tfrac{1}{2}$). Why is the midpoint *more* accurate than either pin itself?!
+- **Level 2 — Field Practice (Intermediate):** Suppose $\mathrm{GSD} = 1.0\text{ m/px}$ and your tap jitter is $\sigma = 3\text{ px}$ per axis. Compute the lever multiplier $M(t)$ and the RMS ground error $\sqrt{2}\,\sigma\,\mathrm{GSD}\,M(t)$ at a lodge standing collinear with the pins, one full pin-spacing past Pin 2 ($t = 2$).
+- **Level 3 — Deep Dive (Difficult):** Expand $|1 - t|^2 + |t|^2$ algebraically (for any complex number $t \in \mathbb{C}$) to prove it equals $2|t - \tfrac{1}{2}|^2 + \tfrac{1}{2}$. Explain why this proves the error contours in `anchor_conditioning.png` are **exact concentric circles** centred at the midpoint—and derive the maximum distance $|z - \bar z|$ from the midpoint where RMS error stays under $5\text{ m}$ when pins are $500\text{ px}$ apart ($\mathrm{GSD} = 0.5\text{ m/px}$, $\sigma = 3\text{ px}$).
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Write $u = t - \tfrac{1}{2}$ (so $t = \tfrac{1}{2} + u$ and $1 - t = \tfrac{1}{2} - u$). Recall $|A \pm B|^2 = |A|^2 \pm 2\operatorname{Re}(\bar A B) + |B|^2$:
-   $$|1 - t|^2 = \left|\tfrac{1}{2} - u\right|^2 = \tfrac{1}{4} - \operatorname{Re}(u) + |u|^2,$$
-   $$|t|^2 = \left|\tfrac{1}{2} + u\right|^2 = \tfrac{1}{4} + \operatorname{Re}(u) + |u|^2.$$
-   Add the two lines together—the $-\operatorname{Re}(u)$ and $+\operatorname{Re}(u)$ cancel out completely!
-   $$|1 - t|^2 + |t|^2 = \tfrac{1}{2} + 2|u|^2 = 2\left|t - \tfrac{1}{2}\right|^2 + \tfrac{1}{2}.$$
-   Because this depends **only on the distance $|t - \tfrac{1}{2}|$ from the midpoint**, every point at the same distance from the midpoint has the exact same error—forming perfect concentric circles!
-2. Plug $t = 2$ into $M(t) = \sqrt{|1 - 2|^2 + |2|^2} = \sqrt{1 + 4} = \sqrt{5} \approx \mathbf{2.236}$.
-   Then the RMS ground error is:
-   $$\sqrt{2}\cdot \sigma \cdot \mathrm{GSD} \cdot M(2) = 1.4142 \times 3 \times 1.0 \times 2.236 \approx \mathbf{9.49\text{ m}}.$$
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - Pin 1 ($t = 0$): $M(0) = \sqrt{1^2 + 0^2} = \mathbf{1.000}$.
+  - Pin 2 ($t = 1$): $M(1) = \sqrt{0^2 + 1^2} = \mathbf{1.000}$.
+  - Midpoint ($t = \tfrac{1}{2}$): $M(\tfrac{1}{2}) = \sqrt{0.25 + 0.25} = \sqrt{0.5} = \mathbf{1/\sqrt{2} \approx 0.707}$!
+  Because the midpoint *averages* two independent shaky taps, opposite wobbles partially cancel out—giving $29\%$ less error than either pin alone!
+  *Why it matters in TrailGraph:* Placing your two pins on opposite edges of the trail network puts the heart of your hike right in the $0.707\times$ sweet spot.
+
+- **Level 2 (Field Practice):**
+  1. At $t = 2$: $M(2) = \sqrt{|1 - 2|^2 + |2|^2} = \sqrt{1 + 4} = \sqrt{5} \approx \mathbf{2.236}$.
+  2. Multiply out RMS ground error:
+     $$\sqrt{2} \times 3\text{ px} \times 1.0\text{ m/px} \times 2.236 \approx 1.4142 \times 6.708 \approx \mathbf{9.49\text{ m}}.$$
+  *Why it matters in TrailGraph:* Extrapolating even one pin-spacing outside your pins more than triples the error compared to staying between them ($9.49\text{ m}$ vs. $3.00\text{ m}$ at the midpoint!).
+
+- **Level 3 (Deep Dive):**
+  1. Let $u = t - \tfrac{1}{2}$, so $t = \tfrac{1}{2} + u$ and $1 - t = \tfrac{1}{2} - u$. Using $|A \pm B|^2 = |A|^2 \pm 2\operatorname{Re}(\bar A B) + |B|^2$:
+     $$|1 - t|^2 + |t|^2 = \left(\tfrac{1}{4} - \operatorname{Re}(u) + |u|^2\right) + \left(\tfrac{1}{4} + \operatorname{Re}(u) + |u|^2\right) = 2\left|t - \tfrac{1}{2}\right|^2 + \tfrac{1}{2}.$$
+     Because this depends *only* on the radius $|t - \tfrac{1}{2}|$, every equal-error contour is a perfect circle around the midpoint!
+  2. Solve $\sqrt{2}(3)(0.5)\sqrt{2|u|^2 + 0.5} \le 5$:
+     $$\sqrt{2|u|^2 + 0.5} \le \frac{5}{2.1213} = 2.357 \implies 2|u|^2 + 0.5 \le 5.556 \implies |u| \le 1.590.$$
+     Since $|u| = |z - \bar z| / 500\text{ px}$, error stays under $5\text{ m}$ anywhere within $1.590 \times 500 = \mathbf{795\text{ px}}$ of the midpoint!
+  *Why it matters in TrailGraph:* Gives an exact geometric radius inside which two pins stay rock-solid.
 :::
 
 **Going further / potential improvements.**
@@ -941,7 +1024,7 @@ Think of four everyday ways to place a printed map onto a table:
 ![The four-rung transform ladder: (1) Similarity spins, slides, and zooms evenly; (2) Affine adds shear and unequal axis stretch; (3) Homography introduces perspective convergence toward a horizon; (4) Thin-plate spline bends a rubber sheet smoothly through every thumbtack pin.](assets/concept_transform_ladder.png)
 
 | Pins | Model | Degrees of freedom | What it can express |
-|---|---|---|---|
+| :---- | :------------------- | :------------- | :--------------------------- |
 | 2 | similarity | 4 | translate, rotate, uniform scale |
 | 3 | affine | 6 | + shear and different scales per axis |
 | ≥ 4 | homography (least squares) | 8 | + perspective (parallel lines meet at a horizon) |
@@ -952,6 +1035,16 @@ Each rung fits more, and each costs more pins and more risk: a richer model chas
 ![The trade-off. Grey: the true ground grid in the photo; colour: the grid one fit reconstructs from noisy taps. On a square-on board (top) the similarity wins (mean error 9.2 px, affine 12.5 px, homography 14.5 px): the extra freedom only fits the noise. On an oblique panorama (bottom) it loses badly (101 px, against 25.2 px affine and 19.5 px homography).](assets/transform_tradeoffs.png)
 
 > **The Big Picture.** More pins let the app bend the photo more, which is what a tilted panorama needs and exactly what a flat town map does *not* need. On a flat map, extra flexibility just follows your shaky taps. That is why two pins stay the default, and more pins are offered for oblique maps.
+
+::: {.concept}
+**There are No Dumb Questions (Chapter 7)**
+
+**Q: If a thin-plate spline hits EVERY pin with zero error, why shouldn't TrailGraph always use a thin-plate spline even on a flat city map?**
+**A:** Because your finger taps aren't perfect! On a flat map photographed straight-on, the true map has *zero* bending. If you give a rubber sheet 12 extra degrees of freedom, it dutifully twists and ripples the city blocks just to hit every 4-pixel finger wobble—making the streets *between* your pins worse (overfitting!). Simple models beat flexible models whenever reality is simple.
+
+**Q: Wait—what does a "horizon" mean on a flat photo of a signboard?**
+**A:** Imagine tilting a flat checkerboard so far back that its parallel lines converge to a line across the sky. Mathematically, that line is where the homography's denominator $h_3(x, y) = H_{31}x + H_{32}y + H_{33} = 0$! Cross past it and the formula divides by a negative number, flipping the universe upside down behind the camera—which is why `src/rectify.rs` guards every pin against falling near the horizon!
+:::
 
 ### 7.2 Three pins: the affine map
 
@@ -1001,7 +1094,7 @@ Now comes the numerical trap. In the Direct Linear Transform (DLT), we stack eac
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :-------------- | :-------------------------------------------------- |
 | $(x, y)$ | source coordinate on the ground plane (km, around $1$) |
 | $(u, v)$ | target coordinate in the photo (pixels, around $1000$) |
 | $A \in \mathbb{R}^{2n \times 9}$ | stacked DLT matrix |
@@ -1092,7 +1185,7 @@ with the side conditions $\sum_k \mathbf{c}_k = 0$ and $\sum_k \mathbf{c}_k\,\ma
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :----------------- | :----------------------------------------------- |
 | $\mathbf{p} \in \mathbb{R}^2$ | position on the flat ground plane (km east, north) |
 | $\mathbf{x} \in \mathbb{R}^2$ | pixel coordinate in the original photo (px) |
 | $f(\mathbf{p})$ | backward model: homography + thin-plate spline |
@@ -1150,15 +1243,32 @@ A relentlessly energetic Prussian mathematician who famously urged students *"In
 :::
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #9 — Catch the Fold-Over Before It Wrecks the Map!**
-1. Why is `NEWTON_TOLERANCE_PX = 0.01` px more than accurate enough when the photo itself is quantized to $1$ px?
-2. What happens to Newton's update step $\mathbf{p}_{m+1} = \mathbf{p}_m - J_f(\mathbf{p}_m)^{-1}(f(\mathbf{p}_m) - \mathbf{x})$ if $\det J_f(\mathbf{p}) = 0$, and why does `src/rectify.rs` guard with `if det.abs() < 1e-12 { return None; }`?
+**Chapter 7 Workshop — Homographies, Newton & Fold-Over Detection! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Why did Hartley pick $\sqrt{2}$ (not $1$) as the target average radius from the origin when normalizing pixel coordinates? And why is `NEWTON_TOLERANCE_PX = 0.01` px more than accurate enough on a signboard with $\mathrm{GSD} = 2\text{ m/px}$?
+- **Level 2 — Field Practice (Intermediate):** Prove that multiplying every entry of a $3\times 3$ homography matrix $H$ by any nonzero scalar $\alpha$ (say $\alpha = 7$) produces the *exact same* 2D mapped pixel $(u, v)$ after homogeneous division. Then check how a single 1D Newton step $p_1 = p_0 - g(p_0)/g'(p_0)$ solves $g(p) = p^2 - 9 = 0$ starting from $p_0 = 4$!
+- **Level 3 — Deep Dive (Difficult):** Suppose a user accidentally swaps the GPS coordinates of Pin 3 and Pin 4 on an oblique ski panorama, causing the fitted thin-plate spline to crease and fold back over itself. Explain (a) what happens to the sign of $\det J_f(\mathbf{p})$ across the crease, (b) what goes wrong in `source_to_rectified`'s $2\times 2$ inverse formula when $\det J_f(\mathbf{p}) = 0$, and (c) why `src/rectify.rs` rejects both `det.abs() < 1e-12` and wrong-sign determinants at fit time!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Even on a coarse ski map with $\mathrm{GSD} = 2$ m/px, a residual of $0.01$ px equals just **$2$ centimetres** on the ground—literally the width of a thumb, and $300\times$ smaller than phone GPS accuracy ($\pm 6$ m)! Stopping at $0.01$ px guarantees that traced paths align invisibly with the warped artwork without wasting extra iterations.
-2. Look at the $2\times 2$ inverse formula in `src/rectify.rs`: every component of `step` divides by `det`. If `det == 0`, the tangent plane has collapsed onto a 1D line (a crease or fold in the rubber sheet!) and dividing by zero explodes `step` to `Infinity` or `NaN`. Checking `det.abs() < 1e-12` catches near-singular folds cleanly and returns `None` instead of teleporting a trail vertex to Mars.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. A "typical" normalized point with $x \approx 1$ and $y \approx 1$ sits at $(1, 1)$, whose distance from $(0, 0)$ is $\sqrt{1^2 + 1^2} = \mathbf{\sqrt{2}} \approx 1.414$. Scaling the cloud to mean radius $\sqrt{2}$ puts $x$, $y$, and the homogeneous `1` on the exact same $O(1)$ footing!
+  2. At $\mathrm{GSD} = 2\text{ m/px}$, $0.01\text{ px}$ is just **$2\text{ centimetres}$** on the mountain—$300\times$ tighter than phone GPS noise!
+  *Why it matters in TrailGraph:* Hartley normalization prevents $10^{10}$ condition numbers, and $0.01\text{ px}$ Newton stops cleanly in 3–5 steps.
+
+- **Level 2 (Field Practice):**
+  1. Let $H\tilde{\mathbf{x}} = (w_1, w_2, w_3)^\top$. Multiplying $H$ by $\alpha \ne 0$ gives $(\alpha H)\tilde{\mathbf{x}} = (\alpha w_1, \alpha w_2, \alpha w_3)^\top$. Dividing by the third entry cancels $\alpha$:
+     $$u = \frac{\alpha w_1}{\alpha w_3} = \frac{w_1}{w_3}, \qquad v = \frac{\alpha w_2}{\alpha w_3} = \frac{w_2}{w_3}.$$
+  2. For $g(p) = p^2 - 9$, $g'(p) = 2p$. Starting from $p_0 = 4$: $g(4) = 7$, $g'(4) = 8$, so $p_1 = 4 - 7/8 = \mathbf{3.125}$ (already within $0.125$ of the exact root $3$ in one step; one more step hits $3.0025$!).
+  *Why it matters in TrailGraph:* Quadratic convergence lets Newton invert a curved thin-plate spline for thousands of trail vertices in milliseconds.
+
+- **Level 3 (Deep Dive):**
+  1. On an unfolded map, $\det J_f(\mathbf{p})$ keeps one consistent sign everywhere (preserving handedness). Across a crease where the sheet folds back over itself, $\det J_f(\mathbf{p})$ crosses **$0$** and **flips sign**!
+  2. Inside `source_to_rectified`, the $2\times 2$ inverse step divides by `det`: at `det == 0` the tangent plane collapses onto a 1D line and the Newton step explodes to `Infinity` / `NaN`.
+  3. Checking `det.abs() < 1e-12` prevents division-by-zero blowups, and rejecting wrong-sign determinants at fit time catches swapped pins immediately with an actionable message (*"pin N folds the map over"*).
+  *Why it matters in TrailGraph:* Protects hikers from corrupted, inverted ski runs caused by a single mis-clicked pin.
 :::
 
 **Going further / potential improvements.**
@@ -1209,7 +1319,7 @@ A degree of latitude is $M\pi/180$ and a degree of longitude $N\cos\phi\,\pi/180
 ![Left: the error of the two-anchor (γ·lon, lat) similarity against WGS84 on a perfectly drawn map at 36.75° N, as a function of map size. Right: edge lengths by haversine on a 6 371 km sphere against WGS84 (Vincenty): a direction-dependent scale bias below 0.5 %.](assets/tangent_plane_error.png)
 
 | Map half-size | worst error, $\gamma = \cos\bar\phi$ | worst error, $\gamma = \cos\bar\phi\cdot N/M$ |
-|---|---|---|
+| :---------------- | :---------------------- | :-------------------------- |
 | 0.5 km | 1.53 m | 0.011 m |
 | 4.4 km | 13.96 m | 0.81 m |
 | 10.4 km | 35.4 m | 4.6 m |
@@ -1223,7 +1333,7 @@ Because the Earth spins, it bulges slightly at the equator like a squished grape
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :----------------- | :----------------------------------------------- |
 | $\bar\phi,\ \bar\lambda$ | centre latitude and longitude of the map (radians) |
 | $\Delta\phi,\ \Delta\lambda$ | small offsets from the centre (radians) |
 | $M(\bar\phi),\ N(\bar\phi)$ | north–south and east–west radii of curvature (m) |
@@ -1268,18 +1378,35 @@ An English mathematician, harpsichordist, and painter who published *Methodus In
 :::
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #10 — Equator Magic & The 1-Metre Horizon!**
-1. Look at the quadratic error terms in the Taylor expansion above ($-N\sin\bar\phi\,\Delta\phi\,\Delta\lambda$ and $\tfrac{1}{2}N\sin\bar\phi\cos\bar\phi\,\Delta\lambda^2$). At the equator ($\bar\phi = 0^\circ$), what is $\sin\bar\phi$, and what happens to those quadratic terms?
-2. At what map half-size $r$ (in kilometres) does the generic spherical curvature error $r^2 / (2R)$ reach $1$ metre? (Take $R = 6\,371\,000$ m.)
+**Chapter 8 Workshop — Flat Maps on a Squished Planet! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** At Tokyo's latitude ($\phi = 35.7^\circ$ N, $\cos 35.7^\circ \approx 0.812$), how many kilometres wide is $1^\circ$ of latitude vs. $1^\circ$ of longitude? (Use $111.32\text{ km}$ per equatorial degree.)
+- **Level 2 — Field Practice (Intermediate):** Look at the Taylor expansion of the ellipsoid in §8.2. At the equator ($\bar\phi = 0^\circ$), what is $\sin\bar\phi$, and which quadratic error terms vanish completely? Next, compute the map half-size $r$ (in km) where the spherical curvature error $r^2 / (2R)$ first reaches $1\text{ metre}$ (take $R = 6\,371\,000\text{ m}$).
+- **Level 3 — Deep Dive (Difficult):** Two ski-lift towers lie directly north–south of each other at $(36.750^\circ\text{ N}, 137.850^\circ\text{ E})$ and $(36.760^\circ\text{ N}, 137.850^\circ\text{ E})$ ($\Delta\phi = 0.010^\circ$, $\Delta\lambda = 0$). Compute their exact haversine distance $d$ using $R = 6\,371\,000\text{ m}$, and compare it to the WGS84 meridian length ($110\,972.96\text{ m/deg}$ at $36.75^\circ$ N). What is the percentage difference—and why does it never change which route Dijkstra picks?
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. At the equator $\bar\phi = 0^\circ$, we have **$\sin 0^\circ = 0$**! Both quadratic terms carry a factor of $\sin\bar\phi$, so **both vanish completely** at the equator! Geometrically, meridians cross the equator perfectly parallel to one another instead of converging toward a pole.
-2. Solve $\frac{r^2}{2R} = 1\text{ m}$ for $r$:
-   $$r^2 = 2R = 2 \times 6\,371\,000 = 12\,742\,000\text{ m}^2,$$
-   $$r = \sqrt{12\,742\,000} \approx 3\,569.6\text{ m} \approx \mathbf{3.57\text{ km}}.$$
-   That means you can cover an entire $7\text{ km} \times 7\text{ km}$ ski resort before the Earth's curvature even reaches a single metre of error!
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - $1^\circ$ of latitude (north–south): $\approx \mathbf{111.3\text{ km}}$ (or $110.95\text{ km}$ on the WGS84 ellipsoid).
+  - $1^\circ$ of longitude (east–west): $111.32 \times 0.812 \approx \mathbf{90.4\text{ km}}$.
+  *Why it matters in TrailGraph:* That $111\text{ vs. }90$ ratio is exactly why `pixel_to_gps` multiplies longitude by $\gamma = \cos\bar\phi$!
+
+- **Level 2 (Field Practice):**
+  1. At $\bar\phi = 0^\circ$, $\sin 0^\circ = \mathbf{0}$, so **both** quadratic terms ($-N\sin\bar\phi\,\Delta\phi\,\Delta\lambda$ and $\tfrac{1}{2}N\sin\bar\phi\cos\bar\phi\,\Delta\lambda^2$) disappear completely! Geometrically, meridians cross the equator parallel to each other.
+  2. Solve $r^2 / (2R) = 1\text{ m}$:
+     $$r = \sqrt{2 \times 6\,371\,000} = \sqrt{12\,742\,000} \approx 3\,570\text{ m} \approx \mathbf{3.57\text{ km}}.$$
+  *Why it matters in TrailGraph:* You can map an entire $7\text{ km} \times 7\text{ km}$ ski area before Earth's spherical curvature reaches even $1$ metre!
+
+- **Level 3 (Deep Dive):**
+  1. Since $\Delta\lambda = 0$, the haversine simplifies to $h = \sin^2(\Delta\phi / 2)$, so $2R\arcsin\sqrt{h} = R\cdot\Delta\phi_{\text{rad}}$!
+  2. Convert $\Delta\phi = 0.010^\circ$ to radians: $0.010 \times \pi / 180 = 1.74533 \times 10^{-4}\text{ rad}$.
+  3. Multiply by $R = 6\,371\,000\text{ m}$:
+     $$d_{\text{haversine}} = 6\,371\,000 \times 1.74533 \times 10^{-4} \approx \mathbf{1\,111.95\text{ m}}.$$
+  4. True WGS84 meridian length: $0.010 \times 110\,972.96 = \mathbf{1\,109.73\text{ m}}$ — a tiny **$+0.20\%$** bias ($2.2\text{ m}$ over $1.1\text{ km}$).
+  5. Because that $0.2\%$ scale factor multiplies *every* edge on a local map almost uniformly, scaling every trail length by $1.002$ never changes which route has the shortest total length!
+  *Why it matters in TrailGraph:* Lets both Rust and JavaScript use fast spherical haversine with zero routing regressions.
 :::
 
 **Going further / potential improvements.**
@@ -1322,7 +1449,7 @@ pub fn haversine(from: (f64, f64), to: (f64, f64)) -> f64 {
 Leaflet draws in **Web Mercator** (EPSG:3857): $X = R\lambda$, $Y = R\ln\tan(\pi/4 + \phi/2)$ on a sphere of $R = 6\,378\,137$ m, with $2^{z}$ scaling per zoom level $z$ and 156 543.03392 m per pixel at zoom 0 (`MERCATOR_METERS_PER_PIXEL_AT_ZOOM_0`). The photo overlay is placed by an affine CSS matrix through three projected corners (`AffineImageOverlay`, `web/js/affine-image-overlay.js`), so *inside* the photo, positions are interpolated linearly in Mercator $Y$, whereas paths and POIs are projected exactly. The two disagree by Mercator's curvature in latitude. At 35.7° N, measured as the midpoint deviation of a north–south span, in ground metres:
 
 | Span | 1 km | 2 km | 4 km | 10 km |
-|---|---|---|---|---|
+| :--------------- | :------------- | :------------- | :------------- | :----------- |
 | deviation | 0.014 m | 0.056 m | 0.226 m | 1.41 m |
 
 Across a 4 km map $\cos\phi$ itself varies by 0.045 % from one edge to the other. (Earlier versions of `ARCHITECTURE.md` said "under 0.1 m over ~4 km" and "0.02 %"; the 0.02 % is the variation about the mean, half the span, and the Mercator figure was low by about a factor of two. Both are fixed there now.) A quarter of a metre over a whole ski area is still invisible next to GPS noise.
@@ -1404,22 +1531,36 @@ export function computeImageLayerMatrix(
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #11 — Pinch-Zoom Mental Workout!**
-Suppose two fingers rest on a phone screen at $f_1 = (100, 300)$ and $f_2 = (200, 300)$ (100 px apart, perfectly horizontal). You spread your fingers and twist them $90^\circ$ counter-clockwise to $f'_1 = (150, 400)$ and $f'_2 = (150, 200)$ (remember screen $y$ points **down**!).
-1. Write $f_2 - f_1$ and $f'_2 - f'_1$ as complex numbers (using $x + i y$ directly, since both screen frames have $y$ down) and compute $q = (f'_2 - f'_1) / (f_2 - f_1)$.
-2. From $|q|$ and $\arg q$, how many Leaflet zoom levels ($\log_2|q|$) did you zoom in, and how many degrees did the map turn?
+**Chapter 9 Workshop — Pinches, Bearings & Rotating Tiles! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** A phone screen is `390 × 844` CSS pixels. Compute its half-diagonal $\tfrac{1}{2}\sqrt{390^2 + 844^2}$ and verify why Leaflet's SVG renderer padding of `468` px covers the entire screen even when the map is rotated $45^\circ$!
+- **Level 2 — Field Practice (Intermediate):** Two fingers rest on the screen at $f_1 = (100, 300)$ and $f_2 = (200, 300)$ ($100\text{ px}$ apart horizontally). You spread and twist them $90^\circ$ counter-clockwise to $f'_1 = (150, 400)$ and $f'_2 = (150, 200)$ ($y$ points **down**!). Compute $q = (f'_2 - f'_1)/(f_2 - f_1)$, the zoom change $\log_2|q|$, and the rotation angle $\arg q$.
+- **Level 3 — Deep Dive (Difficult):** Using `computeImageLayerMatrix` (`web/js/coord-math.js`), suppose a `1000 × 500` photo's three projected layer corners are `topLeft = (100, 200)`, `topRight = (600, 200)`, and `bottomLeft = (100, 450)`. Compute all 6 CSS matrix coefficients `(a, b, c, d, e, f)` and verify where pixel `(500, 250)` (the photo's exact centre) lands on the layer!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Compute the before and after finger-difference arrows:
-   - Before: $f_2 - f_1 = (200 - 100) + i(300 - 300) = 100$.
-   - After: $f'_2 - f'_1 = (150 - 150) + i(200 - 400) = -200i$ (pointing straight *up* in screen coordinates!).
-   - Divide:
-     $$q = \frac{-200i}{100} = \mathbf{-2i}.$$
-2. Read the stretch and spin right off $q = -2i$:
-   - Scale factor $|q| = |-2i| = 2$, so the Leaflet zoom level increases by $\log_2(2) = \mathbf{+1.0}$ full zoom level (everything doubles in screen width!).
-   - Angle $\arg(-2i) = -90^\circ$ (in screen $y$-down coordinates, $-90^\circ$ is a $90^\circ$ counter-clockwise twist!). Notice the midpoint stayed at $(150, 300)$ before and after, so the exact trail under your fingers stays glued in place while doubling in size and spinning $90^\circ$!
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  $$\tfrac{1}{2}\sqrt{390^2 + 844^2} = \tfrac{1}{2}\sqrt{152\,100 + 712\,336} = \tfrac{1}{2}\sqrt{864\,436} \approx \mathbf{464.9\text{ px}}.$$
+  Because $468 > 464.9$, the padded SVG canvas covers every corner of the rotating phone screen at *any* angle from $0^\circ$ to $360^\circ$ without clipping trails!
+  *Why it matters in TrailGraph:* Prevents disappearing trail lines near screen corners while spinning the map.
+
+- **Level 2 (Field Practice):**
+  1. Before: $f_2 - f_1 = 100$. After: $f'_2 - f'_1 = (150 - 150) + i(200 - 400) = -200i$.
+  2. Divide: $q = -200i / 100 = \mathbf{-2i}$.
+  3. Scale $|q| = 2 \implies \log_2(2) = \mathbf{+1.0}$ full Leaflet zoom level; $\arg(-2i) = \mathbf{-90^\circ}$ ($90^\circ$ counter-clockwise in $y$-down screen space).
+  *Why it matters in TrailGraph:* Keeps the exact trail junction under your fingers glued to your fingertips during simultaneous pinch + rotate!
+
+- **Level 3 (Deep Dive):**
+  1. Plug into `computeImageLayerMatrix`:
+     - $a = (600 - 100)/1000 = \mathbf{0.5}$, $b = (200 - 200)/1000 = \mathbf{0}$,
+     - $c = (100 - 100)/500 = \mathbf{0}$, $d = (450 - 200)/500 = \mathbf{0.5}$,
+     - $e = \mathbf{100}$, $f = \mathbf{200}$.
+  2. Apply the CSS matrix to photo centre $(x, y) = (500, 250)$:
+     $$X = a x + c y + e = 0.5(500) + 0 + 100 = \mathbf{350}, \qquad Y = b x + d y + f = 0 + 0.5(250) + 200 = \mathbf{325}.$$
+     Check: $(350, 325)$ is the exact midpoint between `(100, 200)` and `(600, 450)`! ✓
+  *Why it matters in TrailGraph:* Lets the browser's GPU draw the signboard at 60 FPS inside `rotatePane` with zero drift (`≤ 0.83 px`) at every bearing.
 :::
 
 \newpage
@@ -1499,7 +1640,7 @@ There is just one catch from first-year calculus: what is the derivative of $f(t
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :----------------- | :----------------------------------------------- |
 | $t \in [0, 1]$ | normalized light intensity ($X/X_n$, $Y/Y_n$, or $Z/Z_n$) |
 | $f(t)$ | Lab perceptual transfer function |
 | $t_0 = (6/29)^3$ | join point ($0.00885645\dots$) between straight ramp and cube root |
@@ -1607,7 +1748,7 @@ Roads score $82 - 3 = 79$, blocks $78 - 12.5 = 65.5$: a contrast of 13.5 where l
 Condition 2 is what keeps the rule safe: on near-neutral paper (chroma about 3.5, the Gyoda town flyers) the reference is never tinted, so plain paper next to text is never mistaken for a road. The thresholds came from measurement: the reference chroma median is 6.5 on Tokyo against 3.5–3.7 on the Gyoda and café photos.
 
 | Map | band pixels added by the rule |
-|---|---|
+| :------------------------------------- | :--------------------------- |
 | Monzen-nakachō station board | +64 622 (65 → 1 162 edges) |
 | Monzen photo (second crop) | +83 208 |
 | Gyoda town flyer | +631 (0.4 %) |
@@ -1616,29 +1757,40 @@ Condition 2 is what keeps the rule safe: on near-neutral paper (chroma about 3.5
 
 > **Under the Hood.** `local_whiteness_contrast` in `src/band.rs` returns the per-pixel whiteness contrast and chroma drop from weighted `box_blur` means; `extract_ink_bands` ORs the rule into the light-ink mask. The phone has the same rule with the same numbers (`findWhiteRoadInk` in `web/js/path-extract.js`; each ink kind filtered at its own dominant stroke width), so a standalone scan of the board finds 38 838 band pixels instead of 7 493. `tests/town_white_roads.rs` scans the board with the VLM off and requires ≥ 600 edges, ≥ 10 000 px of roads inside the map and ≥ 10 edges in every ninth of it (actual: 1 162 edges, every ninth ≥ 17); it fails without the change. `web/js/test/white-road-ink.test.js` checks the rule on synthetic cream blocks and white paper.
 
+::: {.concept}
+**There are No Dumb Questions (Chapter 10)**
+
+**Q: Wait—if my phone's camera captures RGB and my screen displays RGB, why bother converting every pixel into CIE $L^*a^*b^*$?**
+**A:** RGB describes how *LED bulbs* mix light, not how *eyes* judge colour! Under a cloud shadow, RGB drops all three numbers simultaneously so a green ski run looks mathematically closer to grey rock than to sunlit green. Converting to $L^*a^*b^*$ separates brightness ($L^*$) from colour ($a^*, b^*$), so TrailGraph can see straight through shadows and fluorescent-lamp casts!
+:::
+
 ::: {.exercise}
-**Pattern-Interrupt Challenge #13 — Grade Two Pixels on the Tokyo Station Map!**
-Using the whiteness formula $W = L^* - 1.5\,C^*$ and the four rules of §10.4, check whether each pixel counts as a white road when its local neighbourhood reference has $L^*_{\text{ref}} = 78$, $C^*_{\text{ref}} = 8.0$ (cream city blocks):
-- **Pixel A (white street)**: $L^* = 81$, $C^* = 2.0$.
-- **Pixel B (cream alley)**: $L^* = 80$, $C^* = 7.0$.
+**Chapter 10 Workshop — CIE Lab, Otsu & Tokyo White Roads! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Plug pure black ($t = 0$) and pure white ($t = 1$) into CIE Lab's transfer formula $L^* = 116\,f(t) - 16$ (linear branch $7.787t + 16/116$ below $0.008856$; cube root $t^{1/3}$ above) to verify they land on $L^* = 0$ and $L^* = 100$. Also show that `16 / 116 = 4 / 29`.
+- **Level 2 — Field Practice (Intermediate):** On the Monzen-nakachō station board, the local cream block reference has $L^*_{\text{ref}} = 78, C^*_{\text{ref}} = 8.0$. Using $W = L^* - 1.5\,C^*$ and the four rules of §10.4, test **Pixel A** ($L^* = 81, C^* = 2.0$, white street) and **Pixel B** ($L^* = 80, C^* = 7.0$, sunlit cream wall). Which passes, and which fails?
+- **Level 3 — Deep Dive (Difficult):** Suppose a pixel sits on *plain white paper* ($L^*_{\text{ref}} = 92, C^*_{\text{ref}} = 3.5$) next to black text, and a bright glare spot has $L^* = 97, C^* = 1.0$. Compute its whiteness contrast $W - W_{\text{ref}}$ and chroma drop $C^*_{\text{ref}} - C^*$. Why does Rule 2 (`min_white_road_reference_chroma = 5.5`) save the Gyoda town flyer from flooding white paper with fake white roads?
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-First score the cream reference neighbourhood:
-$$W_{\text{ref}} = 78 - 1.5(8.0) = 78 - 12.0 = \mathbf{66.0}.$$
-Also check Rule 2 (reference is tinted): $C^*_{\text{ref}} = 8.0 > 5.5$ ✓.
+**Complete Step-by-Step Solutions:**
 
-Now test **Pixel A ($L^* = 81, C^* = 2.0$)**:
-- $W_A = 81 - 1.5(2.0) = 78.0$. Contrast $W_A - W_{\text{ref}} = 78.0 - 66.0 = 12.0 > 4$ ✓ (Rule 1).
-- Chroma drop: $C^*_{\text{ref}} - C^*_A = 8.0 - 2.0 = 6.0 \ge 2$ ✓ (Rule 3).
-- Near-neutral: $C^*_A = 2.0 < 8$ ✓ (Rule 4).
-- **Verdict: ACCEPTED as white road!** (Even though its lightness $L^*$ is only $3$ higher than the blocks!)
+- **Level 1 (Warm-Up):**
+  - $t = 0$: $f(0) = 16/116 \implies L^* = 116(16/116) - 16 = \mathbf{0}$.
+  - $t = 1$: $f(1) = 1^{1/3} = 1 \implies L^* = 116(1) - 16 = \mathbf{100}$.
+  - Divide top & bottom of $16/116$ by $4$: $\mathbf{4/29}$.
+  *Why it matters in TrailGraph:* Keeps lightness cleanly bounded on $[0, 100]$ with zero shadow-noise explosion near $t = 0$.
 
-Now test **Pixel B ($L^* = 80, C^* = 7.0$)**:
-- $W_B = 80 - 1.5(7.0) = 69.5$. Contrast $69.5 - 66.0 = 3.5 \le 4$ ✗ (fails Rule 1!).
-- Chroma drop: $8.0 - 7.0 = 1.0 < 2$ ✗ (fails Rule 3!).
-- **Verdict: REJECTED** (it's just a slightly sunlit cream building block, not a road!).
+- **Level 2 (Field Practice):**
+  - Reference whiteness: $W_{\text{ref}} = 78 - 1.5(8.0) = \mathbf{66.0}$; $C^*_{\text{ref}} = 8.0 > 5.5$ ✓.
+  - **Pixel A**: $W_A = 81 - 3.0 = 78.0$ (contrast $+12.0 > 4$ ✓); chroma drop $8.0 - 2.0 = 6.0 \ge 2$ ✓; $C^*_A = 2.0 < 8$ ✓ $\implies$ **ACCEPTED as white road!**
+  - **Pixel B**: $W_B = 80 - 10.5 = 69.5$ (contrast $+3.5 \le 4$ ✗); chroma drop $1.0 < 2$ ✗ $\implies$ **REJECTED!**
+  *Why it matters in TrailGraph:* Turned the Monzen-nakachō station scan from 65 broken fragments into 1,162 clean city roads.
+
+- **Level 3 (Deep Dive):**
+  1. $W_{\text{ref}} = 92 - 1.5(3.5) = 86.75$; $W_{\text{glare}} = 97 - 1.5(1.0) = 95.5$ (contrast $+8.75 > 4$!), and chroma drop $= 3.5 - 1.0 = 2.5 \ge 2$!
+  2. Glare on plain white paper would pass Rules 1, 3, and 4—**only Rule 2** ($C^*_{\text{ref}} = 3.5 \not> 5.5$) blocks it! Because plain paper isn't tinted cream, Rule 2 safely switches the white-road detector off on white-paper maps.
+  *Why it matters in TrailGraph:* Gives $+64\,622$ real road pixels on Tokyo while adding $0$ false pixels on Gyoda's rotated flyer and Hakuba!
 :::
 
 ## 11. Where is the map? Finding the artwork
@@ -1697,6 +1849,34 @@ Japanese panoramas such as Togakushi add course-name banners instead of badges, 
 
 `run_class` stores the level of every run pixel; `style::classify` gives each traced edge the majority level along it, and lifts are traced separately (`trace_map_evidence` in `src/lib.rs`) so a lift crossing a run is never joined to it. On Togakushi with 13 pins and no VLM, against OpenStreetMap (`tests/oblique_ski_map.rs`, 60 m tolerance): 77 % of beginner run length lies on a mapped piste, 86 % of intermediate, 50 % of advanced (the advanced runs fan out on the west face, where the painting departs most from the ground between pins).
 
+::: {.exercise}
+**Chapters 11–12 Workshop — Park Borders, Hysteresis & Ski Badges! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** A park signboard's green fill averages chroma $C^* = 16$, while the Monzen-nakachō city map averages chroma $C^* = 8.5$. Against `min_mean_fill_chroma = 12`, which map is accepted as a park signboard and which is handed to the town-road extractor?
+- **Level 2 — Field Practice (Intermediate):** A trail on a ski map fades from probability `0.65` in sunlight to `0.35` under a pine shadow, while an isolated snowflake speck in open snow scores `0.40`. With hysteresis thresholds `hi = 0.50` and `lo = 0.25`, trace which of the three regions survive!
+- **Level 3 — Deep Dive (Difficult):** On a Japanese ski panorama (like Togakushi), why does `trace_map_evidence` trace `LIFT_TO` chairlifts on a **separate mask** from ski runs instead of combining them into one binary mask before thinning? What disastrous routing bug would happen at every point where a chairlift passes *over* a black-diamond ski run?
+:::
+
+::: {.solution}
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - Park board: $16 \ge 12 \implies$ **ACCEPTED** as a park board (`park_paths.rs`, looking for unpainted pale walkways inside the green fill).
+  - Tokyo station board: $8.5 < 12 \implies$ **REJECTED** as a park board and routed to `band.rs` (town roads!).
+  *Why it matters in TrailGraph:* Stops city maps with scattered parks from mis-triggering the park-walkway extractor.
+
+- **Level 2 (Field Practice):**
+  - Sunlit trail (`0.65 >= 0.50`): **STRONG SEED** — lights up immediately!
+  - Shaded trail (`0.35 >= 0.25`): touches the burning sunlit seed, so hysteresis grows right across the shadow — **SURVIVES!**
+  - Isolated snowflake (`0.40 >= 0.25`, `< 0.50`): not touching any strong seed, so the fuse never reaches it — **DROPPED!**
+  *Why it matters in TrailGraph:* Keeps faint shaded walkways unbroken while leaving open snow spotless.
+
+- **Level 3 (Deep Dive):**
+  - If chairlifts and ski runs shared one binary mask before thinning, every spot where an overhead lift cable crosses a ski slope would merge into a **4-way intersection junction**!
+  - Dijkstra's router would then cheerfully instruct a beginner skier to *"jump off the chairlift mid-air 15 metres above the ground onto the expert slope below!"* Tracing lifts on their own mask keeps crossings strictly grade-separated (only joining at lift stations!).
+  *Why it matters in TrailGraph:* Keeps skiers safely on the snow until the top station.
+:::
+
 ## 13. Ridges: the Hessian at six scales
 
 For thin lines, and for maps none of the band extractors claims, the general detector is a multi-scale **ridge** detector (`src/classical.rs`, `compute`).
@@ -1746,7 +1926,7 @@ Blurring an image with a true Gaussian bell curve at $\sigma = 12$ px means taki
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :--------------- | :------------------------------------------------- |
 | $r \in \mathbb{Z}_{\ge 1}$ | box-filter half-width (full window width $k = 2r + 1$ px) |
 | $\sigma$ | target Gaussian standard deviation (px) |
 | $\mathrm{Var}_{\text{box}}$ | variance of one uniform box step |
@@ -1815,7 +1995,7 @@ Suppose we blur a trail of half-width $a$ (total width $2a$) at six different bl
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------- | :--------------------------------------------------- |
 | $a$ | half-width of the trail stroke (full width $= 2a$ px) |
 | $\sigma$ | Gaussian blur scale (px) |
 | $\varphi(u),\ \Phi(u)$ | standard normal bell curve $\frac{1}{\sqrt{2\pi}}e^{-u^2/2}$ and its area $\int_{-\infty}^u \varphi(t)\,dt$ |
@@ -1856,22 +2036,41 @@ let line = (1.0 - other.abs() / main.abs().max(1e-6)).max(0.0);
 let s = sg * sg * main.abs() * line;
 ```
 
+::: {.concept}
+**There are No Dumb Questions (Chapter 13)**
+
+**Q: Wait—why on earth do we BLUR the photo before looking for trails?! Doesn't blurring ruin sharp details?**
+**A:** Great question! Two reasons: (1) Real photos have pixel-level camera static; taking second derivatives of unblurred static explodes into confetti. (2) A wide 20-pixel green highway looks *completely flat* at its centre if you only look 1 pixel left and right! Blurring at scale $\sigma = 10$ px turns that wide flat ribbon into a single smooth hill whose curvature peaks right down the dead centre of the highway!
+:::
+
 ::: {.exercise}
-**Pattern-Interrupt Challenge #15 — Prove the Peak & Kill the Dot!**
-1. Differentiate $g'(u) = 2\varphi(u)(1 - u^2)$ one more time (remember $\varphi'(u) = -u\varphi(u)$) and plug in $u = 1$ to show $g''(1) < 0$—proving $u = 1$ ($\sigma = a$) is truly a *peak* and not a valley!
-2. Why does the line-ness weight $1 - |\lambda_2|/|\lambda_1|$ equal **exactly $0$** at the centre of a perfectly circular trail badge?
+**Chapter 13 Workshop — Box Pyramids, Peaks & Blob Killing! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Using $r = \operatorname{round}\!\left(\frac{\sqrt{1 + 4\sigma^2} - 1}{2}\right)$ (clamped to $\ge 1$) and $\sigma_{\text{eff}} = \sqrt{r(r+1)}$, compute the integer box radius $r$ and $\sigma_{\text{eff}}$ for $\sigma = 1.2$, $\sigma = 5.0$, and $\sigma = 12.0$ px. Why does `gauss` clamp `r` at `.max(1.0)`?
+- **Level 2 — Field Practice (Intermediate):** At a pixel on a trail ridge, the Hessian eigenvalues are $\lambda_1 = -12.0$ and $\lambda_2 = -0.6$. At a pixel on a circular course badge, $\lambda_1 = -12.0$ and $\lambda_2 = -11.4$. Compute the line-ness factor $\max(0,\; 1 - |\lambda_2|/|\lambda_1|)$ for both! How many times stronger is the trail than the badge?
+- **Level 3 — Deep Dive (Difficult):** Differentiate $g'(u) = 2\varphi(u)(1 - u^2)$ once more (using $\varphi'(u) = -u\varphi(u)$) and plug in $u = 1$ to prove $g''(1) < 0$ (confirming $\sigma = a$ is a genuine maximum!). Then check why orientation coherence (§13.3) doubles every normal angle $\theta \to 2\theta$ inside $(\cos 2\theta, \sin 2\theta)$—what happens if two adjacent ridge pixels on the exact same vertical trail report normals $0^\circ$ and $180^\circ$ *without* doubling?
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Use the product rule on $g'(u) = 2\varphi(u)(1 - u^2)$:
-   $$g''(u) = 2\varphi'(u)(1 - u^2) + 2\varphi(u)(-2u) = 2\varphi(u)\bigl[-u(1 - u^2) - 2u\bigr].$$
-   Plug in $u = 1$: the $(1 - 1^2)$ term vanishes, leaving:
-   $$g''(1) = 2\varphi(1)(0 - 2) = -4\varphi(1) \approx -0.968 < 0.$$
-   Negative second derivative $\implies$ concave down $\implies$ $u = 1$ is a genuine **maximum**!
-2. At the centre of a perfectly round dot, the brightness drops off identically in *every* direction, so both principal curvatures are equal: $|\lambda_1| = |\lambda_2|$. Thus:
-   $$1 - \frac{|\lambda_2|}{|\lambda_1|} = 1 - 1 = \mathbf{0},$$
-   completely erasing round dots and badges from the ridge map!
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - $\sigma = 1.2$: $\frac{\sqrt{6.76}-1}{2} = 0.80 \to \mathbf{r = 1}$, $\sigma_{\text{eff}} = \sqrt{2} = \mathbf{1.414}$ px.
+  - $\sigma = 5.0$: $\frac{\sqrt{101}-1}{2} = 4.525 \to \mathbf{r = 5}$, $\sigma_{\text{eff}} = \sqrt{30} = \mathbf{5.477}$ px.
+  - $\sigma = 12.0$: $\frac{\sqrt{577}-1}{2} = 11.51 \to \mathbf{r = 12}$, $\sigma_{\text{eff}} = \sqrt{156} = \mathbf{12.49}$ px.
+  - Clamping `.max(1.0)` avoids `r = 0` (window width $1$, zero smoothing before noisy second derivatives!).
+  *Why it matters in TrailGraph:* Lets six scales cover strokes from $2$ px to $24$ px wide in $O(1)$ per pixel.
+
+- **Level 2 (Field Practice):**
+  - Trail ridge: $1 - |-0.6| / |-12.0| = 1 - 0.05 = \mathbf{0.95}$.
+  - Round badge: $1 - |-11.4| / |-12.0| = 1 - 0.95 = \mathbf{0.05}$.
+  - Ratio: $0.95 / 0.05 = \mathbf{19\times}$ stronger on the trail than on the badge!
+  *Why it matters in TrailGraph:* Stops numbered circles and icons from spawning phantom stub trails.
+
+- **Level 3 (Deep Dive):**
+  1. Product rule: $g''(u) = 2\varphi'(u)(1 - u^2) + 2\varphi(u)(-2u) = 2\varphi(u)[-u(1-u^2) - 2u]$. At $u = 1$: $g''(1) = -4\varphi(1) \approx \mathbf{-0.968 < 0}$ (concave down $\implies$ strict peak!).
+  2. Without doubling, $\theta = 0^\circ$ gives $(+1, 0)$ and $\theta = 180^\circ$ gives $(-1, 0)$—summing to **$(0, 0)$** so a perfectly straight trail cancels itself out to zero coherence! Doubling sends both $0^\circ \to 0^\circ$ and $180^\circ \to 360^\circ \equiv 0^\circ$, giving $(+1, 0) + (+1, 0) = (+2, 0)$ (coherence $= \mathbf{1.0}$!).
+  *Why it matters in TrailGraph:* Makes orientation coherence invariant to the arbitrary $\pm$ sign of an eigenvector.
 :::
 
 **Going further / potential improvements.**
@@ -1931,7 +2130,7 @@ Imagine walking on a chessboard where straight steps (up/down/left/right) cost $
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :-------------- | :-------------------------------------------------- |
 | $(\Delta x, \Delta y)$ | grid offset from a foreground pixel to the nearest background pixel |
 | $\theta \in [0, 45°]$ | direction angle, with $\tan\theta = |\Delta y|/|\Delta x|$ |
 | $d_{\text{chamfer}}$ | chamfer 3-4 distance $(3\cdot\text{orth} + 4\cdot\text{diag})/3$ |
@@ -2011,7 +2210,7 @@ Imagine trying to peel a 2-pixel-wide noodle down to a 1-pixel string by checkin
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :--------------- | :------------------------------------------------- |
 | $p_1$ | centre foreground pixel under test |
 | $p_2, \dots, p_9$ | 8-neighbours of $p_1$ ordered clockwise from north ($p_2$) |
 | $B(p_1)$ | count of foreground neighbours $\sum_{k=2}^9 p_k$ |
@@ -2091,21 +2290,35 @@ $$
 If $d_{\max} > \varepsilon$, split there and recurse on both halves; otherwise replace the chain by its chord. The result is within $\varepsilon$ of every original point (by induction: each kept chord is within $\varepsilon$ of the points it replaced). Worst case $O(n^2)$, typically $O(n\log n)$. With $\varepsilon = 0.8$ px a 300-pixel curved run becomes a few dozen vertices without visible change.
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #18 — Simplify a Bend with Ramer–Douglas–Peucker!**
-A short traced polyline has three vertices: $\mathbf{q}_0 = (0, 0)$, $\mathbf{q}_1 = (5, 1.5)$, and $\mathbf{q}_2 = (10, 0)$.
-1. What is the perpendicular distance $d_{\max}$ of the middle vertex $\mathbf{q}_1$ from the straight chord $\overline{\mathbf{q}_0\mathbf{q}_2}$?
-2. Does TrailGraph's server (`ε = 0.8` px) keep $\mathbf{q}_1$ or drop it? What about the phone's standalone scanner (`ε = 1.2` px), and the legacy extractor (`ε = 2.5` px)?
+**Chapter 14 Workshop — Chamfer Error, Onion Thinning & RDP! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** A traced bend has three points: $\mathbf{q}_0 = (0, 0)$, $\mathbf{q}_1 = (5, 1.5)$, and $\mathbf{q}_2 = (10, 0)$. Compute the perpendicular distance $d_{\max}$ of $\mathbf{q}_1$ from the chord $\overline{\mathbf{q}_0\mathbf{q}_2}$. Does the server (`ε = 0.8` px) keep or drop $\mathbf{q}_1$? What about the phone (`ε = 1.2` px) and legacy extractor (`ε = 2.5` px)?
+- **Level 2 — Field Practice (Intermediate):** Sketch two $3\times 3$ pixel neighbourhoods that both have $B(p_1) = 3$ foreground neighbours: one with $A(p_1) = 1$ (safe to peel) and one with $A(p_1) = 2$ (bridge—do NOT peel!). Also explain why `thin` (`src/trace.rs`) skips any pixel with `count <= 1`.
+- **Level 3 — Deep Dive (Difficult):** Along a $45^\circ$ diagonal, chamfer 3-4 underestimates Euclidean distance by $-5.7\%$ ($4/(3\sqrt{2}) = 0.9428$). Compare that with chamfer 1-1 (Chebyshev distance!) along $45^\circ$, and explain why `chamfer_edt` initializes foreground pixels to `u32::MAX / 4` instead of `u32::MAX`.
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. The chord $\overline{\mathbf{q}_0\mathbf{q}_2}$ runs right along the horizontal axis from $(0, 0)$ to $(10, 0)$ (length $10$). Plugging into the chord-distance formula:
-   $$d_{\max} = \frac{|(0 - 0)(5) - (10 - 0)(1.5) + 0 - 0|}{10} = \frac{|-15|}{10} = \mathbf{1.5\text{ px}}.$$
-   (Geometrically obvious too: $(5, 1.5)$ sits $1.5$ px directly above the horizontal axis!)
-2. Compare $d_{\max} = 1.5$ px against each $\varepsilon$:
-   - Server ($\varepsilon = 0.8$ px): $1.5 > 0.8 \implies$ **KEEP** $\mathbf{q}_1$.
-   - Phone ($\varepsilon = 1.2$ px): $1.5 > 1.2 \implies$ **KEEP** $\mathbf{q}_1$.
-   - Legacy ($\varepsilon = 2.5$ px): $1.5 \le 2.5 \implies$ **DROP** $\mathbf{q}_1$ (replaced by one straight segment from $(0,0)$ to $(10,0)$).
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. Chord $\overline{\mathbf{q}_0\mathbf{q}_2}$ lies along the $x$-axis, so $d_{\max} = \mathbf{1.5\text{ px}}$.
+  2. Server ($1.5 > 0.8$): **KEEP**. Phone ($1.5 > 1.2$): **KEEP**. Legacy ($1.5 \le 2.5$): **DROP**.
+  *Why it matters in TrailGraph:* Shrinks 300-pixel zigzags into clean polylines without rounding off real switchbacks.
+
+- **Level 2 (Field Practice):**
+  ```text
+  Safe to peel (B=3, A=1):        Bridge! DO NOT peel (B=3, A=2):
+    X X X  <-- 1 clump on north     X X .  <-- clump 1 (NW)
+    . p .                           . p .
+    . . .                           . . X  <-- clump 2 (SE)
+  ```
+  Pixels with `count <= 1` are **dead-end tips**; deleting them would burn every cul-de-sac inward like a lit fuse until the entire trail disappeared!
+  *Why it matters in TrailGraph:* Preserves exact trail connectivity and dead-end trailheads during skeletonization.
+
+- **Level 3 (Deep Dive):**
+  1. Chamfer 1-1 (Chebyshev) along $(k, k)$ returns $k$ vs. true $k\sqrt{2}$: ratio $1/\sqrt{2} = 0.7071$, a huge **$-29.3\%$ error**—over $5\times$ worse than chamfer 3-4!
+  2. Inside the raster loops, `get(&d, x - 1, y - 1) + 4` adds `4` to neighbour values. If an unvisited pixel held `u32::MAX`, adding `+ 4` would **overflow** 32-bit unsigned arithmetic (panicking in debug or wrapping to `3` in release!). `u32::MAX / 4` leaves huge safe headroom.
+  *Why it matters in TrailGraph:* Fast, overflow-proof integer peeling order on every server scan.
 :::
 
 ## 15. Bridging the gaps
@@ -2158,7 +2371,7 @@ After our geometric and colour checks throw out implausible bridges, `src/solve.
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------- | :--------------------------------------------------- |
 | $G = (V, E)$ | candidate graph: vertices $V$ = trail islands, edges $E$ = valid bridges |
 | $w(e) > 0$ | cost per pixel of candidate bridge $e \in E$ |
 | $F \subseteq E$ | cycle-free set of bridges (a *spanning forest*) |
@@ -2211,15 +2424,35 @@ fn union(&mut self, left: u32, right: u32) -> bool {
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #19 — Why No Cycles & Why Compress Paths?**
-1. Why is it essential that TrailGraph's gap-bridging pass produces a **forest** (zero cycles) rather than accepting every candidate bridge whose cost per pixel is under $4.8$?
-2. In `DisjointSet::find` (`src/solve.rs`), what happens to the worst-case runtime of `find` if you delete the path-compression loop (`self.parent[cursor] = root`) and union $N$ islands in a straight chain?
+**Chapter 15 Workshop — Cost Fields, Bridges & Kruskal Forests! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Using the pixel cost field in §15.1 (`text = 2.2`, `background = 8.5`, efficiency gate `<= 4.8` cost/px), compute the cost per pixel of: (a) a 30 px bridge crossing straight across a text badge, and (b) a 30 px bridge crossing empty snow. Which one passes Gate 2?
+- **Level 2 — Field Practice (Intermediate):** Suppose 4 disconnected trail islands `{A, B, C, D}` have 5 gate-passing candidate bridges: `(A, B): 1.9`, `(C, D): 2.1`, `(B, C): 2.5`, `(A, C): 2.8`, `(A, D): 3.2`. Run Kruskal's algorithm with Union–Find by hand, listing each bridge as ACCEPTED or REJECTED and giving the total forest cost.
+- **Level 3 — Deep Dive (Difficult):** Explain (a) why accepting redundant bridges under cost `4.8` would create dangerous phantom shortcuts on a ski map, and (b) what happens to `DisjointSet::find`'s worst-case runtime over $N$ unions if you remove the path-compression loop (`self.parent[cursor] = root`).
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Suppose two parallel ski runs are broken by labels, and a noisy bridge under cost $4.8$ happens to jump across a patch of snow between two pieces that are *already* joined by a clean bridge. Accepting extra redundant bridges creates **phantom shortcut loops** that don't exist on the mountain—and Dijkstra's router will happily send a beginner skier straight off a cliff through that fake shortcut! A spanning forest guarantees at most one cheapest bridge between any two islands.
-2. Without path compression (and without union by rank), merging `0 -> 1 -> 2 -> ... -> N-1` builds a skinny linked list of depth $N$. Every call to `find(0)` then has to walk all $N$ hops—turning $O(\alpha(N))$ (effectively constant time) into **$O(N)$ per lookup** ($O(N^2)$ overall)!
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - Across text badge: $2.2 \le 4.8 \implies$ **PASSES** (bridged!).
+  - Across empty snow: $8.5 > 4.8 \implies$ **FAILS** (refused!).
+  *Why it matters in TrailGraph:* Reconnects trails hidden under printed labels without inventing fake trails across empty snow.
+
+- **Level 2 (Field Practice):**
+  Sorted order: `1.9, 2.1, 2.5, 2.8, 3.2`:
+  1. `(A, B)` (1.9): `{A, B}`, `{C}`, `{D}` $\implies$ **ACCEPTED**.
+  2. `(C, D)` (2.1): `{A, B}`, `{C, D}` $\implies$ **ACCEPTED**.
+  3. `(B, C)` (2.5): joins `{A, B}` and `{C, D}` into `{A, B, C, D}` $\implies$ **ACCEPTED**.
+  4. `(A, C)` (2.8): `find(A) == find(C)` $\implies$ **REJECTED** (cycle!).
+  5. `(A, D)` (3.2): `find(A) == find(D)` $\implies$ **REJECTED** (cycle!).
+  Total minimum spanning forest cost: $1.9 + 2.1 + 2.5 = \mathbf{6.5}$.
+  *Why it matters in TrailGraph:* Provably lowest-cost cycle-free reconnection via the Cut Property!
+
+- **Level 3 (Deep Dive):**
+  1. Redundant bridges between two already-connected parallel ski runs invent **fake cross-snow shortcuts** that Dijkstra would eagerly route beginners down!
+  2. Without path compression, chaining `0 -> 1 -> ... -> N-1` builds a tall $N$-node chain, degrading `find` from $O(\alpha(N)) \approx O(1)$ to **$O(N)$ per call** ($O(N^2)$ overall).
+  *Why it matters in TrailGraph:* Keeps bridging both topologically safe and instantaneous.
 :::
 
 **Going further / potential improvements.**
@@ -2235,7 +2468,7 @@ fn union(&mut self, left: u32, right: u32) -> bool {
 ### 16.1 What each is good at
 
 | | classical CV | vision-language model (VLM) |
-|---|---|---|
+| :--------- | :--------------------- | :--------------------------------- |
 | finds paths | yes, pixel-accurate | badly: coarse polylines, invented shortcuts |
 | finds places | as *boxes*: labels, badges, pictograms | yes, but positions tens to hundreds of px off, often on a guessed grid |
 | reads text | no | yes, Japanese included, when the text is large |
@@ -2284,23 +2517,38 @@ What is *not* there is a `<think>` stripper: if a model ignores `effort: none` a
 > **Under the Hood.** Coordinate parsing accepts `x`/`y` keys or `coords` / `xy` / `position` arrays (`extract_raw_xy_from_entry`). A VLM failure never passes silently: a reply whose stages were on but whose `vlm_status` is not `live` or `fixture` (for example `offline_cv_only`) is reported in the scan sheet and status line as "saved CV-only · … VLM failed on the backend" and logged with `console.error`; History cards mark it "VLM failed · CV only". The standalone scan names the endpoint in its errors ("VLM endpoint unreachable at …", "returned HTTP 500", "replied without usable JSON").
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #20 — Rescue the Truncated VLM JSON!**
-Suppose a VLM hits its 2048-token cap mid-sentence and returns:
-```json
-{"pois": [{"name": "Lodge", "x": 240, "y": 430}, {"name": "Toil
-```
-1. Walk through `repair_truncated_json`'s LIFO stack (Last-In, First-Out) by hand: which open delimiters are on the stack at the last *complete* POI object (`"Lodge"`), and in what exact order does closing them repair the JSON?
-2. Why does the Niseko lattice detector (`sanitize_plan_pois`) allow up to 4 skipped grid steps when flagging hallucinated POI grids?
+**Chapter 16 Workshop — Hybrid CV+VLM & Defensive JSON Parsing! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Why does TrailGraph crop candidate labels with classical CV and pack 6 numbered crops into a strip (`src/map_labels.rs`) instead of sending the whole signboard to the VLM and asking *"where are all the trails and places?"*
+- **Level 2 — Field Practice (Intermediate):** A VLM hits its 2048-token cap mid-word and outputs:
+  ```json
+  {"pois": [{"name": "Lodge", "x": 240, "y": 430}, {"name": "Toil
+  ```
+  Trace `repair_truncated_json`'s LIFO delimiter stack at the last complete POI object (`"Lodge"`), and write out the exact repaired JSON!
+- **Level 3 — Deep Dive (Difficult):** Suppose a reasoning VLM ignores `"effort": "none"` and emits:
+  `<think>Maybe {"name": "Fake"}? No, wait.</think>{"pois": [{"name": "Lodge"}]}`
+  What does `extract_first_json_object` currently grab, why did the Niseko lattice detector need a 4-step skip tolerance, and what single pre-processing step would harden the parser against `<think>` blocks?
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Up to the end of the complete `"Lodge"` object, we have seen `{` (root object) and `[` (`pois` array). The LIFO stack holds `['{', '[']` (top = `'['`). Truncating back to the end of `{"name": "Lodge", "x": 240, "y": 430}` and popping the stack in reverse order appends `]` then `}`, yielding valid JSON:
-   ```json
-   {"pois": [{"name": "Lodge", "x": 240, "y": 430}]}
-   ```
-   So the lodge is saved instead of throwing away the whole 2-minute VLM call!
-2. On the Niseko rectified panorama, the VLM invented a checkerboard of fake park names across the stretched transparent borders—but left *one empty column* in the middle of the fake grid! A naive detector requiring adjacent grid columns missed it. Allowing up to 4 skipped steps between occupied lattice lines caught the whole hallucinated grid cleanly.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  Classical CV gives **pixel-exact positions** (and runs offline in seconds), while a local 12B VLM excels at **reading enlarged text** (including Japanese kanji) but guesses noisy, grid-like coordinates over a full image. Combining CV boxes + VLM strip reading plays to each tool's strength (jumping from 8–10 POIs to 25 routable POIs on park boards!).
+  *Why it matters in TrailGraph:* Best of both worlds without hallucinated coordinates.
+
+- **Level 2 (Field Practice):**
+  Up to the end of `{"name": "Lodge", "x": 240, "y": 430}`, the open delimiters on the LIFO stack are `['{', '[']` (top = `'['`). Truncating there and popping in reverse appends `]` then `}`, producing valid JSON:
+  ```json
+  {"pois": [{"name": "Lodge", "x": 240, "y": 430}]}
+  ```
+  *Why it matters in TrailGraph:* Salvages dozens of valid POIs instead of throwing away a 2-minute VLM inference!
+
+- **Level 3 (Deep Dive):**
+  1. Because `extract_first_json_object` scans from the first `{`, it grabs the draft `{"name": "Fake"}` inside `<think>` (which fails schema validation, falling back to `recover_complete_poi_objects`).
+  2. On Niseko's stretched rectified PNG, the VLM hallucinated a fake grid of park words with one empty column in the middle; allowing up to 4 skipped lattice steps catches incomplete hallucinated grids too.
+  3. Stripping everything between `<think>` and `</think>` *before* brace scanning completely immunizes the parser against reasoning traces.
+  *Why it matters in TrailGraph:* Real-world LLM integration is 90% defensive engineering!
 :::
 
 \newpage
@@ -2363,18 +2611,30 @@ LIMIT 5
 On the Togakushi scratch map it answers in milliseconds: Lodge → Toilet 16 hops, Lift 5 bottom → Toilet 21. Written without `shortestPath`, as `MATCH p = (a)-[…*1..30]-(b)`, the same pattern asks for *every* path of up to 30 hops, and their number grows exponentially with the hop limit on a network with loops (expanding faster than the heat death of the universe): on the same map that query did not finish in two minutes. Variable-length patterns are a convenience, not an algorithm.
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #21 — Why 30 Hops Breaks the Universe!**
-Imagine a tiny mountain resort where every junction splits into just **2** choices forward (branching factor $2$).
-1. How many distinct 30-hop paths exist if Cypher tries to enumerate *every* path (`[*1..30]`) instead of stopping at the shortest one?
-2. At 1 million paths per second, roughly how long would a phone take to list all $2^{30}$ paths?
+**Chapter 17 Workshop — Property Graphs, Cypher & Exponential Explosions! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** In TrailGraph's RelateDB schema (§17.1), which relationship type is stored **one-way only** (never reversed), and which spatial relationship type is strictly **never walkable** by any router?
+- **Level 2 — Field Practice (Intermediate):** Imagine a trail network where every junction splits into just **2** choices forward (branching factor 2). How many distinct 30-hop paths exist if Cypher evaluates `[*1..30]` without `shortestPath`, and roughly how many minutes would it take at 1 million paths per second?
+- **Level 3 — Deep Dive (Difficult):** Why does RelateDB 1.5 store intermediate polyline points `mid` as a flat float array `[lat0, lon0, lat1, lon1, ...]` instead of `[{lat, lon}, ...]`? And why do TrailGraph's OSM batch updates (§26.4) use `WHERE x.id IN $ids` in chunks of 2,000 instead of `UNWIND $rows AS row MATCH (x {id: row.id})`?
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. At each hop there are $2$ choices, so $30$ hops give:
-   $$2^{30} = \mathbf{1\,073\,741\,824}$$
-   —more than **one billion paths**! (And on a city grid with branching factor $3$, $3^{30} \approx 2.06 \times 10^{14}$ paths—two hundred trillion!)
-2. At 1,000,000 paths/sec, $2^{30}$ paths take $1\,073\text{ seconds} \approx \mathbf{18\text{ minutes}}$ (and $3^{30}$ paths would take **$6.5$ years**!). By contrast, `shortestPath` / BFS visits each junction *once*, finishing in under 1 millisecond!
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - One-way only: **`LIFT_TO`** (ski chairlifts only carry skiers uphill!).
+  - Never walkable: **`:NEAR`** (pure spatial proximity hints for diagnostics, explicitly excluded by every router).
+  *Why it matters in TrailGraph:* Prevents hikers from being routed downhill on an uphill-only lift or jumping straight across cliffs via `:NEAR`.
+
+- **Level 2 (Field Practice):**
+  1. $2^{30} = \mathbf{1\,073\,741\,824}$ paths (over a billion!).
+  2. At 1,000,000 paths/sec: $1\,073.7\text{ s} \approx \mathbf{17.9\text{ minutes}}$ (whereas `shortestPath` settles each node once in $< 1\text{ ms}$!).
+  *Why it matters in TrailGraph:* Explains why variable-length patterns without `shortestPath` stall on loopy trail graphs.
+
+- **Level 3 (Deep Dive):**
+  1. RelateDB 1.5 rejects nested lists of maps on relationship properties (`InvalidPropertyValueType`), so flat float arrays keep storage compact and valid (while decoders stay backwards-compatible with legacy `[{lat, lon}]` data).
+  2. In RelateDB, per-row `UNWIND ... MATCH` runs a separate graph scan for *every single row* ($O(R \cdot N)$), whereas chunked `WHERE x.id IN $ids` batches 2,000 IDs into a single scan—cutting OSM diff write time by orders of magnitude!
+  *Why it matters in TrailGraph:* Knowing your database engine's execution model turns 30-second freezes into 20-millisecond writes.
 :::
 
 **SQL** (nodes and edges as tables, a recursive common table expression; one start node at a time):
@@ -2400,7 +2660,7 @@ SELECT n.name, MIN(r.hops) AS hops FROM reach r
 **Adjacency lists** (what the router builds in memory): `HashMap<NodeId, Vec<(NodeId, EdgeId, f64)>>`, filled once per request from the graph rows, then a breadth-first or Dijkstra loop.
 
 | | Cypher | SQL | in-memory adjacency |
-|---|---|---|---|
+| :--------------- | :------------------- | :---------------- | :-------------- |
 | expresses paths | natively (`*1..30`, `shortestPath`) | recursive CTE, verbose | in code |
 | variable-length patterns | one line | one CTE per pattern | a loop |
 | weights and rules | `CALL` a procedure, or post-filter | possible, slow | trivial: any predicate |
@@ -2426,7 +2686,7 @@ Suppose you want to walk from a café at $\mathbf{q}$ to the nearest point on a 
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------------- | :--------------------------------------------- |
 | $\mathbf{p}_k,\ \mathbf{p}_{k+1} \in \mathbb{R}^2$ | start and end points of the $k$-th polyline segment |
 | $\mathbf{d} = \mathbf{p}_{k+1} - \mathbf{p}_k$ | segment direction vector |
 | $\mathbf{q} \in \mathbb{R}^2$ | query point (café or GPS position) |
@@ -2468,20 +2728,32 @@ let fraction = if len_sq < 1e-9 {
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #22 — Check the $90^\circ$ Angle & Zero-Length Guard!**
-1. Using the segment $\mathbf{p}_k = (0, 0)$ to $\mathbf{p}_{k+1} = (10, 0)$ ($\mathbf{d} = (10, 0)$), test two places: $\mathbf{q}_A = (4, 5)$ (so $t_0 = 0.4$) and $\mathbf{q}_B = (13, 4)$ (so $t_0 = 1.3$, clamped to $t^\star = 1$). Compute the dot product $(\mathbf{q} - \mathbf{x}^\star)\cdot \mathbf{d}$ for both! Notice how it is *zero* (perpendicular!) when interior, and *positive* when clamped at the far end!
-2. Why does `project_point_onto_polyline` check `if len_sq < 1e-9` before dividing by `len_sq`?
+**Chapter 18 Workshop — Perpendicular Projection, Clamping & Splitting! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** A straight trail segment runs from $\mathbf{p}_0 = (0, 0)$ to $\mathbf{p}_1 = (10, 0)$ ($\mathbf{d} = (10, 0)$, $\|\mathbf{d}\|^2 = 100$). A café sits at $\mathbf{q} = (4, 5)$. Compute the unconstrained projection $t_0 = \frac{\mathbf{d}\cdot(\mathbf{q} - \mathbf{p}_0)}{\|\mathbf{d}\|^2}$, the snapped point $\mathbf{x}^\star$, and the dot product $(\mathbf{q} - \mathbf{x}^\star)\cdot\mathbf{d}$.
+- **Level 2 — Field Practice (Intermediate):** Now test a toilet sitting past the end of that exact same segment at $\mathbf{q}_B = (13, 4)$. Compute $t_0$, the clamped parameter $t^\star$, the snapped point $\mathbf{x}^\star$, the perpendicular distance $\|\mathbf{q}_B - \mathbf{x}^\star\|_2$, and check the sign of $(\mathbf{q}_B - \mathbf{x}^\star)\cdot\mathbf{d}$!
+- **Level 3 — Deep Dive (Difficult):** Two POIs project onto the exact same 100 px edge at arc lengths $s_1 = 42.0$ px and $s_2 = 43.8$ px, and a degenerate zero-length segment ($\|\mathbf{d}\|^2 < 10^{-9}$) sits at the start of the polyline. Explain (a) why `merge.rs` **coalesces** $s_1$ and $s_2$ into a single `split: true` junction (`merge_split_tolerance_px = 2.5` px), (b) why splitting preserves exact total route length, and (c) what `len_sq < 1e-9` prevents!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Plug both places into $\mathbf{x}^\star = \mathbf{p}_k + t^\star \mathbf{d}$:
-   - **Place A ($\mathbf{q}_A = (4, 5)$)**: $t_0 = 0.4 \in [0, 1]$, so $\mathbf{x}^\star = (4, 0)$. The residual arrow is $\mathbf{q}_A - \mathbf{x}^\star = (0, 5)$. Dot product with $\mathbf{d} = (10, 0)$:
-     $$(0)(10) + (5)(0) = \mathbf{0} \quad (\text{exact } 90^\circ\text{ angle!}).$$
-   - **Place B ($\mathbf{q}_B = (13, 4)$)**: $t_0 = 1.3 > 1$, clamped to $t^\star = 1$, so $\mathbf{x}^\star = (10, 0)$. The residual arrow is $\mathbf{q}_B - \mathbf{x}^\star = (3, 4)$. Dot product with $\mathbf{d} = (10, 0)$:
-     $$(3)(10) + (4)(0) = \mathbf{+30 > 0}$$
-     (pointing *forward* past the end of the segment, confirming you cannot get any closer without leaving the segment!).
-2. If two consecutive polyline vertices accidentally coincide ($\mathbf{p}_k = \mathbf{p}_{k+1}$), then `len_sq = 0.0` and dividing by `len_sq` produces `NaN` (`0.0 / 0.0`), which silently poisons every downstream `distance < best_distance` check! Returning `0.0` safely snaps to $\mathbf{p}_k$.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. $t_0 = \frac{10(4) + 0(5)}{100} = \mathbf{0.4} \in [0, 1]$, so $t^\star = 0.4$ and $\mathbf{x}^\star = \mathbf{(4, 0)}$.
+  2. Residual $\mathbf{q} - \mathbf{x}^\star = (0, 5)$; dot product $(0)(10) + (5)(0) = \mathbf{0}$ (an exact **$90^\circ$ right angle**!).
+  *Why it matters in TrailGraph:* Confirms the shortest path from a café onto a straight trail always meets the trail perpendicularly.
+
+- **Level 2 (Field Practice):**
+  1. $t_0 = \frac{10(13) + 0(4)}{100} = \mathbf{1.3} > 1$, clamped to $t^\star = \mathbf{1.0}$, so $\mathbf{x}^\star = \mathbf{(10, 0)}$.
+  2. Distance: $\sqrt{(13 - 10)^2 + (4 - 0)^2} = \sqrt{9 + 16} = \mathbf{5.0}$.
+  3. Residual $\mathbf{q}_B - \mathbf{x}^\star = (3, 4)$; dot product $(3)(10) + (4)(0) = \mathbf{+30 > 0}$ (pointing past the far endpoint!).
+  *Why it matters in TrailGraph:* Guarantees a POI never snaps onto thin air beyond the end of a trail segment.
+
+- **Level 3 (Deep Dive):**
+  1. Since $|43.8 - 42.0| = 1.8\text{ px} \le 2.5\text{ px}$, coalescing attaches both POIs to **one shared split junction** instead of creating a microscopic $1.8$ px micro-edge between two nearly identical junctions.
+  2. Each sub-edge carries an exact contiguous slice of the original polyline's vertices, so $\sum \text{haversine}(\text{piece}_i) = \text{haversine}(\text{original})$ identically!
+  3. Guarding `len_sq < 1e-9` prevents `0.0 / 0.0 = NaN` on coincident vertices from poisoning every downstream distance comparison.
+  *Why it matters in TrailGraph:* Keeps snapped graphs numerically spotless and length-invariant.
 :::
 
 **Going further / potential improvements.**
@@ -2528,7 +2800,7 @@ Dijkstra's algorithm is famously impatient: the moment it pulls a junction $u$ o
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------------ | :---------------------------------------------- |
 | $s$ | start node |
 | $\delta(v)$ | true shortest-path distance from $s$ to $v$ |
 | $d(v)$ | Dijkstra's current best guess for $v$ |
@@ -2590,6 +2862,16 @@ for (next_id, edge_index, step_weight) in
 - *A\* with haversine heuristic*: for large city-wide graphs, replacing key `cost_meters` with `cost_meters + haversine(next_id, goal_id)` is admissible and consistent (by the triangle inequality), visiting far fewer nodes while guaranteeing the exact same optimal path.
 
 **A\*** is Dijkstra with the key $d(v) + h(v)$, where $h$ is an *admissible* heuristic ($h(v) \le \delta(v, \text{goal})$). The straight-line haversine distance to the goal is admissible for metric edge lengths, and also *consistent* ($h(u) \le w(u, v) + h(v)$ by the triangle inequality), so A\* settles each node once and returns the same route while exploring fewer nodes. The maps are small enough that the server's router stays with plain Dijkstra; the legacy extractor used A\* on the pixel grid (History).
+
+::: {.concept}
+**There are No Dumb Questions (Chapter 19)**
+
+**Q: If A\* visits fewer nodes than Dijkstra and returns the exact same shortest route, why doesn't TrailGraph's server use A\*?**
+**A:** Because a signboard map only has a few hundred to a few thousand junctions! Plain Dijkstra solves the entire graph in **~1 millisecond**—and doesn't even need a goal coordinate when finding the *nearest* match among 12 different `"toilet"` POIs simultaneously (multi-target Dijkstra stops the very instant the nearest toilet pops out of the heap!).
+
+**Q: Why can't I just subtract 20 metres from paved trails to make the router prefer them?**
+**A:** Because if a paved sidewalk is 15 metres long, subtracting 20 gives **$-5$ metres**—turning Dijkstra into a broken time machine! Always *multiply* undesirable edges by a factor $> 1$ (like $\times 1.25$ for dirt or $\times 2.0$ for off-network connectors) so every weight stays strictly positive.
+:::
 
 ### 19.2 Rules as predicates on edges
 
@@ -2667,18 +2949,32 @@ Every results row that names something on the map can be touched (`resolveCypher
 Vector layers sit in their own panes inside the rotating pane, bottom to top: the trail network (z 400) < the selected path (410) < the route to the destination (420) < POI dots and their tap targets (430) < Cypher result points (450) < markers (600: A / B badges, the dropped pin, the puck). A route to a dropped pin ends in a dashed fuchsia leg from the path to the pin, and the pin itself (a dashed, slowly turning fuchsia ring around a B) stands in for the orange B badge. The route therefore always lies *on* the paths it follows, even after they are redrawn, and never hides a place.
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #24 — The $\times 2$ Off-Network Connector Rule!**
-You are standing $10\text{ m}$ from Road A and $20\text{ m}$ from Road B (both within the $12\text{ m}$ slack of the nearest road). Walking via Road A takes $10\text{ m}$ off-network + $140\text{ m}$ along Road A to your goal. Walking via Road B takes $20\text{ m}$ off-network + $125\text{ m}$ along Road B.
-1. Compute the **true walking distance** and TrailGraph's **$\times 2$ weighted Dijkstra cost** ($2\times\text{snap} + L_{\text{network}}$) for both choices.
-2. Which road does TrailGraph pick, and why is that smarter for a hiker in real life?
+**Chapters 19–20 Workshop — Dijkstra, $\times 2$ Connectors & Negative-Weight Traps! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** In `route_with_options` (`src/graph/routing.rs`), why does the loop skip any popped heap ticket where `cost_meters > distances[node_id] + 1e-6`?
+- **Level 2 — Field Practice (Intermediate):** You are standing $10\text{ m}$ from Road A and $20\text{ m}$ from Road B (both within the $12\text{ m}$ slack). Walking via Road A takes $10\text{ m}$ off-network + $140\text{ m}$ on-road; walking via Road B takes $20\text{ m}$ off-network + $125\text{ m}$ on-road. Compute both the **true walking distance** and TrailGraph's **$\times 2$ weighted cost** ($2\times\text{snap} + L_{\text{network}}$). Which road wins, and what distance is displayed on screen?
+- **Level 3 — Deep Dive (Difficult):** Trace Dijkstra step by step on a 3-node graph: $s \to u$ (weight $2$), $s \to y$ (weight $5$), and a forbidden negative "bonus" edge $y \to u$ (weight $-4$). Show the exact heap contents at each pop, proving how Dijkstra locks in the *wrong* distance for $u$—and explain how multiplying dirt paths by $1.25$ achieves a $20\%$ paved preference safely!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Compare both routes:
-   - **Via Road A**: true walk $= 10 + 140 = 150\text{ m}$; weighted cost $= 2(10) + 140 = \mathbf{160}$.
-   - **Via Road B**: true walk $= 20 + 125 = 145\text{ m}$; weighted cost $= 2(20) + 125 = \mathbf{165}$.
-2. Even though Road B looks $5\text{ m}$ shorter "as the crow flies" off-network, TrailGraph picks **Road A** ($160 < 165$) because cutting $20\text{ m}$ off-trail across bushes, fences, or snowdrifts just to save $5\text{ m}$ is a terrible trade! And once Road A is chosen, the card displays your *true* unweighted distance ($150\text{ m}$).
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  Rust's `BinaryHeap` has no `decrease_key` method, so whenever Dijkstra discovers a shorter route to `next_id`, it pushes a *fresh, cheaper ticket* onto the heap. When the obsolete older ticket later pops off, `cost_meters > distances[node_id] + 1e-6` catches and discards it in $O(1)$ without re-relaxing any edges!
+  *Why it matters in TrailGraph:* Standard lazy-deletion pattern keeps Rust Dijkstra fast, safe, and simple.
+
+- **Level 2 (Field Practice):**
+  - **Road A**: true walk $= 10 + 140 = \mathbf{150\text{ m}}$; weighted cost $= 2(10) + 140 = \mathbf{160}$.
+  - **Road B**: true walk $= 20 + 125 = \mathbf{145\text{ m}}$; weighted cost $= 2(20) + 125 = \mathbf{165}$.
+  - **Winner**: **Road A** ($160 < 165$), because cutting $20\text{ m}$ off-trail through brush or snow just to save $5\text{ m}$ is a bad trade! And the UI still displays the honest unweighted distance: **`150 m`**.
+  *Why it matters in TrailGraph:* Guides hikers onto the path beside them instead of diagonally across fenced blocks.
+
+- **Level 3 (Deep Dive):**
+  1. Start: heap = `[(0, s)]`. Pop `s`: relax `u -> 2`, `y -> 5`. Heap = `[(2, u), (5, y)]`.
+  2. Next pop: `(2, u)`! Dijkstra settles $u$ at $d(u) = 2$ (and if $u$ is the goal, **exits immediately**!).
+  3. It completely misses $s \to y \to u$ with true cost $5 + (-4) = \mathbf{1}$!
+  4. By contrast, multiplying dirt weights by $1.25$ keeps every weight strictly positive ($w > 0$), preserving Dijkstra's contradiction proof (and A\*'s admissibility!).
+  *Why it matters in TrailGraph:* Guarantees every route is provably optimal under any path filter.
 :::
 
 \newpage
@@ -2734,7 +3030,7 @@ Every statistics class teaches the "68–95–99.7 rule": $68\,\%$ of a 1D bell 
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------------- | :--------------------------------------------- |
 | $e,\ n \sim \mathcal{N}(0, \sigma^2)$ | independent east and north horizontal position errors (m) |
 | $\sigma$ | per-axis standard deviation (m) |
 | $r = \sqrt{e^2 + n^2}$ | radial distance from the true position (m) |
@@ -2752,7 +3048,7 @@ $$e^{-\rho_p^2/(2\sigma^2)} = 1 - p \implies \rho_p = \sigma\sqrt{-2\ln(1 - p)}.
 Plugging in standard confidence levels gives the conversion table:
 
 | Circle | Probability $p$ | Formula $\sqrt{-2\ln(1-p)}$ | Radius |
-|---|---|---|---|
+| :------------------------ | :------------- | :---------------- | :---------- |
 | "1$\sigma$ circle" | $39.35\,\%$ | $\sqrt{-2\ln(1 - 0.3935)}$ | $1.0000\,\sigma$ |
 | CEP (circular error probable) | $50\,\%$ | $\sqrt{2\ln 2}$ | $1.1774\,\sigma$ |
 | Android accuracy | $68\,\%$ | $\sqrt{-2\ln 0.32}$ | $1.5096\,\sigma$ |
@@ -2787,21 +3083,43 @@ export function classifyGpsSignal(accuracyMeters) {
 
 Meanwhile, the simulation in [`docs/assets/generate_figures.py`](file:///home/alex/Documents/trailgraph/docs/assets/generate_figures.py) draws 1,500 independent $(\mathcal{N}(0, \sigma^2), \mathcal{N}(0, \sigma^2))$ samples to verify the Rayleigh circles empirically in Figure `gnss_accuracy.png`.
 
+::: {.concept}
+**There are No Dumb Questions (Chapter 21)**
+
+**Q: If my phone says `±5 m`, does that guarantee I am somewhere inside that 5-metre circle?**
+**A:** Not at all! On Android, `±5 m` is a **68% confidence circle**—meaning roughly **1 in every 3 fixes** lies *outside* the circle even under an open sky! And beside a skyscraper or steep cliff, reflected radio waves (*multipath*) can fool the chip into drawing a confident tiny circle 25 metres away from your real boots.
+
+**Q: Why does my directional arrow turn back into a plain round dot when I stand still at a trail fork?**
+**A:** Your phone's GPS heading comes from *how your position changed over the last second* (Doppler shift), not a magnetic compass needle! Standing still makes your movement smaller than GPS wobble, so the heading spins like a roulette wheel. Holding the last good heading for 20 seconds (`HEADING_HOLD_MILLISECONDS`) keeps the arrow calm while you pause, then honestly switches to a dot.
+:::
+
 ::: {.exercise}
-**Pattern-Interrupt Challenge #25 — Check the $39\%$ Dartboard & The $99\%$ Circle!**
-1. Plug $\rho = \sigma$ into $P(r \le \rho) = 1 - e^{-\rho^2/(2\sigma^2)}$ to verify that a "$1\sigma$ circle" in 2D really holds only $39.35\%$ of GPS fixes!
-2. Using $\rho_p = \sigma\sqrt{-2\ln(1 - p)}$, compute the ratio between a **$99\%$ confidence circle** and Android's **$68\%$ circle** ($\rho_{0.68} = 1.5096\,\sigma$). If Android says `±10 m`, how big is the $99\%$ circle?
+**Chapter 21 Workshop — The 2D Dartboard & Android vs. W3C Circles! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Plug $\rho = \sigma$ into the Rayleigh CDF $P(r \le \rho) = 1 - e^{-\rho^2/(2\sigma^2)}$ to prove that a "$1\sigma$ circle" in 2D holds only **$39.35\%$** of GPS fixes—not the $68\%$ you learned for 1D bell curves!
+- **Level 2 — Field Practice (Intermediate):** Your Android phone reports `accuracy = 8.0 m` (a $68\%$ circle, $\rho_{0.68} = 1.5096\,\sigma$). Compute (a) the underlying per-axis standard deviation $\sigma$, (b) the equivalent W3C $95\%$ radius ($\rho_{0.95} = 2.4477\,\sigma$), and (c) which signal level (`Strong`, `Moderate`, or `Weak`) `classifyGpsSignal` displays!
+- **Level 3 — Deep Dive (Difficult):** Using $\rho_p = \sigma\sqrt{-2\ln(1 - p)}$, compute the exact multiplier to convert Android's $68\%$ radius to a **$99\%$ confidence circle**, and calculate the probability that an Android fix lands *outside* **twice** its reported Android accuracy radius ($r > 2\rho_{0.68}$)!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Set $\rho = \sigma$. Then $\rho^2 / (2\sigma^2) = 1/2 = 0.5$:
-   $$P(r \le \sigma) = 1 - e^{-0.5} = 1 - 0.60653 = \mathbf{0.39347 \approx 39.35\%}!$$
-2. For $p = 0.99$, $1 - p = 0.01$, and $\ln(0.01) = -4.60517$:
-   $$\rho_{0.99} = \sigma\sqrt{-2(-4.60517)} = \sigma\sqrt{9.21034} \approx \mathbf{3.0349\,\sigma}.$$
-   Divide by Android's $68\%$ factor ($1.5096\,\sigma$):
-   $$\frac{3.0349}{1.5096} \approx \mathbf{2.010}.$$
-   So when Android says `±10 m` (a $68\%$ circle), you need a circle **twice as wide (`±20.1 m`)** to be $99\%$ sure you are inside it!
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  $$P(r \le \sigma) = 1 - e^{-\sigma^2/(2\sigma^2)} = 1 - e^{-0.5} = 1 - 0.60653 = \mathbf{39.35\%}.$$
+  *Why it matters in TrailGraph:* Reminds developers never to confuse 1D $\sigma$ with 2D GPS circles!
+
+- **Level 2 (Field Practice):**
+  1. Underlying per-axis noise: $\sigma = 8.0 / 1.5096 \approx \mathbf{5.30\text{ m}}$.
+  2. W3C $95\%$ circle: $\rho_{0.95} = 2.4477 \times 5.30 \approx \mathbf{12.97\text{ m}}$ (equivalently $8.0 \times 1.6214 = 12.97\text{ m}$).
+  3. Signal level: $8.0 \le 10.0\text{ m} \implies$ **`Strong` (3 green bars)**!
+  *Why it matters in TrailGraph:* Explains why Android's `±8 m` corresponds to `±13 m` in a desktop browser's W3C spec.
+
+- **Level 3 (Deep Dive):**
+  1. For $p = 0.99$: $\rho_{0.99} = \sigma\sqrt{-2\ln(0.01)} = \sigma\sqrt{9.21034} \approx \mathbf{3.0349\,\sigma}$. Ratio to Android's $68\%$ radius: $3.0349 / 1.5096 \approx \mathbf{2.010}$ (twice as wide!).
+  2. For $r > 2\rho_{0.68} = 3.0192\,\sigma$:
+     $$P(r > 2\rho_{0.68}) = e^{-(3.0192)^2 / 2} = e^{-4.5578} \approx \mathbf{0.0105\ (1.05\%)}.$$
+     (Roughly 1 in every 95 fixes lands even outside *double* the Android circle!)
+  *Why it matters in TrailGraph:* Shows why TrailGraph draws the explicit dashed `GPS_CONNECTOR` line from your puck to the snapped path rather than pretending GPS fixes sit right on the trail.
 :::
 
 **Going further / potential improvements.**
@@ -2890,7 +3208,7 @@ The phone log held one more lesson. When the app goes to the background during a
 $W, H \le 1280$ are the work image's dimensions, $P$ the number of POIs, $V$ and $E$ vertices and edges, $S$ the total number of polyline vertices.
 
 | Stage | Entry point | Algorithm | Time | Space |
-|---|---|---|---|---|
+| :------- | :---------------- | :-------------------- | :------------- | :-------- |
 | decode and shrink | `lib.rs::process_map_image` | triangle-filter downscale if $\max(W_0, H_0) > 1280$ | $O(W_0H_0)$ | $O(WH)$ |
 | map region | `map_region::detect_map_region` | chroma Otsu, EDT closing, hole filling | $O(WH)$ | $O(WH)$ |
 | VLM | `plan::plan_map_with_fallback`, `map_labels` | HTTP chat completions; JSON repair; one request per label strip | network-bound, ≤ 240 s per request | $O(P)$ |
@@ -2946,16 +3264,31 @@ A map can be exported as a **`.trailgraph.json` bundle** (`GET /api/maps/{id}/ex
 ![Offline map sharing: `.trailgraph.json` bundles and the merge-only import. A second import of the same bundle adds nothing.](assets/share_merge.png)
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #26 — The Merge-Only Safety Check!**
-Suppose Mai exports her Togakushi map (`map_id: "map-101"`) as `togakushi.trailgraph.json` and AirDrops it to Kenji. Kenji imports it, walks around, adds one custom POI `"Secret Powder Stash"`, and then accidentally imports `togakushi.trailgraph.json` a *second* time!
-1. Why doesn't the second import duplicate all 220 ski-run edges?
-2. Does the second import wipe out Kenji's `"Secret Powder Stash"` POI? Why or why not?
+**Chapters 22–25 Workshop — Complexity, Offline Sharing & Embedded Servers! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** Match each TrailGraph operation to its Big-O complexity ($O(1)$, $O(n)$, $O(n\log n)$, or $O(n^2)$): (a) one pixel update in a box-blur sliding sum, (b) sorting $n$ Kruskal candidate bridges, (c) naive all-pairs checking of $n$ trail samples against $n$ OSM segments without `SegmentIndex`.
+- **Level 2 — Field Practice (Intermediate):** Mai AirDrops `togakushi.trailgraph.json` to Kenji. Kenji imports it, adds `"Secret Powder Stash"`, and accidentally imports the bundle a *second* time. Explain why zero ski-run edges are duplicated and why `"Secret Powder Stash"` survives untouched!
+- **Level 3 — Deep Dive (Difficult):** Suppose a map has `10,000` pixels on a tiny icon and you accidentally remove the `.max(1e-4)` guard on `longitude_scale` (`cos(meanLat)`). At the North Pole ($\bar\phi = 90^\circ$), what happens inside `AffineTransform::apply` when dividing `(world.0 + translation.0) / self.longitude_scale`—and what happens when `serde_json` tries to serialize `NaN` or `Infinity` into the HTTP response?
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Every node and edge in the bundle carries its stable `id`, and TrailGraph's bundle importer is **merge-only and idempotent**: if an incoming node or edge `id` already exists in Kenji's `trailgraph.rl`, it is skipped instead of inserted again—so a second import adds **zero** duplicate edges!
-2. No! Because import is **merge-only** (never delete-and-replace), any extra local POIs or maps Kenji created remain completely untouched.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - (a) Box-blur running sum per pixel: **$O(1)$** (just 1 addition + 1 subtraction regardless of blur radius!).
+  - (b) Sorting $n$ candidate bridges: **$O(n \log n)$**.
+  - (c) All-pairs segment checking: **$O(n^2)$** (which `SegmentIndex` shrinks to $O(n)$!).
+  *Why it matters in TrailGraph:* Keeps full scans snappy even on a mid-range smartphone CPU.
+
+- **Level 2 (Field Practice):**
+  1. Every node and edge carries a stable `id`, and bundle import is **merge-only and idempotent**: existing IDs are skipped, so importing twice adds **zero** duplicates.
+  2. Merge-only never wipes existing records, so Kenji's local `"Secret Powder Stash"` POI stays completely intact.
+  *Why it matters in TrailGraph:* Safe offline sharing at a mountain lodge with zero network and zero fear of data loss.
+
+- **Level 3 (Deep Dive):**
+  1. At $\bar\phi = 90^\circ$, $\cos 90^\circ = 0.0$, so dividing by `longitude_scale` produces `Infinity` or `NaN` for every single longitude!
+  2. Standard JSON (RFC 8259) has **no `NaN` or `Infinity` literals**: `serde_json` serializes them as `null` (or fails), crashing Leaflet's `LatLng` constructor on the phone! Clamping `longitude_scale` to `1e-4` guarantees every coordinate stays finite everywhere on Earth.
+  *Why it matters in TrailGraph:* Small numerical guards prevent catastrophic downstream crashes.
 :::
 
 ## 26. Giving back: the two-way OpenStreetMap merge
@@ -2969,7 +3302,7 @@ A scan often knows something OpenStreetMap does not: a toilet's name on the park
 `POST /api/maps/{id}/osm-seed` fetches OSM inside the map's bounds from the Overpass API and stores it as `:OsmSeed` nodes. They are scoped by their own `osm_map_id` property, so routing, the map detail and share bundles never see them. Each element keeps its `version`, all its tags, and for a way its node ids, coordinates and versions. The comparison (`src/osm_diff.rs`, `conflate`) then sorts every feature into one of four states:
 
 | State | Meaning | Exported? |
-|---|---|---|
+| :------------------------- | :--------------------------- | :------------ |
 | `new` (emerald `#24A148`) | on the map, not in OSM | after *Approve* |
 | `modified` (amber `#FF9500`) | in both, tags or a surveyed position differ | after *Approve* |
 | `candidate_removed` (dashed coral) | in OSM, not found on the map | **never** |
@@ -2997,7 +3330,7 @@ When comparing a traced trail $P$ against an OpenStreetMap way $W$, textbooks of
 **Variables and notation:**
 
 | Symbol | Meaning |
-|---|---|
+| :------------------ | :---------------------------------------------- |
 | $\mathbf{p}_1, \dots, \mathbf{p}_n$ | points sampled every $5$ m along the traced trail $P$ |
 | $W$ | an OpenStreetMap way (polyline of $m$ segments) |
 | $d(\mathbf{p}_i, W)$ | perpendicular distance from sample $\mathbf{p}_i$ to $W$ (m) |
@@ -3069,18 +3402,39 @@ $$
 
 ![Bayes' rule in 100 squares: out of 100 OSM trails, only 1 is truly gone (coral), while 10 real trails are simply missed by CV (amber). Zooming into the 11 "missing" squares (right), 10 out of 11 (91%) are false alarms!](assets/concept_bayes_osm.png)
 
+::: {.concept}
+**There are No Dumb Questions (Chapter 26)**
+
+**Q: If TrailGraph already spotted a trail in OpenStreetMap that isn't on the signboard, why can't it just auto-delete it from OSM to keep the map clean?**
+**A:** Because of **Bayes' rule**! Real trails rarely vanish (maybe 1% per year), whereas computer vision easily misses 10% of real trails hidden behind text, glare, or pale ink. That means **9 out of 10** "missing" trails are actually still right there on the mountain! Auto-deleting them would commit 9 acts of map vandalism for every 1 real fix—which is why TrailGraph *always* asks a human and defaults to non-destructive lifecycle tags (`disused:` / `abandoned:`)!
+:::
+
 ::: {.exercise}
-**Pattern-Interrupt Challenge #28 — What If Our CV Gets $5\times$ Better?!**
-Suppose next year we upgrade TrailGraph's computer vision so it detects **$98\%$** of real trails (only a **$2\%$ miss rate** instead of $10\%$), while $1\%$ of OSM features are truly obsolete.
-1. Recompute $P(\text{gone} \mid \text{missed})$ with Bayes' rule!
-2. Even with a $98\%$-accurate detector, roughly how many *real* trails would automatic deletion still destroy for every 1 truly obsolete trail it removed?
+**Chapter 26 Workshop — Coverage, `SegmentIndex` & Bayes' Rule! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** A 200 m traced trail is sampled every 5 m ($n = 40$ samples). Suppose 37 samples sit within $8\text{ m}$ of an OSM way $W$, and 3 samples detour $35\text{ m}$ around a printed label. With match tolerance $\tau = 25\text{ m}$, compute both the **Hausdorff distance** and **coverage fraction** $\operatorname{cov}(P, W)$. Which one correctly matches the trail?
+- **Level 2 — Field Practice (Intermediate):** In `SegmentIndex::lines_within` (`src/osm_diff.rs`), why must the lookup scan from `cell_of(point - radius_m)` through `cell_of(point + radius_m)` rather than checking only `cell_of(point)`? When `cell_size_m == radius_m`, what is the maximum number of grid cells visited per lookup?
+- **Level 3 — Deep Dive (Difficult):** Suppose next year we upgrade TrailGraph's computer vision from $90\%$ recall to **$98\%$ recall** (only a **$2\%$ miss rate**), while $1\%$ of OSM trails are truly obsolete. Recompute $P(\text{gone} \mid \text{missed})$ with Bayes' rule—and calculate how many *real* trails automatic deletion would STILL destroy for every 1 truly obsolete trail it removed!
 :::
 
 ::: {.solution}
-**Step-by-Step Solution:**
-1. Out of $100$ OSM trails: $1$ is truly gone (and definitely missed: $0.01 \times 1 = 0.01$), and $99$ are still real, of which $2\%$ are missed ($0.99 \times 0.02 = 0.0198$). Plug into Bayes' rule:
-   $$P(\text{gone} \mid \text{missed}) = \frac{0.01}{0.01 + 0.0198} = \frac{0.01}{0.0298} \approx \mathbf{0.336\ (33.6\%)}.$$
-2. That means **$66.4\%$—two out of every three** "missing" trails—would STILL be completely real trails! Automatic deletion would destroy **2 real trails** for every 1 obsolete trail it cleaned up. That is why human review (*Deprecate* / *Delete*) is a mathematical necessity, not merely a UI preference.
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  - Hausdorff distance: $\max_i d(\mathbf{p}_i, W) = \mathbf{35\text{ m}} > 25\text{ m}$ (**FALSE REJECTION** caused by 3 detour samples!).
+  - Coverage fraction: $37 / 40 = \mathbf{0.925} \ge 0.60$ (**CLEAN MATCH!**).
+  *Why it matters in TrailGraph:* Lets real CV trails match OSM ways cleanly even when a signboard label forces a brief detour.
+
+- **Level 2 (Field Practice):**
+  1. A sample sitting $1\text{ m}$ inside the border of cell `(5, 5)` can be just $3\text{ m}$ from an OSM trail lying in neighbour cell `(6, 5)`! Checking only `(5, 5)` would miss it completely.
+  2. When `cell_size_m == radius_m`, `point ± radius_m` spans at most 3 columns (`cx-1, cx, cx+1`) $\times$ 3 rows (`cy-1, cy, cy+1`) = **$9$ grid cells maximum**!
+  *Why it matters in TrailGraph:* Turns $O(n \cdot m)$ pairwise segment checks into $O(n)$ instant OSM conflation.
+
+- **Level 3 (Deep Dive):**
+  1. Out of 100 OSM trails: 1 is truly gone ($0.01 \times 1 = 0.01$), and 99 are still real, of which $2\%$ are missed ($0.99 \times 0.02 = 0.0198$). Plug into Bayes' rule:
+     $$P(\text{gone} \mid \text{missed}) = \frac{0.01}{0.01 + 0.0198} = \frac{0.01}{0.0298} \approx \mathbf{33.6\%}.$$
+  2. That means **$66.4\%$—2 out of every 3** "missing" trails—are STILL real! Automatic deletion would destroy **2 real trails for every 1 obsolete trail** removed!
+  *Why it matters in TrailGraph:* Proves mathematically why human review is permanent, not a temporary workaround.
 :::
 
 So nine in ten "missing" features are still there. Automatic deletion would vandalise OSM at that rate. So a candidate is drawn dashed, kept out of every export and upload, and the server refuses to *approve* one as it is (422). It becomes `confirmed_removed` only through a person's *Deprecate* or *Delete*. Candidates are also only raised where they can mean something:
@@ -3104,7 +3458,7 @@ Only approved items reach `build_change_set` (`src/osm_export.rs`):
 
 If OSM changed an element since the seed (a version mismatch), the item is skipped, not forced. The result can be saved as an OsmChange `.osc`, a JOSM `.osm`, or a GeoJSON review layer. It can also be uploaded as one changeset: `create` → `upload` → `close` over the OSM API 0.6 with an OAuth2 token. The upload goes to the OSM **sandbox** unless the user picks *Live OSM* and confirms. The changeset comment (at least 10 characters) and the source `survey;signboard` say where the knowledge came from. The changeset id is stored on the map (`osm_changeset_id`). The review itself stays on the device that made it: share bundles strip it (Chapter 25).
 
-> **Under the Hood.** Overpass and the OSM API speak HTTPS through a small hyper + rustls client on the `ring` provider (`OsmHttpClient`). It needs no OpenSSL and no extra C toolchain, so it builds for the Android server too. The review state lives on the compared `:POI` nodes and path edges (`osm_status`, `osm_review_json`, …) and on `:OsmRemovalCandidate` nodes. Decisions carry over a re-comparison as long as OSM's version of the element is unchanged. They are written with one `MATCH … WHERE x.id IN $ids SET …` per 2 000 rows, because RelateDB runs a per-row `UNWIND … MATCH` as a separate scan for every row.
+> **Under the Hood.** Overpass and the OSM API speak HTTPS through reqwest, TrailGraph's only HTTP client, set up with rustls on the `ring` provider (`http_client.rs`). It needs no OpenSSL and no extra C toolchain, so it builds for the Android server too. The review state lives on the compared `:POI` nodes and path edges (`osm_status`, `osm_review_json`, …) and on `:OsmRemovalCandidate` nodes. Decisions carry over a re-comparison as long as OSM's version of the element is unchanged. They are written with one `MATCH … WHERE x.id IN $ids SET …` per 2 000 rows, because RelateDB runs a per-row `UNWIND … MATCH` as a separate scan for every row.
 
 ### 26.5 Taking from OSM: the merge on scan and Paths refresh
 
@@ -3123,7 +3477,7 @@ Merging again is idempotent for places: an imported POI's id carries its OSM typ
 Every number in this guide comes from code that runs. The main checks:
 
 | Claim | Test |
-|---|---|
+| :------------------------------- | :--------------------------------- |
 | the similarity is exact at the pins and metric | `similarity_transform_is_metric_isotropic_and_exact_at_anchors` (Rust); `coord-math` tests (JS) |
 | homography + spline passes through all pins; the Togakushi runs lie on OSM pistes | `src/rectify.rs` unit tests; `tests/oblique_ski_map.rs` |
 | park boards are detected, town and ski maps are not | `tests/park_signboard.rs` |
@@ -3152,7 +3506,7 @@ Code evolves faster than prose. This chapter keeps the designs and numbers that 
 The first extractor was *seed-driven*: a vision-language model pointed at a few places on each path ("seeds"), and the extractor grew the path's colour from there. The module no longer exists. The VLM's seeds were too often on the wrong thing (a road's border, a label), and the current pipeline (Part III) needs no seeds at all. Its eight stages were:
 
 | Stage | Input | Operation | Output |
-|---|---|---|---|
+| :------------- | :----------- | :------------------------- | :--------------- |
 | 1. colour space | sRGB image + VLM seeds | gamma expansion → CIE XYZ (D65) → CIE Lab (§10.1, unchanged today) | perceptually uniform colours |
 | 2. seed snapping and guard | VLM seed $(x_0, y_0)$ | minimum-variance 3×3 patch + area coverage check | verified path colours $\mathcal{S}$ |
 | 3. perceptual masking | image + $\mathcal{S}$ | chroma-weighted $\Delta E$ threshold | binary mask $M_0$ |
@@ -3195,7 +3549,7 @@ A grid A\* with the Euclidean heuristic $h(\mathbf{x}) = \|v - \mathbf{x}\|$ the
 ## H.2 Retired detectors and parameters
 
 | Then | Now | Why it changed |
-|---|---|---|
+| :----------------------------------- | :--------------- | :-------------- |
 | **`detect_snowy_pine_trees`**: forest flagged where lightness standard deviation $\sigma_{L^*} \ge 8$, blue shadow bias $\bar b^* < -2$, a snow-plus-shadow texture mix, dilated weak-ridge density $\ge 0.025$ and coherence $< 0.72$; its box-blur variance $E[L^2] - E[L]^2$ was clamped at 0 before the square root (a guard against `-0.0` and `NaN` from cancellation) | removed; a generic tree mask (density > 0.13, coherence < 0.58, §13.3) exists but is **off by default** | ski maps now use colour classes (§12.3), not ridges; the snowy-pine rule was tuned to one panorama |
 | **`compute_ski_priors`**: on wide coloured ribbons (half-width ≥ 4 px, chamfer EDT ≥ 12), boundary pixels with EDT ≤ 6 were suppressed (against double-edge ridges) and a synthetic spine injected where EDT / local max EDT ≥ 0.72 | removed; `ribbon_mask` comes from `ski_runs` | the ribbon's medial axis now comes from thinning the run mask itself |
 | ridge magnitude $\sigma^2\max(0, \pm\lambda_1)$ with sign by polarity, **maximum over channels** | $\sigma^2|\lambda_1|\max(0, 1 - |\lambda_2|/|\lambda_1|)$, **root-sum-of-squares** over channels (§13.1) | the anisotropy factor rejects blobs; RSS counts weak edges present in two channels |
@@ -3256,28 +3610,29 @@ A grid A\* with the Euclidean heuristic $h(\mathbf{x}) = \|v - \mathbf{x}\|$ the
 
 # Appendix: regenerating figures and building a PDF
 
-## A.1 Regenerating the figures
+## A.1 Regenerating the figures and portraits
 
-Every mathematical diagram and visual concept plate in this guide (32 figures in `docs/assets/`, plus Caspar Wessel's engraved cameo in `docs/assets/portraits/wessel.png`) is drawn reproducibly by one Python script:
+Every mathematical diagram and visual concept plate in this guide (32 figures in `docs/assets/`, plus Caspar Wessel's engraved cameo in `docs/assets/portraits/wessel.png`) is drawn reproducibly by one Python script, and all 14 historical portrait plates in `docs/assets/portraits/` are verified by `fetch_portraits.py`:
 
 ```bash
+python3 docs/assets/fetch_portraits.py
 python3 docs/assets/generate_figures.py
 ```
 
-It needs Python 3 with NumPy and Matplotlib, writes the PNGs next to itself in `docs/assets/`, and produces identical images on every run (every random draw is seeded). The 13 copperplate-engraved historical portraits in `docs/assets/portraits/` are stored alongside them as static `600 × 600` PNG book plates.
+`generate_figures.py` needs Python 3 with NumPy and Matplotlib, writes the PNGs next to itself in `docs/assets/`, and produces identical images on every run (every random draw is seeded).
 
 ## A.2 Building a PDF
 
-The guide is Markdown with LaTeX mathematics, six colored `tcolorbox` callout environments (`docs/callout-boxes.lua`), and Visual Studio Code Dark+ (`#1E1E1E`) syntax highlighting (`docs/vscode-dark-plus.theme`). With pandoc and a LuaLaTeX installation:
+The guide is Markdown with LaTeX mathematics, O'Reilly-style book typography (`Noto Serif` + `Noto Sans` + `Noto Sans Mono` with full CJK/Math/Symbols HarfBuzz fallbacks), colored `titlesec` headings, six spacious `tcolorbox` environments (`docs/callout-boxes.lua` with automatic table-width balancing and breakable inline code), and Visual Studio Code Dark+ (`#1E1E1E`) syntax highlighting (`docs/vscode-dark.theme`). Build into `/tmp/trailgraph-guide.pdf` with:
 
 ```bash
-pandoc docs/TRAILGRAPH_GUIDE.md -o trailgraph-guide.pdf \
+pandoc docs/TRAILGRAPH_GUIDE.md -o /tmp/trailgraph-guide.pdf \
   --pdf-engine=lualatex --resource-path=docs \
   --lua-filter=docs/callout-boxes.lua \
-  --highlight-style=docs/vscode-dark-plus.theme
+  --highlight-style=docs/vscode-dark.theme
 ```
 
-The `Noto Sans CJK JP` fallback font is needed for the Japanese map labels quoted in the text. Without LaTeX, running pandoc with `-s --mathml --resource-path=docs --lua-filter=docs/callout-boxes.lua --highlight-style=docs/vscode-dark-plus.theme -o guide.html` produces a standalone HTML book with matching colored boxes and Dark+ code blocks that any browser prints to PDF.
+The `Noto Serif CJK JP` / `Noto Sans CJK JP` fallback fonts ensure Japanese signboard labels render seamlessly. Without LaTeX, running pandoc with `-s --mathml --resource-path=docs --lua-filter=docs/callout-boxes.lua --highlight-style=docs/vscode-dark.theme -o /tmp/guide.html` produces a standalone HTML book with matching colored boxes and Dark+ code panels.
 
 ## A.3 Symbol & Notation Decoder
 
@@ -3287,7 +3642,7 @@ This quick-reference table decodes every decoration (tilde, bar, hat, single/dou
 :::
 
 | Mark | Name | Plain-English Meaning |
-|---|---|---|
+| :--------- | :----------- | :-------------------------------------------- |
 | $\tilde{\mathbf{x}},\ \tilde{\mathbf{w}}$ | Wave / tilde hat | **Homogeneous coordinates**: tack an extra `1` onto `(x, y)` to make `(x, y, 1)` so sliding and perspective fit in one $3\times 3$ matrix. |
 | $\bar\phi,\ \bar z$ | Bar on top | Two meanings by context: (1) **average/mean** (e.g. $\bar\phi$ = midpoint latitude), or (2) **complex conjugate** ($\overline{x + iy} = x - iy$, flipping the $y$ sign). |
 | $\hat{\mathbf{u}},\ \hat H$ | Pointy hat | **Unit / normalized**: $\hat{\mathbf{u}}$ is a direction arrow shrunk to length `1`; $\hat H$ is a temporary Hartley-normalized matrix. |
@@ -3300,7 +3655,7 @@ This quick-reference table decodes every decoration (tilde, bar, hat, single/dou
 | $\partial$ | Curly *d* | **Partial derivative**: nudge just this one variable while freezing all other variables. |
 
 | Symbol | Meaning |
-|---|---|
+| :------------------- | :--------------------------------------------- |
 | $(x, y)$ | image pixel, $x$ right, $y$ down |
 | $z = x - iy$ | pixel as a complex number with the $y$ axis flipped up |
 | $\varphi, \lambda$ | latitude, longitude (degrees in code, radians in formulas) |
@@ -3379,7 +3734,7 @@ This quick-reference table decodes every decoration (tilde, bar, hat, single/dou
 Every idea inside TrailGraph stands on centuries of human curiosity. Here is every historical pioneer profiled in this guide—alongside the modern computer-vision and geodesy researchers whose papers complete the pipeline:
 
 | Pioneer | Years | Key Contribution in TrailGraph | Chapter | Portrait Plate |
-|---|---|---|---|---|
+| :--------------- | :------- | :----------------------- | :------ | :-------------- |
 | **Leon Battista Alberti** | 1404–1472 | Perspective veil $\to$ $3\times 3$ homography | §7.3 | `portraits/alberti.png` |
 | **Gerardus Mercator** | 1512–1594 | Conformal projection $\to$ Web Mercator / Leaflet | §8 | `portraits/mercator.png` |
 | **Sir Isaac Newton** | 1643–1727 | Tangent-line root finding $\to$ 2D spline inversion | §7.4 | `portraits/newton.png` |

@@ -12,7 +12,6 @@ use crate::graph::GeoBounds;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Public Overpass instance; `OVERPASS_API_URL` overrides it.
@@ -973,40 +972,23 @@ impl OsmHttpReply {
     }
 }
 
-type HttpsConnector = hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>;
-
-/// HTTP(S) client for Overpass and the OSM API: rustls with the `ring` provider and the Mozilla
-/// root store, so the Android server reaches OSM without platform TLS. Plain `http://` is
-/// accepted too (local mirrors, tests).
+/// HTTP(S) client for Overpass and the OSM API (`http_client::client_builder`: reqwest over
+/// rustls with the `ring` provider and the Mozilla roots, so the Android server reaches OSM
+/// without platform TLS). Plain `http://` is accepted too (local mirrors, tests).
 #[derive(Clone)]
 pub struct OsmHttpClient {
-    client: hyper_util::client::legacy::Client<HttpsConnector, http_body_util::Full<hyper::body::Bytes>>,
-    total_timeout: Duration,
+    client: reqwest::Client,
 }
 
 impl OsmHttpClient {
     pub fn new(total_timeout: Duration) -> Result<Self, String> {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        // ring lacks post-quantum key exchange (hence the deprecation); classic X25519 is what
-        // the OSM servers negotiate anyway, and ring avoids aws-lc-rs's C/CMake build on Android.
-        #[allow(deprecated)]
-        let crypto_provider = rustls::crypto::ring::default_provider();
-        let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto_provider))
-            .with_safe_default_protocol_versions()
-            .map_err(|error| format!("TLS setup: {error}"))?
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        let mut http_connector = hyper_util::client::legacy::connect::HttpConnector::new();
-        http_connector.enforce_http(false);
-        http_connector.set_connect_timeout(Some(Duration::from_secs(10)));
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_tls_config(tls_config)
-            .https_or_http()
-            .enable_http1()
-            .wrap_connector(http_connector);
-        let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(connector);
-        Ok(Self { client, total_timeout })
+        let client = crate::http_client::client_builder()?
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(total_timeout)
+            .user_agent(OSM_USER_AGENT)
+            .build()
+            .map_err(|error| format!("build HTTP client: {error}"))?;
+        Ok(Self { client })
     }
 
     /// Send one request; `bearer_token` becomes `Authorization: Bearer …`.
@@ -1018,37 +1000,27 @@ impl OsmHttpClient {
         content_type: Option<&str>,
         body: String,
     ) -> Result<OsmHttpReply, String> {
-        use http_body_util::BodyExt;
-        let method = hyper::Method::from_bytes(method.as_bytes()).map_err(|error| format!("HTTP method: {error}"))?;
-        let mut builder = hyper::Request::builder()
-            .method(method)
-            .uri(url)
-            .header("User-Agent", OSM_USER_AGENT);
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|error| format!("HTTP method: {error}"))?;
+        let mut request = self.client.request(method, url).body(body);
         if let Some(token) = bearer_token {
-            builder = builder.header("Authorization", format!("Bearer {token}"));
+            request = request.bearer_auth(token);
         }
         if let Some(content_type) = content_type {
-            builder = builder.header("Content-Type", content_type);
+            request = request.header(reqwest::header::CONTENT_TYPE, content_type);
         }
-        let request = builder
-            .body(http_body_util::Full::new(hyper::body::Bytes::from(body)))
-            .map_err(|error| format!("request to {url}: {error}"))?;
-        let exchange = async {
-            let response = self.client.request(request).await.map_err(|error| format!("{url}: {error}"))?;
-            let status = response.status().as_u16();
-            let collected = response
-                .into_body()
-                .collect()
-                .await
-                .map_err(|error| format!("{url}: reading the reply: {error}"))?;
-            Ok::<_, String>(OsmHttpReply {
-                status,
-                body: String::from_utf8_lossy(&collected.to_bytes()).into_owned(),
-            })
-        };
-        tokio::time::timeout(self.total_timeout, exchange)
+        let response = request.send().await.map_err(|error| {
+            if error.is_timeout() {
+                format!("{url}: no reply in time")
+            } else {
+                format!("{url}: {error}")
+            }
+        })?;
+        let status = response.status().as_u16();
+        let body = response
+            .text()
             .await
-            .map_err(|_| format!("{url}: no reply within {} s", self.total_timeout.as_secs()))?
+            .map_err(|error| format!("{url}: reading the reply: {error}"))?;
+        Ok(OsmHttpReply { status, body })
     }
 }
 

@@ -117,7 +117,7 @@ async fn osm_merge_review_export_and_changeset_upload() {
     let (mock_api_url, calls) = spawn_mock_osm_api().await;
     // SAFETY: this test binary has one test; nothing else reads the environment concurrently.
     unsafe { std::env::set_var("OSM_SANDBOX_API_URL", &mock_api_url) };
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
 
     use base64::Engine as _;
     let created: JsonValue = client

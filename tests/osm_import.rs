@@ -146,7 +146,7 @@ async fn scan_and_path_refresh_merge_openstreetmap_into_the_map() {
     let (overpass_url, overpass) = spawn_mock_overpass().await;
     // SAFETY: this test binary has one test; nothing else reads the environment concurrently.
     unsafe { std::env::set_var("OVERPASS_API_URL", &overpass_url) };
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
 
     // The traced map alone, to place OSM features against it (the CV extraction is
     // deterministic, so the merged scan below traces the same network).

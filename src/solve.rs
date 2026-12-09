@@ -28,6 +28,10 @@ pub struct SolveParams {
     pub endpoint_snap_width_factor: f32,
     /// Upper bound on pixels expanded by one endpoint's bridge search.
     pub max_search_expansions: usize,
+    /// Park maps: a dead end whose unpainted walkway visibly continues to another path within
+    /// this many px is joined to it along that walkway, even inside one network (0 = off).
+    #[serde(default)]
+    pub walkway_continuation_px: f32,
 }
 
 impl SolveParams {
@@ -47,6 +51,7 @@ impl SolveParams {
             // around it, and plazas skeletonize wider than paths.
             params.max_style_delta_e = 60.0;
             params.max_width_ratio = 6.0;
+            params.walkway_continuation_px = longer_side * 0.08;
         }
         params
     }
@@ -69,6 +74,7 @@ impl Default for SolveParams {
             endpoint_snap_px: 12.0,
             endpoint_snap_width_factor: 2.5,
             max_search_expansions: 32_768,
+            walkway_continuation_px: 0.0,
         }
     }
 }
@@ -1090,6 +1096,256 @@ fn join_dead_ends_across_small_gaps(
     (bridge_count, bridged_length)
 }
 
+/// Per pixel, the index of the solved edge drawn there (-1 for none). Each polyline point
+/// and its 4-neighbours are stamped, so diagonal steps cannot slip between two pixels.
+fn rasterize_edge_owners(edges: &[SolvedEdge], width: usize, height: usize) -> Vec<i32> {
+    let mut owners = vec![-1i32; width * height];
+    for (edge_index, solved_edge) in edges.iter().enumerate() {
+        for segment in solved_edge.edge.pts.windows(2) {
+            let [start, end] = [segment[0], segment[1]];
+            let steps = ((end[0] - start[0]).abs().max((end[1] - start[1]).abs()).ceil() as usize).max(1);
+            for step in 0..=steps {
+                let fraction = step as f32 / steps as f32;
+                let x = (start[0] + (end[0] - start[0]) * fraction).round() as isize;
+                let y = (start[1] + (end[1] - start[1]) * fraction).round() as isize;
+                for (offset_x, offset_y) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (pixel_x, pixel_y) = (x + offset_x, y + offset_y);
+                    if pixel_x >= 0 && pixel_y >= 0 && (pixel_x as usize) < width && (pixel_y as usize) < height {
+                        owners[pixel_y as usize * width + pixel_x as usize] = edge_index as i32;
+                    }
+                }
+            }
+        }
+    }
+    owners
+}
+
+/// Park maps draw walkways, plazas and lawns as one unpainted ground, so a traced walkway
+/// often stops where its mask thins out or opens onto a plaza although the board shows it
+/// carrying on. The component bridging only joins separate networks, so these dead ends
+/// stay open when the walkway leads back into the same network. Here every dead end follows
+/// the cheapest route over unpainted ground (walkway, plaza, label; painted fill is costly
+/// and the bare board beyond a narrow rim around the artwork is closed) for up to
+/// `walkway_continuation_px`.
+/// It is joined where that route first meets another path when:
+/// - the route leaves the dead end ahead of it (its first 15 px or its chord within 75° of
+///   the dead end's heading),
+/// - it stays on unpainted ground (mean cost per px at most `MAX_COST_PER_PX`),
+/// - and going round through the network is much longer (a real shortcut, not a parallel
+///   stub next to its own junction).
+///
+/// Lifts are skipped. Each dead end is used once; the cheapest routes are taken first.
+fn continue_dead_ends_along_walkways(
+    nodes: &mut Vec<Node>,
+    edges: &mut Vec<SolvedEdge>,
+    evidence: &Evidence,
+    artwork: &[bool],
+    cost_field: &[f32],
+    params: &SolveParams,
+) -> (usize, f32) {
+    const MAX_COST_PER_PX: f32 = 2.4;
+    const MAX_HEADING_DEVIATION_DEG: f32 = 75.0;
+    const HEADING_PROBE_PX: f32 = 15.0;
+    const NODE_LANDING_PX: f32 = 4.0;
+    let (width, height) = (evidence.w, evidence.h);
+    let reach = params.walkway_continuation_px;
+    let max_search_cost = reach * MAX_COST_PER_PX;
+    let min_heading_cosine = MAX_HEADING_DEVIATION_DEG.to_radians().cos();
+    let owners = rasterize_edge_owners(edges, width, height);
+    // Outer walkways run along the artwork's rim, just outside the painted fill.
+    let rim_px = (width.max(height) as f32 * 0.012).ceil() as i32;
+    let walkable_area = crate::band::dilate_disk(artwork, width, height, rim_px);
+
+    let mut adjacency: Vec<Vec<(u32, f32)>> = vec![Vec::new(); nodes.len()];
+    let mut incident_edges: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (edge_index, solved_edge) in edges.iter().enumerate() {
+        let edge = &solved_edge.edge;
+        adjacency[edge.a as usize].push((edge.b, edge.length));
+        adjacency[edge.b as usize].push((edge.a, edge.length));
+        incident_edges[edge.a as usize].push(edge_index);
+        incident_edges[edge.b as usize].push(edge_index);
+    }
+
+    struct WalkwayContinuation {
+        dead_end: u32,
+        source_edge: usize,
+        target_edge: usize,
+        route: Vec<[f32; 2]>,
+        cost: f32,
+    }
+    const NEIGHBORS: [(isize, isize, f32); 8] = [
+        (1, 0, 1.0),
+        (-1, 0, 1.0),
+        (0, 1, 1.0),
+        (0, -1, 1.0),
+        (1, 1, std::f32::consts::SQRT_2),
+        (-1, 1, std::f32::consts::SQRT_2),
+        (1, -1, std::f32::consts::SQRT_2),
+        (-1, -1, std::f32::consts::SQRT_2),
+    ];
+    let mut proposals = Vec::new();
+    for dead_end in 0..nodes.len() {
+        if incident_edges[dead_end].len() != 1 {
+            continue;
+        }
+        let source_edge = incident_edges[dead_end][0];
+        let source = &edges[source_edge];
+        if source.style.kind == EdgeKind::Lift {
+            continue;
+        }
+        let position = nodes[dead_end].pos;
+        let heading = trace::end_tangent(&source.edge.pts, source.edge.a as usize == dead_end, 8.0);
+        let network_distances = bounded_network_distances(&adjacency, dead_end as u32, 4.0 * reach + 20.0);
+        let start_x = (position[0].round() as isize).clamp(0, width as isize - 1) as usize;
+        let start_y = (position[1].round() as isize).clamp(0, height as isize - 1) as usize;
+        let start_pixel = start_y * width + start_x;
+
+        let mut route_costs: HashMap<usize, f32> = HashMap::from([(start_pixel, 0.0)]);
+        let mut previous_pixel: HashMap<usize, usize> = HashMap::new();
+        let mut heap = BinaryHeap::from([HeapEntry { cost: 0.0, pixel_index: start_pixel }]);
+        let mut rejected_targets: HashSet<usize> = HashSet::from([source_edge]);
+        let mut expansions = 0usize;
+        let mut found: Option<WalkwayContinuation> = None;
+        while let Some(HeapEntry { cost, pixel_index }) = heap.pop() {
+            if cost > route_costs.get(&pixel_index).copied().unwrap_or(f32::INFINITY) + 1e-5 {
+                continue;
+            }
+            expansions += 1;
+            if expansions > params.max_search_expansions {
+                break;
+            }
+            let (pixel_x, pixel_y) = (pixel_index % width, pixel_index / width);
+            let owner = owners[pixel_index];
+            if owner >= 0 && !rejected_targets.contains(&(owner as usize)) {
+                let target_edge = owner as usize;
+                let target = &edges[target_edge];
+                let mut route_pixels = vec![pixel_index];
+                let mut cursor = pixel_index;
+                while let Some(&previous) = previous_pixel.get(&cursor) {
+                    route_pixels.push(previous);
+                    cursor = previous;
+                }
+                route_pixels.reverse();
+                let mut route: Vec<[f32; 2]> = vec![position];
+                route.extend(route_pixels[1..].iter().map(|&pixel| [(pixel % width) as f32, (pixel / width) as f32]));
+                let route_length = poly_len(&route);
+                let (landing, _, _, arc) = project_point_onto_polyline(*route.last().unwrap(), &target.edge.pts);
+                *route.last_mut().unwrap() = landing;
+                let probe = route
+                    .iter()
+                    .find(|point| (point[0] - position[0]).hypot(point[1] - position[1]) >= HEADING_PROBE_PX)
+                    .copied()
+                    .unwrap_or(landing);
+                // The route's first stretch or its overall chord must point ahead: a route may
+                // step round a label before following the walkway.
+                let leaves_ahead = [probe, landing].into_iter().any(|point| {
+                    let distance = (point[0] - position[0]).hypot(point[1] - position[1]).max(1e-3);
+                    (heading[0] * (point[0] - position[0]) + heading[1] * (point[1] - position[1])) / distance
+                        >= min_heading_cosine
+                });
+                let around_network = [
+                    network_distances.get(&target.edge.a).map(|distance| distance + arc),
+                    network_distances.get(&target.edge.b).map(|distance| distance + (target.edge.length - arc).max(0.0)),
+                ]
+                .into_iter()
+                .flatten()
+                .fold(f32::INFINITY, f32::min);
+                let is_shortcut = around_network > 3.0 * route_length + 20.0;
+                let stays_on_ground = cost / route_length.max(1.0) <= MAX_COST_PER_PX;
+                if target.style.kind != EdgeKind::Lift && leaves_ahead && is_shortcut && stays_on_ground {
+                    found = Some(WalkwayContinuation {
+                        dead_end: dead_end as u32,
+                        source_edge,
+                        target_edge,
+                        route: rdp(&route, 1.0),
+                        cost,
+                    });
+                    break;
+                }
+                // The first contact with a path decides for that path; search on past it.
+                rejected_targets.insert(target_edge);
+            }
+            if (pixel_x as f32 - position[0]).hypot(pixel_y as f32 - position[1]) > reach {
+                continue;
+            }
+            for (step_x, step_y, step_length) in NEIGHBORS {
+                let (next_x, next_y) = (pixel_x as isize + step_x, pixel_y as isize + step_y);
+                if next_x < 0 || next_y < 0 || next_x >= width as isize || next_y >= height as isize {
+                    continue;
+                }
+                let next_pixel = next_y as usize * width + next_x as usize;
+                if !walkable_area[next_pixel] && !evidence.park_path_mask[next_pixel] {
+                    continue;
+                }
+                let next_cost = cost + step_length * cost_field[next_pixel];
+                if next_cost > max_search_cost || next_cost >= route_costs.get(&next_pixel).copied().unwrap_or(f32::INFINITY) {
+                    continue;
+                }
+                route_costs.insert(next_pixel, next_cost);
+                previous_pixel.insert(next_pixel, pixel_index);
+                heap.push(HeapEntry { cost: next_cost, pixel_index: next_pixel });
+            }
+        }
+        proposals.extend(found);
+    }
+    proposals.sort_by(|left, right| left.cost.total_cmp(&right.cost));
+
+    let mut splits_by_edge: HashMap<usize, Vec<PolylineSplit>> = HashMap::new();
+    let mut new_bridges = Vec::new();
+    let mut joined_dead_ends: HashSet<u32> = HashSet::new();
+    for proposal in proposals {
+        if joined_dead_ends.contains(&proposal.dead_end) {
+            continue;
+        }
+        let target = &edges[proposal.target_edge].edge;
+        let landing = *proposal.route.last().unwrap();
+        let endpoint_landing = [target.a, target.b].into_iter().find(|&node| {
+            let node_position = nodes[node as usize].pos;
+            (node_position[0] - landing[0]).hypot(node_position[1] - landing[1]) <= NODE_LANDING_PX
+        });
+        let landing_node = if let Some(node) = endpoint_landing {
+            node
+        } else if let Some(existing) = splits_by_edge.get(&proposal.target_edge).and_then(|splits| {
+            splits.iter().find(|split| (split.3[0] - landing[0]).hypot(split.3[1] - landing[1]) <= NODE_LANDING_PX)
+        }) {
+            existing.4
+        } else {
+            let (projected, segment_index, t, arc) = project_point_onto_polyline(landing, &target.pts);
+            let node = nodes.len() as u32;
+            nodes.push(Node { pos: projected });
+            splits_by_edge.entry(proposal.target_edge).or_default().push((arc, segment_index, t, projected, node));
+            node
+        };
+        if landing_node == proposal.dead_end {
+            continue;
+        }
+        joined_dead_ends.insert(proposal.dead_end);
+        joined_dead_ends.insert(landing_node);
+        let source = &edges[proposal.source_edge];
+        let mut route = proposal.route;
+        *route.last_mut().unwrap() = nodes[landing_node as usize].pos;
+        new_bridges.push(SolvedEdge {
+            edge: Edge {
+                a: proposal.dead_end,
+                b: landing_node,
+                length: poly_len(&route),
+                pts: route,
+                width: source.edge.width,
+                mean_p: source.edge.mean_p,
+                text_frac: 0.0,
+            },
+            style: source.style.clone(),
+            provenance: EdgeProvenance::Bridged { geodesic_cost: proposal.cost, crosses_text: false },
+            confidence: 0.55,
+        });
+    }
+    apply_polyline_splits(edges, splits_by_edge);
+    let bridged_length = new_bridges.iter().map(|bridge| bridge.edge.length).sum();
+    let bridge_count = new_bridges.len();
+    edges.extend(new_bridges);
+    (bridge_count, bridged_length)
+}
+
 /// Bridge fragmented gaps across text, icons, and dashed lines using bounded
 /// style-gated Dijkstra + Kruskal union-find spanning forest selection.
 pub fn solve(
@@ -1257,6 +1513,15 @@ pub fn solve(
             join_dead_ends_across_small_gaps(&mut nodes, &mut solved_edges, params);
         bridges_added += gap_bridges;
         bridged_length_px += gap_bridge_length;
+    }
+
+    if params.walkway_continuation_px > 0.0 {
+        if let Some(region) = &evidence.map_region {
+            let (continuations, continuation_length) =
+                continue_dead_ends_along_walkways(&mut nodes, &mut solved_edges, evidence, &region.artwork, &cost_field, params);
+            bridges_added += continuations;
+            bridged_length_px += continuation_length;
+        }
     }
 
     merge_close_compatible_nodes(&mut nodes, &mut solved_edges, params);

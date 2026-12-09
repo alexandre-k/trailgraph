@@ -257,7 +257,7 @@ fn vlm_uv_to_gps_transform_is_invariant_under_image_downscaling() {
 #[tokio::test]
 async fn refresh_pois_persists_all_25_funabashi_pois_and_routes_from_live_gps() {
     let (base_url, _guard) = spawn_test_server().await;
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
 
     let raw_fixture = fs::read_to_string("tests/fixtures/funabashi_25_pois_vlm.json")
         .expect("read 25-POI fixture");

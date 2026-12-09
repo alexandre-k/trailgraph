@@ -62,7 +62,7 @@ fn append_multipart_field(body: &mut Vec<u8>, boundary: &str, name: &str, value:
 #[tokio::test]
 async fn maps_upload_history_cypher_and_routing_end_to_end() {
     let (base_url, _guard) = spawn_test_server().await;
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
 
     // 1. Health check
     let health = client
@@ -338,7 +338,7 @@ async fn spawn_mock_vlm_server(plan_json: JsonValue) -> String {
 #[tokio::test]
 async fn vlm_poi_refresh_cypher_hook_and_manual_poi_auto_snap_end_to_end() {
     let (base_url, _guard) = spawn_test_server().await;
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
 
     let gyoda_bytes = fs::read("tests/fixtures/gyoda_town.png").unwrap();
     let gyoda_b64 = {
@@ -492,7 +492,7 @@ const TOGAKUSHI_PINS: [([f64; 2], [f64; 2]); 13] = [
 #[tokio::test]
 async fn rectified_map_keeps_its_original_photo_for_map_view_poi_refresh_and_sharing() {
     let (base_url, guard) = spawn_test_server().await;
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
     let image_b64 = {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.encode(fs::read("maps/togakushi_ski.png").unwrap())
@@ -591,7 +591,7 @@ async fn rectified_map_keeps_its_original_photo_for_map_view_poi_refresh_and_sha
 #[tokio::test]
 async fn background_scan_job_is_polled_until_the_map_is_stored() {
     let (base_url, _guard) = spawn_test_server().await;
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
     let boundary = "----TrailGraphJobBoundary4242";
     let mut multipart_body = Vec::new();
     append_multipart_field(
@@ -695,7 +695,7 @@ async fn background_scan_job_is_polled_until_the_map_is_stored() {
 #[tokio::test]
 async fn temporary_destination_route_leaves_the_stored_map_untouched() {
     let (base_url, _guard) = spawn_test_server().await;
-    let client = reqwest::Client::new();
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
     let gyoda_b64 = {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.encode(fs::read("tests/fixtures/gyoda_town.png").unwrap())

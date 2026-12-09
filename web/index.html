@@ -248,7 +248,7 @@
       </div>
     </div>
 
-    <div id="toast" role="status" aria-live="polite" class="is-hidden absolute left-1/2 top-[max(118px,calc(env(safe-area-inset-top)+108px))] -translate-x-1/2 z-[1300] ios-glass-strong rounded-full px-4 py-2 font-label text-label-lg text-center max-w-[92vw]"></div>
+    <div id="toast" role="status" aria-live="polite" title="Tap to dismiss" class="cursor-pointer is-hidden absolute left-1/2 top-[max(118px,calc(env(safe-area-inset-top)+108px))] -translate-x-1/2 z-[1300] ios-glass-strong rounded-full px-4 py-2 font-label text-label-lg text-center max-w-[92vw]"></div>
 
     <div id="bottom-cypher-bar" class="flex flex-col gap-2">
       <div id="cypher-drawer" class="hidden ios-glass-strong p-3 rounded-3xl flex flex-col gap-2 max-h-[48dvh] overflow-y-auto" aria-label="RelateDB Cypher">
@@ -350,7 +350,7 @@
           <span class="material-symbols-outlined text-[16px]" aria-hidden="true">close</span>
         </button>
       </div>
-      <div id="status-line" class="hidden ios-glass self-start max-w-full rounded-2xl px-3 py-1.5 text-ink-secondary font-mono text-mono-sm ios-metric"></div>
+      <div id="status-line" title="Tap to dismiss" class="hidden ios-glass cursor-pointer self-start max-w-full rounded-2xl px-3 py-1.5 text-ink-secondary font-mono text-mono-sm ios-metric"></div>
 
       <div class="flex items-center gap-2">
         <div id="poi-actions" class="ios-glass rounded-full p-1 flex items-center gap-1" role="group" aria-label="POI actions">
