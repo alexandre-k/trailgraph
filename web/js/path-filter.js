@@ -318,7 +318,7 @@ export function buildPathFilterCypher(filter) {
   return (
     "MATCH (a:Junction {map_id: $map_id})-[r]->(b:Junction {map_id: $map_id})" +
     (conditions.length ? " WHERE " + conditions.join(" AND ") : "") +
-    " RETURN type(r) AS edge_type, r.path_type AS path_type, r.difficulty AS difficulty, r.length_m AS length_m, r.step_free AS step_free LIMIT 200"
+    " RETURN r.id AS edge_id, type(r) AS edge_type, r.path_type AS path_type, r.difficulty AS difficulty, r.length_m AS length_m, r.step_free AS step_free LIMIT 200"
   );
 }
 

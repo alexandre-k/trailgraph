@@ -113,10 +113,32 @@ const ROTATING_PANE_CONTAINER = map.getPane("rotatePane") || undefined;
 map.createPane("photo", ROTATING_PANE_CONTAINER);
 map.getPane("photo").style.zIndex = 250;
 
-/** Cypher result points sit above the graph's POI dots (overlayPane, 400) so taps reach them. */
+/**
+ * Vector layers are stacked in their own panes, inside the rotating pane, bottom to top:
+ * trail network (overlayPane, 400) < selected path (410) < route to the destination (420, so it
+ * is never hidden under the paths it runs along, even after they are redrawn) < POI dots and their
+ * tap targets (430) < Cypher result points (450) < markers (600: A / B badges, puck).
+ * Each pane has its own SVG renderer with the rotation-safe padding of the main renderer.
+ */
+export const SELECTED_PATH_PANE = "selectedPath";
+export const ROUTE_PANE = "route";
+export const POI_PANE = "poiDots";
+/** Cypher result points sit above the graph's POI dots so taps reach them. */
 export const CYPHER_HITS_PANE = "cypherHits";
-map.createPane(CYPHER_HITS_PANE, ROTATING_PANE_CONTAINER);
-map.getPane(CYPHER_HITS_PANE).style.zIndex = 450;
+const VECTOR_PANE_RENDERERS = {};
+for (const [paneName, zIndex] of [[SELECTED_PATH_PANE, 410], [ROUTE_PANE, 420], [POI_PANE, 430], [CYPHER_HITS_PANE, 450]]) {
+  map.createPane(paneName, ROTATING_PANE_CONTAINER);
+  map.getPane(paneName).style.zIndex = zIndex;
+  VECTOR_PANE_RENDERERS[paneName] = L.svg({
+    pane: paneName,
+    padding: ROTATION_PLUGIN_LOADED ? ROTATION_SAFE_RENDERER_PADDING : 0.1,
+  });
+}
+
+/** Leaflet path options that draw a vector layer in `paneName` (one of the panes above). */
+export function vectorPaneOptions(paneName) {
+  return { pane: paneName, renderer: VECTOR_PANE_RENDERERS[paneName] };
+}
 
 /**
  * The user puck: a green dot, or a green arrow pointing along the GNSS course while the phone

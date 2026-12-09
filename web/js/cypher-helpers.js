@@ -53,7 +53,7 @@ export function injectUserGpsParams(params, userPosition) {
   return mergedParams;
 }
 
-function routablePoiNodes(availableNodes) {
+export function routablePoiNodes(availableNodes) {
   const candidateList = Array.isArray(availableNodes) ? availableNodes : [];
   return candidateList.filter(
     (node) =>

@@ -341,7 +341,7 @@ const CYPHER_PRESETS = {
   snapped:
     "MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi, p.category AS category, p.lat AS lat, p.lon AS lon, j.id AS junction",
   runs:
-    "MATCH (a:Junction {map_id: $map_id})-[r]->(b:Junction {map_id: $map_id}) RETURN type(r) AS edge_type, r.difficulty AS difficulty, r.kind AS kind, r.dist_m AS dist_m LIMIT 25",
+    "MATCH (a:Junction {map_id: $map_id})-[r]->(b:Junction {map_id: $map_id}) WHERE type(r) <> 'NEAR' RETURN r.id AS edge_id, type(r) AS edge_type, r.difficulty AS difficulty, r.kind AS kind, r.dist_m AS dist_m, a.id AS from_id, b.id AS to_id LIMIT 25",
   summary:
     "MATCH (n {map_id: $map_id}) RETURN labels(n)[0] AS label, count(n) AS total",
 };

@@ -57,7 +57,11 @@ const PATH_TYPE_NAMES = Object.freeze({
   exit: "Exit",
 });
 
-const GRADE_NAMES = Object.freeze({ beginner: "beginner", intermediate: "intermediate", expert: "advanced" });
+/** Grade words: ski grades on ski runs, walking grades on every other path (as the Smart Search keywords). */
+const GRADE_NAMES = Object.freeze({
+  ski: Object.freeze({ beginner: "beginner", intermediate: "intermediate", expert: "advanced" }),
+  trail: Object.freeze({ beginner: "easy", intermediate: "moderate", expert: "hard" }),
+});
 
 function haversineMeters(from, to) {
   const toRadians = (degrees) => (degrees * Math.PI) / 180;
@@ -89,12 +93,16 @@ export function describeSelectedEdge(edge) {
   const rawGrade = edge.difficulty || edge.grade || "";
   const grade = pathType === "lift" ? null : canonicalDifficulty(rawGrade);
   const pathTypeName = PATH_TYPE_NAMES[pathType] || pathType;
-  const gradeName = grade ? GRADE_NAMES[grade] : "";
+  const gradeName = grade ? (pathType === "ski_run" ? GRADE_NAMES.ski : GRADE_NAMES.trail)[grade] : "";
   const stepFree = typeof edge.step_free === "boolean" ? edge.step_free : typeof edge.stepFree === "boolean" ? edge.stepFree : null;
   const lengthM = Math.round(edgeLengthMeters(edge));
   const name = typeof edge.name === "string" && edge.name.trim() ? edge.name.trim() : "";
   const title = name || (gradeName ? gradeName.charAt(0).toUpperCase() + gradeName.slice(1) + " " + pathTypeName.toLowerCase() : pathTypeName);
-  const gradeNote = rawGrade && gradeName && rawGrade.toLowerCase() !== grade ? gradeName + " (" + rawGrade + ")" : gradeName || rawGrade || "ungraded";
+  const storedGrade = rawGrade.toLowerCase();
+  const gradeNote =
+    rawGrade && gradeName && storedGrade !== grade && storedGrade !== gradeName
+      ? gradeName + " (" + rawGrade + ")"
+      : gradeName || rawGrade || "ungraded";
   const stepFreeNote = stepFree === true ? "step-free" : stepFree === false ? "not step-free" : "step-free unknown";
   return {
     title,

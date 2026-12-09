@@ -34,8 +34,14 @@ describe("trail edge taps", () => {
     assert.equal(run.title, "Beginner ski run");
     assert.equal(run.summary, "Ski run · beginner · 412 m · not step-free");
     const walkway = describeSelectedEdge({ type: "PATH", kind: "walkway", pathType: "walkway", grade: "easy", stepFree: true, polyline: [[35, 139], [35.001, 139]] });
-    assert.equal(walkway.title, "Beginner walkway");
-    assert.equal(walkway.summary, "Walkway · beginner (easy) · 111 m · step-free");
+    assert.equal(walkway.title, "Easy walkway");
+    assert.equal(walkway.summary, "Walkway · easy · 111 m · step-free");
+    const parkTrail = describeSelectedEdge({ type: "PATH_TO", kind: "trail", path_type: "hiking_trail", difficulty: "beginner", polyline: [[35, 139], [35.001, 139]] });
+    assert.equal(parkTrail.title, "Easy trail");
+    assert.equal(parkTrail.summary, "Trail · easy · 111 m · step-free unknown");
+    const expertRun = describeSelectedEdge({ type: "SKI_RUN", path_type: "ski_run", difficulty: "expert", dist_m: 300, polyline: [[0, 0], [0, 1]] });
+    assert.equal(expertRun.title, "Advanced ski run");
+    assert.equal(expertRun.summary, "Ski run · advanced · 300 m · step-free unknown");
     const lift = describeSelectedEdge({ type: "LIFT_TO", kind: "lift", difficulty: "easy", dist_m: 900, polyline: [[0, 0], [0, 1]] });
     assert.equal(lift.title, "Lift");
     assert.equal(lift.summary, "Lift · 900 m · step-free unknown");

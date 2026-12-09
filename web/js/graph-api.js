@@ -10,7 +10,17 @@ import {
   setStatusLine,
   showToast,
 } from "./state.js";
-import { map, puck, CYPHER_HITS_PANE, fitLatLngsIntoView, isOriginalMapMode } from "./map-view.js";
+import {
+  map,
+  puck,
+  CYPHER_HITS_PANE,
+  POI_PANE,
+  ROUTE_PANE,
+  SELECTED_PATH_PANE,
+  fitLatLngsIntoView,
+  isOriginalMapMode,
+  vectorPaneOptions,
+} from "./map-view.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
 import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
 import { waitForEmbeddedBackend } from "./embedded-backend.js";
@@ -24,6 +34,7 @@ import {
   POI_NEAREST_TAP_RADIUS_PX,
 } from "./poi-tap.js";
 import { EDGE_TAP_RADIUS_PX, findNearestEdgeTarget, isSelectableEdge } from "./edge-tap.js";
+import { CYPHER_ROW_TARGET_KINDS, resolveCypherRowTarget } from "./cypher-row-targets.js";
 import { edgeMatchesPathFilter, pathFilterToWire } from "./path-filter.js";
 import {
   describeOriginSnap,
@@ -264,8 +275,8 @@ const SELECTED_EDGE_CORE_STYLE = {
 function drawSelectedEdgeHighlight(latLngs) {
   if (appState.selectedEdgeLayer) map.removeLayer(appState.selectedEdgeLayer);
   appState.selectedEdgeLayer = L.layerGroup([
-    L.polyline(latLngs, SELECTED_EDGE_GLOW_STYLE),
-    L.polyline(latLngs, SELECTED_EDGE_CORE_STYLE),
+    L.polyline(latLngs, { ...SELECTED_EDGE_GLOW_STYLE, ...vectorPaneOptions(SELECTED_PATH_PANE) }),
+    L.polyline(latLngs, { ...SELECTED_EDGE_CORE_STYLE, ...vectorPaneOptions(SELECTED_PATH_PANE) }),
   ]).addTo(map);
 }
 
@@ -355,6 +366,7 @@ export function selectPoiDestination(nodeId) {
       fill: false,
       interactive: false,
       className: "poi-tap-pulse",
+      ...vectorPaneOptions(POI_PANE),
     }).addTo(map);
     setTimeout(() => map.removeLayer(pulseRing), 700);
     map.closePopup();
@@ -384,8 +396,23 @@ export function clearCypherHighlightLayer() {
     map.removeLayer(appState.cypherHighlightLayer);
     appState.cypherHighlightLayer = null;
   }
+  clearCypherRowSelection();
   activeCypherHitSelection = null;
   clearActiveCypherRouteLayer();
+}
+
+/** Highlight of the result row touched last (ring, line), and the path a row selected. */
+let cypherRowSelectionLayer = null;
+let pathSelectedByCypherRow = "";
+
+function clearCypherRowSelection() {
+  if (cypherRowSelectionLayer) {
+    map.removeLayer(cypherRowSelectionLayer);
+    cypherRowSelectionLayer = null;
+  }
+  // A path a row selected goes with the row; one the user tapped on the map stays.
+  if (pathSelectedByCypherRow && appState.selectedEdgeKey === pathSelectedByCypherRow) clearEdgeSelection();
+  pathSelectedByCypherRow = "";
 }
 
 /** Row selection of the results table currently shown, if its rows have points. */
@@ -454,7 +481,7 @@ export function renderGlowingCypherRoute(routeInfo) {
     // position and keep a handle so later position updates drag its first vertex along.
     appState.originConnectorLine = L.polyline(
       anchorConnectorToUserPosition(connector, appState.userPosition),
-      ORIGIN_CONNECTOR_STYLE,
+      { ...ORIGIN_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) },
     ).addTo(routeLayerGroup);
   }
   const glowingCoordinates = networkPath.length >= 2 ? networkPath : coordinates;
@@ -466,6 +493,7 @@ export function renderGlowingCypherRoute(routeInfo) {
     lineJoin: "round",
     className: "cypher-route-glow-halo",
     interactive: false,
+    ...vectorPaneOptions(ROUTE_PANE),
   }).addTo(routeLayerGroup);
 
   L.polyline(glowingCoordinates, {
@@ -475,6 +503,7 @@ export function renderGlowingCypherRoute(routeInfo) {
     lineCap: "round",
     lineJoin: "round",
     className: "cypher-route-glow-core",
+    ...vectorPaneOptions(ROUTE_PANE),
   }).addTo(routeLayerGroup);
 
   const startCoord = connector ? glowingCoordinates[0] : coordinates[0];
@@ -666,9 +695,14 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
   const tbody = document.createElement("tbody");
   const highlightedPoints = [];
   const rowHits = [];
+  const targetContext = { nodes: appState.activeMapNodes, edgeTargets: appState.edgeTapTargets };
   rows.slice(0, 25).forEach((row) => {
     const tableRow = document.createElement("tr");
     const firstPointIndex = highlightedPoints.length;
+    const record = Array.isArray(row)
+      ? Object.fromEntries(columns.map((columnName, columnIndex) => [columnName, row[columnIndex]]))
+      : row;
+    const target = resolveCypherRowTarget(record, targetContext);
     if (Array.isArray(row)) {
       row.forEach((cell) => {
         const tableCell = document.createElement("td");
@@ -699,9 +733,10 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
         extractCoordinatesFromValue(row[columnKey], highlightedPoints);
       });
     }
-    if (highlightedPoints.length > firstPointIndex) {
+    if (target || highlightedPoints.length > firstPointIndex) {
       rowHits.push({
         tableRow,
+        target,
         pointIndexes: Array.from(
           { length: highlightedPoints.length - firstPointIndex },
           (unused, offset) => firstPointIndex + offset,
@@ -714,22 +749,25 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
   container.appendChild(table);
 
   const renderedRoute = renderCypherRouteResult(resultJson, renderOptions);
-  if (!renderedRoute && highlightedPoints.length) {
+  if (!renderedRoute && rowHits.length) {
     appState.cypherHighlightLayer = L.layerGroup().addTo(map);
     const pointMarkers = highlightedPoints.map((point) => {
       const marker = L.circleMarker([point.lat, point.lon], {
         ...CYPHER_HIT_STYLE,
-        pane: CYPHER_HITS_PANE,
+        ...vectorPaneOptions(CYPHER_HITS_PANE),
       }).addTo(appState.cypherHighlightLayer);
       marker.bindPopup(String(point.label));
       return marker;
     });
     rowHits.forEach((hit) => {
-      const poiNode = hit.pointIndexes
-        .map((pointIndex) => findPoiNodeForPoint(appState.activeMapNodes, highlightedPoints[pointIndex]))
-        .find(Boolean);
+      const poiNode =
+        hit.target && hit.target.kind === CYPHER_ROW_TARGET_KINDS.POI
+          ? { id: hit.target.nodeId }
+          : hit.pointIndexes
+              .map((pointIndex) => findPoiNodeForPoint(appState.activeMapNodes, highlightedPoints[pointIndex]))
+              .find(Boolean);
       hit.nodeId = poiNode ? poiNode.id : null;
-      hit.label = highlightedPoints[hit.pointIndexes[0]].label;
+      hit.label = hit.target ? hit.target.label : highlightedPoints[hit.pointIndexes[0]].label;
     });
     wireCypherRowSelection(rowHits, pointMarkers);
   }
@@ -799,12 +837,44 @@ const CYPHER_SELECTED_HIT_STYLE = {
 };
 const CYPHER_SELECTED_ROW_CLASSES = ["bg-accent-cyan/20", "text-ink-primary"];
 const CYPHER_SELECTED_MIN_ZOOM = 17;
+const CYPHER_SELECTED_LINE_STYLES = [SELECTED_EDGE_GLOW_STYLE, SELECTED_EDGE_CORE_STYLE];
 
 /**
- * Make each result row that carries coordinates selectable: clicking or tapping it
- * (or Enter/Space when focused) highlights its point(s) on the map, opens the popup,
- * centers the map on it, and routes there from the user position when it is a POI.
- * Clicking a highlighted marker selects its row and routes there too.
+ * Highlight the map object of a touched row (`hit.target`, `resolveCypherRowTarget`): a path is
+ * selected exactly as if it were tapped (amber core, cyan glow, path pill with Route); a POI, a
+ * junction or a point gets the orange selection ring; a line gets the path highlight. Returns the
+ * points the view should show.
+ */
+function highlightCypherRowTarget(target) {
+  clearCypherRowSelection();
+  if (!target) return [];
+  if (target.kind === CYPHER_ROW_TARGET_KINDS.EDGE) {
+    if (selectEdge(target.edgeKey)) pathSelectedByCypherRow = target.edgeKey;
+    return target.latLngs;
+  }
+  if (appState.selectedEdgeKey) clearEdgeSelection();
+  if (target.kind === CYPHER_ROW_TARGET_KINDS.LINE) {
+    cypherRowSelectionLayer = L.layerGroup(
+      CYPHER_SELECTED_LINE_STYLES.map((style) => L.polyline(target.latLngs, { ...style, ...vectorPaneOptions(SELECTED_PATH_PANE) })),
+    ).addTo(map);
+    return target.latLngs;
+  }
+  const ring = L.circleMarker(target.latLng, {
+    ...CYPHER_SELECTED_HIT_STYLE,
+    fillOpacity: 0.35,
+    interactive: false,
+    ...vectorPaneOptions(CYPHER_HITS_PANE),
+  });
+  ring.bindPopup(String(target.label));
+  cypherRowSelectionLayer = L.layerGroup([ring]).addTo(map);
+  return [target.latLng];
+}
+
+/**
+ * Make each result row that names something on the map selectable (`resolveCypherRowTarget`): a
+ * tap (or Enter/Space when focused) highlights that object (path, POI, junction, point, line),
+ * brings it into view and, for a POI, routes there from the user position. Clicking a yellow
+ * result point selects its row and routes there too.
  */
 function wireCypherRowSelection(rowHits, pointMarkers) {
   let selectedHit = null;
@@ -827,16 +897,17 @@ function wireCypherRowSelection(rowHits, pointMarkers) {
       marker.setStyle(CYPHER_SELECTED_HIT_STYLE);
       marker.bringToFront();
     });
+    const targetLatLngs = highlightCypherRowTarget(hit.target);
     if (!centerMap) return;
-    if (selectedMarkers.length === 1) {
-      const pointLatLng = selectedMarkers[0].getLatLng();
-      map.setView(pointLatLng, Math.max(map.getZoom(), CYPHER_SELECTED_MIN_ZOOM));
-      selectedMarkers[0].openPopup();
-    } else {
-      fitLatLngsIntoView(
-        selectedMarkers.map((marker) => marker.getLatLng()),
-        { paddingFraction: 0.12, maxZoom: CYPHER_SELECTED_MIN_ZOOM },
-      );
+    const viewLatLngs = targetLatLngs.length ? targetLatLngs : selectedMarkers.map((marker) => marker.getLatLng());
+    if (viewLatLngs.length === 1) {
+      map.setView(viewLatLngs[0], Math.max(map.getZoom(), CYPHER_SELECTED_MIN_ZOOM));
+      // A POI row routes there and announces it with its own toast; other points show their label.
+      const isPoiRow = Boolean(hit.target) && hit.target.kind === CYPHER_ROW_TARGET_KINDS.POI;
+      const popupMarker = cypherRowSelectionLayer ? cypherRowSelectionLayer.getLayers()[0] : selectedMarkers[0];
+      if (popupMarker && !isPoiRow) popupMarker.openPopup();
+    } else if (viewLatLngs.length > 1) {
+      fitLatLngsIntoView(viewLatLngs, { paddingFraction: 0.18, maxZoom: CYPHER_SELECTED_MIN_ZOOM });
     }
   }
 
@@ -846,9 +917,11 @@ function wireCypherRowSelection(rowHits, pointMarkers) {
     tableRow.tabIndex = 0;
     tableRow.setAttribute("role", "button");
     tableRow.setAttribute("aria-selected", "false");
+    const isRoutable = !hit.target || hit.target.kind === CYPHER_ROW_TARGET_KINDS.POI;
     const selectAndRoute = (centerMap) => {
       selectHit(hit, { centerMap });
-      requestRouteToCypherHit(hit);
+      // A POI row routes there (as tapping the POI does); paths, junctions and lines only highlight.
+      if (isRoutable) requestRouteToCypherHit(hit);
     };
     tableRow.addEventListener("click", () => selectAndRoute(true));
     tableRow.addEventListener("keydown", (keyEvent) => {
@@ -1174,7 +1247,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
         edge.type === GPS_CONNECTOR_EDGE_TYPE
           ? ORIGIN_CONNECTOR_STYLE
           : { color: "#F97316", weight: 5.5, opacity: 0.95 };
-      L.polyline(latlngs, routeStyle).addTo(appState.dijkstraRouteLayer);
+      L.polyline(latlngs, { ...routeStyle, ...vectorPaneOptions(ROUTE_PANE) }).addTo(appState.dijkstraRouteLayer);
     });
   }
 
@@ -1195,6 +1268,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
       fillOpacity: 0.92,
       weight: 2,
       interactive: false,
+      ...vectorPaneOptions(POI_PANE),
     }).addTo(appState.routeLayer);
     const categoryNote = node.category || node.kind ? " [" + (node.category || node.kind) + "]" : "";
     marker.bindPopup((node.name || node.id) + categoryNote + (isGoal ? " (goal)" : ""));
@@ -1211,6 +1285,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
       fillColor: "#000000",
       fillOpacity: 0,
       className: "poi-hit-target",
+      ...vectorPaneOptions(POI_PANE),
     }).addTo(appState.routeLayer);
     hitTarget.on("click", (clickEvent) => {
       // While a new POI is being placed, the tap belongs to the placement (map click handler).
