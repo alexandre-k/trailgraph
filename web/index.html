@@ -282,14 +282,14 @@
         <form id="smart-search-form" class="flex items-center gap-1.5" role="search" aria-label="Smart Search">
           <span class="relative flex-1 min-w-0">
             <span class="material-symbols-outlined pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[15px] text-accent-cyan" aria-hidden="true">search</span>
-            <input id="smart-search-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="Smart Search: paths on this map" aria-label="Smart Search paths" class="ios-glass-input w-full pl-8 pr-2 py-1.5 font-body text-body-sm" />
+            <input id="smart-search-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="Smart Search: places on this map" aria-label="Smart Search places on this map" class="ios-glass-input w-full pl-8 pr-2 py-1.5 font-body text-body-sm" />
           </span>
           <button type="submit" class="ios-glass-btn ios-glass-btn-primary px-2.5 py-1 font-label text-label-sm">Filter</button>
-          <button id="btn-smart-search-clear" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Clear Filter</button>
+          <button id="btn-smart-search-clear" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Clear</button>
         </form>
         <div class="flex flex-col gap-1">
-          <span class="font-label text-label-sm text-ink-muted">Recurring Keywords <span id="recurring-keywords-source" class="text-ink-muted"></span></span>
-          <div id="recurring-keywords" class="flex flex-wrap items-center gap-1.5" aria-label="Recurring Keywords"></div>
+          <span class="font-label text-label-sm text-ink-muted">Keywords <span id="recurring-keywords-source" class="text-ink-muted"></span></span>
+          <div id="recurring-keywords" class="flex flex-wrap items-center gap-1.5" aria-label="Keywords from this map's places"></div>
           <p id="smart-search-message" class="font-mono text-mono-sm text-ink-secondary" aria-live="polite"></p>
         </div>
         <textarea id="cypher-input" rows="3" aria-label="Cypher query input" class="ios-glass-input w-full px-3 py-2 font-mono text-mono-sm text-accent-cyan">MATCH (p:POI {map_id: $map_id})-[:SNAPPED_TO]->(j:Junction) RETURN p.name AS poi, p.category AS category, p.lat AS lat, p.lon AS lon, j.id AS junction</textarea>

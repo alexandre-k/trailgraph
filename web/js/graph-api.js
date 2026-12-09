@@ -608,6 +608,15 @@ function formatCellValue(cellValue) {
   return String(cellValue);
 }
 
+/** Empty and hide the results table (another map is opened: its rows would name that map's objects). */
+export function clearCypherResults() {
+  const container = $("cypher-results");
+  clearCypherHighlightLayer();
+  if (!container) return;
+  container.innerHTML = "";
+  container.classList.add("hidden");
+}
+
 export function renderCypherResults(resultJson, errorText = null, renderOptions = {}) {
   const container = $("cypher-results");
   clearCypherHighlightLayer();

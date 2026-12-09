@@ -322,12 +322,12 @@ export function buildPathFilterCypher(filter) {
   );
 }
 
-/** Cypher counting the active map's path edges per type / grade, for the Recurring Keywords. */
+/** Cypher counting the active map's path edges per type / grade, to check typed path filters against the map's own paths. */
 export const RECURRING_KEYWORDS_CYPHER =
   "MATCH (a:Junction {map_id: $map_id})-[r]->(b:Junction {map_id: $map_id}) WHERE type(r) <> 'NEAR' RETURN type(r) AS edge_type, r.kind AS kind, r.path_type AS path_type, r.difficulty AS difficulty, r.step_free AS step_free, count(r) AS total";
 
 /**
- * Recurring Keywords from one map's edge records (`{ type | edge_type, kind, path_type,
+ * Path keywords (typed path filters, not shown as chips) from one map's edge records (`{ type | edge_type, kind, path_type,
  * difficulty | grade, step_free, total? }`): the grades (lifts excluded) in that map's vocabulary,
  * path types and `step-free` (only when some paths are not step-free), most frequent first. Each
  * entry is `{ keyword, count }` plus what it stands for (`grade`, `pathType` or `stepFree`).
