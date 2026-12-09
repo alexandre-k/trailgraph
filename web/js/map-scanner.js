@@ -37,6 +37,7 @@ import { getBackendAssetUrl, getBackendBaseUrl, getVlmEndpoint, hasBackendTarget
 import { isNativeApp } from "./http-client.js";
 import { clearStandaloneMap, runStandaloneTranspose } from "./standalone-transpose.js";
 import { loadUprightPhoto } from "./image-orientation.js";
+import { buildExtraAnchorsPayload, clearExtraPins } from "./extra-pins.js";
 import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
 import {
   map,
@@ -59,11 +60,10 @@ let cachedOriginalSrc = null;
 let rotationRenderSeq = 0;
 
 function clearPhotoControlPins(notifyIfCleared) {
-  const hadPins = Boolean(
-    appState.photoPinPixels[0] || appState.photoPinPixels[1],
-  );
+  const hadPins = appState.photoPinPixels.some(Boolean);
   appState.photoPinPixels[0] = null;
   appState.photoPinPixels[1] = null;
+  clearExtraPins();
   ["photo-pin1-marker", "photo-pin2-marker"].forEach((id) => {
     const marker = $(id);
     if (marker) marker.classList.add("hidden");
@@ -283,6 +283,12 @@ export async function runMapScan() {
   const scalePixel = (pixel) =>
     pixel ? [pixel[0] * imageScale, pixel[1] * imageScale] : undefined;
 
+  const extraAnchors = buildExtraAnchorsPayload(scalePixel);
+  if (extraAnchors.error) {
+    setScanMessage(extraAnchors.error);
+    return;
+  }
+
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(img.naturalWidth * imageScale);
   canvas.height = Math.round(img.naturalHeight * imageScale);
@@ -305,6 +311,7 @@ export async function runMapScan() {
     anchor1_gps: anchorGps1,
     anchor2_px: scalePixel(appState.photoPinPixels[1]),
     anchor2_gps: anchorGps2,
+    extra_anchors: extraAnchors.anchors.length ? extraAnchors.anchors : undefined,
     goal: appState.preferredGoalKind || undefined,
     img_w: canvas.width,
     img_h: canvas.height,
@@ -345,6 +352,15 @@ export async function runMapScan() {
       ? (backendFailure && backendFailure.message) || "TrailGraph backend unreachable"
       : "no TrailGraph backend in this app build";
     if (hasBackendTarget()) console.error("[scan] backend scan unavailable:", backendReason);
+    if (isNativeApp() && extraAnchors.anchors.length) {
+      // Rectifying an oblique map from 3+ pins runs in the TrailGraph server (embedded in the app).
+      const message =
+        "Rectifying from " + (extraAnchors.anchors.length + 2) + " pins needs the TrailGraph server — " + backendReason;
+      setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
+      setStatusLine(message);
+      if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
+      return;
+    }
     if (isNativeApp()) {
       await runStandaloneScan(
         {

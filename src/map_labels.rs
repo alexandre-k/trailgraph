@@ -369,6 +369,50 @@ Return ONLY a single valid JSON object with exactly {row_count} entries in row o
     )
 }
 
+/// Prompt for strips of map pictograms: each row is named with one word of a fixed list.
+pub fn build_pictogram_prompt(row_count: usize) -> String {
+    format!(
+        r#"This image has {row_count} numbered rows separated by black lines. Each row shows one small map symbol (pictogram) cut out of a ski resort map, enlarged. The large red number at the left is the row number, not part of the symbol.
+
+Go through the rows one by one, from row 1 to row {row_count}. For each row, first describe in a few words what the symbol shows (for example "blue square with white WC", "orange square with fork and knife", "red cross on white", "orange square with letter P", "magenta square with question mark", "black square with white seated people"), then say what it stands for with exactly one of these words: toilet, restaurant, first_aid, parking, information, ticket, rental, nursery, shop, lift, ski_school, other. WC means toilet; a fork, knife or cup means restaurant; a red cross means first_aid; P means parking; only a question mark or the letter i means information; people sitting side by side, a chair or a cable means lift; a letter S means ski_school; a ticket means ticket. Use "other" when unsure. Never move a symbol from one row to another.
+
+Return ONLY a single valid JSON object with exactly {row_count} entries in row order:
+{{"rows": [{{"row": <row number>, "seen": "<what this row shows>", "text": "<one word from the list>", "name_en": "", "category": ""}}, ...]}}"#
+    )
+}
+
+/// Name each pictogram `boxes[i]` with one word of `build_pictogram_prompt`'s list (one request
+/// per strip of six). Fails only when no strip could be read at all.
+pub async fn read_pictograms(image: &RgbImage, boxes: &[LabelBox], options: &PlanOptions) -> Result<Vec<Option<String>>, String> {
+    let strips = build_label_strips(image, boxes);
+    let mut words = vec![None; boxes.len()];
+    let mut first_error = None;
+    let mut strips_read = 0usize;
+    for strip in &strips {
+        // One word per row: the alignment expects about eight characters.
+        let row_character_estimates = vec![8.0; strip.box_indices.len()];
+        let reply = match encode_png_data_url(&strip.image) {
+            Ok(data_url) => post_vlm_chat(&data_url, &build_pictogram_prompt(strip.box_indices.len()), options).await,
+            Err(error) => Err(error),
+        };
+        match reply.and_then(|text| parse_label_strip_reply(&text, &row_character_estimates)) {
+            Ok(readings) => {
+                strips_read += 1;
+                for (row, reading) in readings.into_iter().enumerate() {
+                    words[strip.box_indices[row]] = reading.map(|reading| reading.text);
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if strips_read == 0 && !strips.is_empty() {
+        return Err(first_error.unwrap_or_else(|| "every pictogram strip failed".to_string()));
+    }
+    Ok(words)
+}
+
 /// Read the text of each ski badge `boxes[i]` in `image` with the VLM (one request per strip
 /// of six). Fails only when no strip could be read at all.
 pub async fn read_ski_badges(image: &RgbImage, boxes: &[LabelBox], options: &PlanOptions) -> Result<Vec<Option<String>>, String> {

@@ -24,6 +24,15 @@ pub struct MergeParams {
     /// Maximum pixel gap between disconnected skeleton components to bridge during merge.
     #[serde(default = "default_max_component_gap_px")]
     pub max_component_gap_px: f64,
+    /// Turn every lift so it runs from the lower end of the image to the upper one (a lift's
+    /// bottom station is drawn below its top). Off for a rectified oblique map, whose lifts are
+    /// oriented in the source drawing before rectification turns it north-up.
+    #[serde(default = "default_orient_lifts_by_image_y")]
+    pub orient_lifts_by_image_y: bool,
+}
+
+fn default_orient_lifts_by_image_y() -> bool {
+    true
 }
 
 impl MergeParams {
@@ -34,6 +43,7 @@ impl MergeParams {
             existing_junction_snap_px: 6.0,
             merge_split_tolerance_px: 2.5,
             max_component_gap_px: (max_side * 0.045).clamp(24.0, 56.0),
+            orient_lifts_by_image_y: true,
         }
     }
 }
@@ -529,7 +539,7 @@ pub fn merge_graph(
         .map(|solved_edge| {
             let mut copy = solved_edge.clone();
             let (edge_type, _, _, _) = copy.style.to_wire_attributes(extraction_mode);
-            if edge_type == "LIFT_TO" && copy.edge.pts.len() >= 2 {
+            if params.orient_lifts_by_image_y && edge_type == "LIFT_TO" && copy.edge.pts.len() >= 2 {
                 let start_y = junctions[copy.edge.a as usize].pixel_coord[1];
                 let end_y = junctions[copy.edge.b as usize].pixel_coord[1];
                 if start_y < end_y {

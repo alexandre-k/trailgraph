@@ -287,8 +287,10 @@ fn rewrite_id(original_id: &str, source_map_id: &str, target_map_id: &str) -> St
 pub fn import_map_bundle_entry(
     database: &Database,
     entry: &JsonValue,
-    has_image: bool,
+    image_extension: Option<&str>,
 ) -> GraphResult<ImportedMapSummary> {
+    let has_image = image_extension.is_some();
+    let image_file = |map_id: &str| format!("maps/{map_id}.{}", image_extension.unwrap_or("jpg"));
     let map_properties = entry
         .get("map")
         .and_then(JsonValue::as_object)
@@ -352,7 +354,7 @@ pub fn import_map_bundle_entry(
         record_properties.insert("map_id".into(), json!(target_map_id));
         record_properties.insert(
             "image_path".into(),
-            json!(if has_image { format!("maps/{target_map_id}.jpg") } else { String::new() }),
+            json!(if has_image { image_file(&target_map_id) } else { String::new() }),
         );
         if renamed {
             record_properties.insert("name".into(), json!(format!("{incoming_name} (imported)")));
@@ -364,10 +366,10 @@ pub fn import_map_bundle_entry(
             .query_with_params(&format!("CREATE (:MapRecord {literal})"), record_params)
             .map_err(to_error_string)?;
         if has_image {
-            summary.image_path_to_write = Some(format!("maps/{target_map_id}.jpg"));
+            summary.image_path_to_write = Some(image_file(&target_map_id));
         }
     } else if has_image && existing.as_ref().is_some_and(|record| record.image_path.is_none()) {
-        let image_path = format!("maps/{target_map_id}.jpg");
+        let image_path = image_file(&target_map_id);
         let mut params = BTreeMap::new();
         params.insert("id".into(), str_param(&target_map_id));
         params.insert("image_path".into(), str_param(&image_path));
@@ -568,7 +570,7 @@ mod tests {
         assert!(export.entry["map"].get("image_path").is_none());
 
         let target = Database::open(":memory:").unwrap();
-        let summary = import_map_bundle_entry(&target, &export.entry, true).unwrap();
+        let summary = import_map_bundle_entry(&target, &export.entry, Some("jpg")).unwrap();
         assert_eq!(summary.map_id, "map-1");
         assert!(!summary.renamed && !summary.merged_into_existing);
         assert_eq!((summary.pois_added, summary.junctions_added, summary.relationships_added), (1, 2, 2));
@@ -595,7 +597,7 @@ mod tests {
             "properties": {"id": "poi-custom-1-abc", "name": "Remote Cafe", "lat": 36.7002, "lon": 137.8302, "scn": "map-1"}
         }));
 
-        let summary = import_map_bundle_entry(&database, &export, false).unwrap();
+        let summary = import_map_bundle_entry(&database, &export, None).unwrap();
         assert!(summary.merged_into_existing);
         assert_eq!(summary.nodes_kept, 3);
         assert_eq!(summary.pois_added, 1);
@@ -620,7 +622,7 @@ mod tests {
 
         let local = Database::open(":memory:").unwrap();
         seed_map(&local, "map-1", 1000, "Park");
-        let summary = import_map_bundle_entry(&local, &export, false).unwrap();
+        let summary = import_map_bundle_entry(&local, &export, None).unwrap();
         assert!(summary.renamed);
         assert_eq!(summary.map_id, "map-1-import-1");
         assert_eq!(summary.name, "Ski (imported)");

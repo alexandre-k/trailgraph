@@ -12,6 +12,7 @@ pub mod map_region;
 pub mod merge;
 pub mod park_paths;
 pub mod plan;
+pub mod rectify;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod ski_runs;
@@ -30,7 +31,7 @@ use merge::{merge_graph, MergeParams, MergedGraph};
 use map_region::{detect_map_region_rgb, MapRegion, MapRegionParams};
 use plan::{
     apply_vlm_stages, plan_map_with_fallback, resolve_fixture_plan, sanitize_plan_pois, vlm_disabled_outcome,
-    PlanOptions, PlanOutcome, PlanSource, PoiSanitizeReport, VlmPlan,
+    PlanOptions, PlanOutcome, PlanSource, PoiSanitizeReport, VlmPlan, VlmPoi,
 };
 pub use plan::VlmStages;
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,9 @@ pub struct ProcessMapRequest {
     pub max_processing_side: u32,
     /// VLM stages the caller allows (`use_vlm_pois` / `use_vlm_paths`).
     pub vlm_stages: VlmStages,
+    /// Pins beyond the two anchors (pixels in the client image, like the anchors). With both
+    /// anchors placed, three or more pins in all rectify an oblique map (`rectify`).
+    pub extra_anchors: Vec<rectify::ControlPoint>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,7 +79,25 @@ pub struct ProcessedMap {
     pub bridges_added: usize,
     pub bridged_length_px: f32,
     pub component_count: usize,
-    pub work_jpeg_bytes: Vec<u8>,
+    /// The stored map image: the work image as JPEG, or for a rectified map the north-up
+    /// rectified image as PNG (transparent where the photo does not reach).
+    pub work_image_bytes: Vec<u8>,
+    /// File extension of `work_image_bytes`: `jpg` or `png`.
+    pub work_image_extension: String,
+    /// Set when three or more pins rectified an oblique map.
+    pub rectification: Option<rectify::RectificationSummary>,
+}
+
+/// Longest side of a rectified map image: 1.5 × the work image, within these bounds.
+const RECTIFIED_MIN_SIDE: usize = 1024;
+const RECTIFIED_MAX_SIDE: usize = 2048;
+
+fn encode_png_bytes(rgba_image: &image::RgbaImage) -> Result<Vec<u8>, String> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    rgba_image
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .map_err(|error| format!("encode png: {error}"))?;
+    Ok(buffer.into_inner())
 }
 
 pub fn decode_base64_payload(input: &str) -> Result<Vec<u8>, String> {
@@ -96,6 +118,15 @@ fn encode_jpeg_bytes(dynamic_image: &DynamicImage) -> Result<Vec<u8>, String> {
         .write_to(&mut buffer, image::ImageFormat::Jpeg)
         .map_err(|error| format!("encode jpeg: {error}"))?;
     Ok(buffer.into_inner())
+}
+
+/// Stored map images are JPEG, or PNG for rectified maps: the format from the file's magic bytes.
+pub fn stored_image_format(image_bytes: &[u8]) -> (&'static str, &'static str) {
+    if image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ("png", "image/png")
+    } else {
+        ("jpg", "image/jpeg")
+    }
 }
 
 /// Resize `dynamic_image` so its longest side does not exceed `max_side`, encode as
@@ -390,7 +421,6 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         vlm_stages: request.vlm_stages,
     };
     let poi_planning = plan_map_pois(&rgb_image, &decoded_image, &plan_options).await;
-    drop(decoded_image);
     let mut plan_outcome = poi_planning.outcome;
 
     let requested_mode = plan_outcome
@@ -439,7 +469,38 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         (anchor2_work_px[0], anchor2_work_px[1]),
         anchor2_gps,
     )?;
-    let bounds = transform.image_bounds(work_width as f64, work_height as f64);
+
+    // Three or more pins: rectify the (oblique) map instead of using the two-pin similarity.
+    let rectification = if request.extra_anchors.is_empty() {
+        None
+    } else {
+        let (Some(_), Some(_)) = (request.anchor1_px, request.anchor2_px.zip(request.anchor2_gps)) else {
+            return Err("extra pins need both anchors placed on the photo with their GPS positions".to_string());
+        };
+        let mut control_points = vec![
+            rectify::ControlPoint { pixel: anchor1_work_px, gps: [anchor1_gps.0, anchor1_gps.1] },
+            rectify::ControlPoint { pixel: anchor2_work_px, gps: [anchor2_gps.0, anchor2_gps.1] },
+        ];
+        control_points.extend(request.extra_anchors.iter().map(|pin| rectify::ControlPoint {
+            pixel: [pin.pixel[0] * scale_x, pin.pixel[1] * scale_y],
+            gps: pin.gps,
+        }));
+        let output_side = ((work_width.max(work_height) as f64 * 1.5).round() as usize).clamp(RECTIFIED_MIN_SIDE, RECTIFIED_MAX_SIDE);
+        let fitted = rectify::Rectification::fit(&control_points, work_width, work_height, output_side)
+            .map_err(|error| format!("rectification: {error}"))?;
+        eprintln!(
+            "[rectify] {} pins: {} model, base RMS {:.1} px, {}x{} at {:.2} m/px",
+            fitted.summary.control_points,
+            fitted.summary.model,
+            fitted.summary.base_rms_px,
+            fitted.width,
+            fitted.height,
+            fitted.meters_per_pixel
+        );
+        Some(fitted)
+    };
+    let rectified_image = rectification.as_ref().map(|rectification| rectification.render(&decoded_image.to_rgb8()));
+    drop(decoded_image);
 
     // Run classical evidence + trace + style + solve on a blocking worker thread.
     let map_bbox = plan_outcome.plan.map_bbox;
@@ -478,18 +539,53 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         });
         let styles = style::classify(&traced, &evidence, active_legend.as_ref());
         let solved: SolvedGraph = solve(&traced, &styles, &evidence, &SolveParams::for_evidence(&evidence));
-        let ski_badges = evidence.ski_runs.map(|runs| runs.badges).unwrap_or_default();
-        (solved, evidence.resolved_mode, ski_badges, rgb_image)
+        let (ski_badges, ski_icons, ski_label_mask) = evidence
+            .ski_runs
+            .map(|runs| (runs.badges, runs.icons, runs.label_mask))
+            .unwrap_or_default();
+        (solved, evidence.resolved_mode, ski_badges, ski_icons, ski_label_mask, rgb_image)
     })
     .await
     .map_err(|error| format!("CV pipeline task failed: {error}"))?;
 
-    let (solved, resolved_mode, ski_badges, rgb_image) = solved_and_mode;
+    let (solved, resolved_mode, ski_badges, ski_icons, ski_label_mask, rgb_image) = solved_and_mode;
+    if !ski_icons.is_empty() {
+        add_ski_icon_pois(&mut plan_outcome, &ski_icons, &ski_label_mask, &rgb_image, &plan_options).await;
+    }
     if !ski_badges.is_empty() {
         add_ski_badge_pois(&mut plan_outcome, &ski_badges, &rgb_image, &plan_options).await;
     }
     drop(rgb_image);
-    let mut merge_params = MergeParams::for_image_dimensions(work_width, work_height);
+
+    // A rectified map is stored, drawn and routed in its north-up rectified pixels.
+    let (solved, transform, stored_width, stored_height, work_image_bytes, work_image_extension) =
+        match (rectification.as_ref(), rectified_image) {
+            (Some(rectification), Some(rectified_image)) => {
+                let rectified = rectify::rectify_extraction(&solved, &mut plan_outcome.plan, resolved_mode, rectification);
+                plan_outcome.detail.push_str(&format!(
+                    "; rectified from {} pins ({}, {:.2} m/px)",
+                    rectification.summary.control_points, rectification.summary.model, rectification.meters_per_pixel
+                ));
+                if rectified.dropped_edges > 0 || rectified.dropped_pois > 0 {
+                    plan_outcome.detail.push_str(&format!(
+                        ", {} paths and {} POIs outside the pinned area left out",
+                        rectified.dropped_edges, rectified.dropped_pois
+                    ));
+                }
+                (
+                    rectified.solved,
+                    rectification.transform(),
+                    rectification.width,
+                    rectification.height,
+                    encode_png_bytes(&rectified_image)?,
+                    "png".to_string(),
+                )
+            }
+            _ => (solved, transform, work_width, work_height, work_jpeg_bytes, "jpg".to_string()),
+        };
+    let bounds = transform.image_bounds(stored_width as f64, stored_height as f64);
+    let mut merge_params = MergeParams::for_image_dimensions(stored_width, stored_height);
+    merge_params.orient_lifts_by_image_y = rectification.is_none();
     if let Some(custom_snap) = request.snap_threshold_px.filter(|val| *val > 0.0) {
         merge_params.snap_threshold_px = custom_snap;
     }
@@ -522,8 +618,8 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         map_id: request.map_id,
         name: request.name,
         map_type: resolved_map_type,
-        work_width,
-        work_height,
+        work_width: stored_width,
+        work_height: stored_height,
         bounds,
         transform,
         plan_outcome,
@@ -531,8 +627,94 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         bridges_added: solved.bridges_added,
         bridged_length_px: solved.bridged_length_px,
         component_count: solved.component_count,
-        work_jpeg_bytes,
+        work_image_bytes,
+        work_image_extension,
+        rectification: rectification.map(|rectification| rectification.summary),
     })
+}
+
+/// Whole-image VLM POIs on a ski map with at least this many pictograms must sit near a
+/// pictogram or a printed label: small VLMs invent places on panorama paintings.
+const ICON_MAP_MIN_ICONS: usize = 3;
+
+/// Facility POIs for the ski map's pictograms (WC, restaurant, first aid, parking, …), named
+/// by the VLM through label strips. Whole-image VLM POIs on a pictogram are replaced by it, and
+/// on a map with `ICON_MAP_MIN_ICONS` pictograms those far (2.5 % of the side) from any
+/// pictogram or printed label are dropped. Without a live VLM no pictogram POI is added (an
+/// unnamed symbol is no place).
+async fn add_ski_icon_pois(
+    plan_outcome: &mut PlanOutcome,
+    icons: &[ski_runs::SkiIcon],
+    label_mask: &[bool],
+    work_image: &image::RgbImage,
+    plan_options: &PlanOptions,
+) {
+    let (width, height) = (work_image.width() as usize, work_image.height() as usize);
+    let can_read = plan_outcome.status == PlanSource::Live && plan_options.vlm_stages.pois;
+    if !can_read {
+        plan_outcome
+            .detail
+            .push_str(&format!("; {} map pictograms found, not named without the VLM", icons.len()));
+        return;
+    }
+    let boxes: Vec<map_labels::LabelBox> = icons.iter().map(ski_runs::SkiIcon::label_box).collect();
+    let readings = match map_labels::read_pictograms(work_image, &boxes, plan_options).await {
+        Ok(readings) => readings,
+        Err(error) => {
+            plan_outcome.detail.push_str(&format!("; map pictograms not read: {error}"));
+            return;
+        }
+    };
+    let pois = ski_runs::icon_pois(icons, &readings, width, height);
+    let longer_side = width.max(height) as f32;
+    let near_label_radius = (longer_side * 0.025) as i64;
+    let uv_pois = plan::normalize_poi_coords_to_uv(&plan_outcome.plan.pois, width as f64, height as f64);
+    let before = uv_pois.len();
+    let kept: Vec<VlmPoi> = uv_pois
+        .into_iter()
+        .filter(|poi| {
+            let (x, y) = ((poi.x * width as f64) as f32, (poi.y * height as f64) as f32);
+            let on_icon = icons.iter().any(|icon| {
+                let [center_x, center_y] = icon.center();
+                (x - center_x).hypot(y - center_y) <= span_of_icon(icon) * 1.2
+            });
+            if on_icon {
+                return false;
+            }
+            if icons.len() < ICON_MAP_MIN_ICONS {
+                return true;
+            }
+            let near_icon = icons.iter().any(|icon| {
+                let [center_x, center_y] = icon.center();
+                (x - center_x).hypot(y - center_y) <= longer_side * 0.025
+            });
+            let (pixel_x, pixel_y) = (x as i64, y as i64);
+            let near_label = (-near_label_radius..=near_label_radius).step_by(2).any(|offset_y| {
+                (-near_label_radius..=near_label_radius).step_by(2).any(|offset_x| {
+                    let (sample_x, sample_y) = (pixel_x + offset_x, pixel_y + offset_y);
+                    sample_x >= 0
+                        && sample_y >= 0
+                        && (sample_x as usize) < width
+                        && (sample_y as usize) < height
+                        && label_mask[sample_y as usize * width + sample_x as usize]
+                })
+            });
+            near_icon || near_label
+        })
+        .collect();
+    let dropped = before - kept.len();
+    plan_outcome.plan.pois = kept;
+    plan_outcome.detail.push_str(&format!(
+        "; named {} of {} map pictograms{}",
+        pois.len(),
+        icons.len(),
+        if dropped > 0 { format!(", {dropped} VLM POIs on or away from them dropped") } else { String::new() }
+    ));
+    plan_outcome.plan.pois.extend(pois);
+}
+
+fn span_of_icon(icon: &ski_runs::SkiIcon) -> f32 {
+    (icon.bounds[2] - icon.bounds[0]).max(icon.bounds[3] - icon.bounds[1]) as f32
 }
 
 /// Add a POI for every ski badge (course numbers and lift stations), replacing whole-image
@@ -608,6 +790,8 @@ pub async fn reextract_map_network(
         // The empty fixture plan stands in for the VLM, so no request is made; ALL keeps
         // its stored map type steering the extractor.
         vlm_stages: VlmStages::ALL,
+        // A rectified map's stored image is already north-up under its stored transform.
+        extra_anchors: Vec::new(),
     })
     .await
 }

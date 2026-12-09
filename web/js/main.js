@@ -93,6 +93,13 @@ import {
   stopGpsTelemetry,
 } from "./gps-telemetry.js";
 import { initMapCompass } from "./map-compass.js";
+import {
+  addExtraPin,
+  clearExtraPins,
+  FIRST_EXTRA_PIN,
+  photoPinMarker,
+  renderExtraPins,
+} from "./extra-pins.js";
 import { clearStandaloneMap } from "./standalone-transpose.js";
 import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
 import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
@@ -1028,17 +1035,60 @@ function wireCalibration() {
       );
       if (!pixels) return;
       appState.photoPinPixels[pin - 1] = pixels;
-      const pos = imagePixelsToViewportPercent($("photo-viewport"), img, pixels);
-      const marker = $(pin === 1 ? "photo-pin1-marker" : "photo-pin2-marker");
-      if (marker && pos) {
-        marker.style.left = pos.left + "%";
-        marker.style.top = pos.top + "%";
-        marker.classList.remove("hidden");
-      }
+      refreshPinMarkers();
       updatePinSummaries();
+      if (pin >= FIRST_EXTRA_PIN) {
+        setPhotoActivePin(pin);
+        renderExtraPinCards();
+        return;
+      }
       const other = pin === 1 ? 2 : 1;
       if (!appState.photoPinPixels[other - 1]) setPhotoActivePin(other);
       else setPhotoActivePin(pin);
+    };
+
+  // Place (or hide) the photo marker of every pin from its stored pixel.
+  function refreshPinMarkers() {
+    const img = $("calib-photo-img");
+    appState.photoPinPixels.forEach((pixels, index) => {
+      const marker = photoPinMarker(index + 1);
+      if (!marker) return;
+      const pos = pixels && img ? imagePixelsToViewportPercent($("photo-viewport"), img, pixels) : null;
+      if (pos) {
+        marker.style.left = pos.left + "%";
+        marker.style.top = pos.top + "%";
+        marker.classList.remove("hidden");
+      } else {
+        marker.classList.add("hidden");
+      }
+    });
+  }
+
+  function renderExtraPinCards() {
+    renderExtraPins({
+      onSelect: (pin) => {
+        selectPinForPhotoEdit(pin);
+        renderExtraPinCards();
+      },
+      onChange: () => {
+        if (appState.activePhotoPin > appState.photoPinPixels.length) setPhotoActivePin(1);
+        refreshPinMarkers();
+        updatePinSummaries();
+        renderExtraPinCards();
+      },
+    });
+  }
+
+  const addPinButton = $("btn-add-pin");
+  if (addPinButton)
+    addPinButton.onclick = () => {
+      const pin = addExtraPin();
+      if (!pin) {
+        setStatusLine("At most 12 pins");
+        return;
+      }
+      setPhotoActivePin(pin);
+      renderExtraPinCards();
     };
 
   function selectPinForPhotoEdit(pin) {
@@ -1158,6 +1208,7 @@ function wireCalibration() {
       appState.photoPinPixels[0] = null;
       appState.photoPinPixels[1] = null;
       appState.pinGps[1] = null;
+      clearExtraPins();
       ["photo-pin1-marker", "photo-pin2-marker"].forEach((id) => {
         const m = $(id);
         if (m) m.classList.add("hidden");

@@ -429,7 +429,7 @@ async fn get_map_image_handler(
     let disk_path = app_state.data_dir.join(&relative_path);
     match tokio::fs::read(&disk_path).await {
         Ok(bytes) => Response::builder()
-            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CONTENT_TYPE, crate::stored_image_format(&bytes).1)
             .header(header::CACHE_CONTROL, "public, max-age=3600")
             .body(Body::from(bytes))
             .unwrap(),
@@ -444,7 +444,7 @@ struct ExportQuery {
 }
 
 /// `GET /api/maps/{id}/export`: a one-map share bundle with the `:MapRecord`, every scoped
-/// node and relationship, and (unless `?image=false`) the stored JPEG as base64.
+/// node and relationship, and (unless `?image=false`) the stored image (JPEG, or PNG for a rectified map) as base64.
 async fn export_map_handler(
     State(app_state): State<AppState>,
     AxumPath(map_id): AxumPath<String>,
@@ -471,7 +471,7 @@ async fn export_map_handler(
     let image_value = match export.image_path.filter(|path| include_image && !path.contains("..")) {
         Some(relative_path) => match tokio::fs::read(app_state.data_dir.join(&relative_path)).await {
             Ok(bytes) => json!({
-                "mime": "image/jpeg",
+                "mime": crate::stored_image_format(&bytes).1,
                 "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
             }),
             Err(_) => JsonValue::Null,
@@ -523,10 +523,10 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
     let mut failures = Vec::new();
     for entry in entries {
         let image_bytes = decode_bundle_image(&entry);
-        let has_image = image_bytes.is_some();
+        let image_extension = image_bytes.as_deref().map(|bytes| crate::stored_image_format(bytes).0);
         let database = app_state.database.clone();
         let import_result =
-            tokio::task::spawn_blocking(move || graph::import_map_bundle_entry(&database, &entry, has_image))
+            tokio::task::spawn_blocking(move || graph::import_map_bundle_entry(&database, &entry, image_extension))
                 .await;
         let summary = match import_result {
             Ok(Ok(summary)) => summary,
@@ -962,6 +962,31 @@ struct CreateMapJsonBody {
     img_h: Option<f64>,
     use_vlm_pois: Option<bool>,
     use_vlm_paths: Option<bool>,
+    /// Pins 3, 4, …: `[{"px": [x, y], "gps": [lat, lon]}, …]` in the same pixel space as the
+    /// anchors. Three or more pins in all rectify an oblique map.
+    #[serde(default)]
+    extra_anchors: Vec<ExtraAnchorBody>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct ExtraAnchorBody {
+    px: [f64; 2],
+    gps: [f64; 2],
+}
+
+impl From<ExtraAnchorBody> for crate::rectify::ControlPoint {
+    fn from(pin: ExtraAnchorBody) -> Self {
+        crate::rectify::ControlPoint { pixel: pin.px, gps: pin.gps }
+    }
+}
+
+fn parse_extra_anchors(text: &str) -> Result<Vec<crate::rectify::ControlPoint>, String> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let pins: Vec<ExtraAnchorBody> =
+        serde_json::from_str(text).map_err(|error| format!("extra_anchors must be a JSON list of {{px, gps}}: {error}"))?;
+    Ok(pins.into_iter().map(Into::into).collect())
 }
 
 fn parse_pair_f64(text: &str) -> Result<[f64; 2], String> {
@@ -1021,6 +1046,7 @@ struct ParsedUploadPayload {
     client_image_width: Option<f64>,
     client_image_height: Option<f64>,
     vlm_stages: crate::VlmStages,
+    extra_anchors: Vec<crate::rectify::ControlPoint>,
 }
 
 /// Parse a multipart boolean flag (`true`/`false`, `1`/`0`, `on`/`off`, `yes`/`no`).
@@ -1065,6 +1091,7 @@ async fn parse_upload_request(
         let mut client_image_height: Option<f64> = None;
         let mut use_vlm_pois: Option<bool> = None;
         let mut use_vlm_paths: Option<bool> = None;
+        let mut extra_anchors = Vec::new();
 
         while let Some(field) = multipart
             .next_field()
@@ -1119,6 +1146,10 @@ async fn parse_upload_request(
                 }
                 "use_vlm_paths" => {
                     use_vlm_paths = parse_flag(&field.text().await.unwrap_or_default());
+                }
+                "extra_anchors" => {
+                    let text = field.text().await.unwrap_or_default();
+                    extra_anchors = parse_extra_anchors(&text).map_err(|err| error_response(StatusCode::BAD_REQUEST, err))?;
                 }
                 "name" => {
                     let text = field.text().await.unwrap_or_default();
@@ -1192,6 +1223,7 @@ async fn parse_upload_request(
             client_image_width,
             client_image_height,
             vlm_stages: crate::VlmStages::from_flags(use_vlm_pois, use_vlm_paths),
+            extra_anchors,
         });
     }
 
@@ -1236,6 +1268,7 @@ async fn parse_upload_request(
         client_image_width: json_body.img_w,
         client_image_height: json_body.img_h,
         vlm_stages: crate::VlmStages::from_flags(json_body.use_vlm_pois, json_body.use_vlm_paths),
+        extra_anchors: json_body.extra_anchors.into_iter().map(Into::into).collect(),
     })
 }
 
@@ -1328,6 +1361,7 @@ async fn handle_map_ingest(
         client_image_height: payload.client_image_height,
         max_processing_side: 1280,
         vlm_stages,
+        extra_anchors: payload.extra_anchors,
     })
     .await
     {
@@ -1338,9 +1372,9 @@ async fn handle_map_ingest(
         }
     };
 
-    let image_rel_path = format!("maps/{}.jpg", processed.map_id);
+    let image_rel_path = format!("maps/{}.{}", processed.map_id, processed.work_image_extension);
     let image_disk_path = app_state.data_dir.join(&image_rel_path);
-    if let Err(error) = tokio::fs::write(&image_disk_path, &processed.work_jpeg_bytes).await {
+    if let Err(error) = tokio::fs::write(&image_disk_path, &processed.work_image_bytes).await {
         refund_if_charged(&app_state, charged_credit);
         return error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1477,6 +1511,7 @@ async fn handle_map_ingest(
         "image_url": image_url,
         "bounds": processed.bounds,
         "transform": processed.transform,
+        "rectification": processed.rectification,
         "credits_left": credits_left,
         "landmarks": poi_count,
         "junctions": junction_count,

@@ -4,6 +4,7 @@
 
 import { $, appState } from "./state.js";
 import { setUserPosition } from "./map-view.js";
+import { completePinCount, FIRST_EXTRA_PIN } from "./extra-pins.js";
 import {
   parseCoordinateText,
   centerCrosshairToImagePixels,
@@ -213,12 +214,14 @@ export function initCrosshairViewer(opts) {
 export function updateCalibrationStatus() {
   const has1 = !!(appState.photoPinPixels[0] && appState.pinGps[0]);
   const has2 = !!(appState.photoPinPixels[1] && appState.pinGps[1]);
-  const count = (has1 ? 1 : 0) + (has2 ? 1 : 0);
+  const count = completePinCount();
   const el = $("calibration-status");
   if (el) {
-    el.textContent = count + " / 2 Pins Ready";
+    // Two pins: similarity (map drawn from above). Three or more: the backend rectifies.
+    el.textContent =
+      count > 2 ? count + " Pins · Rectify" : count + " / 2 Pins Ready";
     el.className =
-      count === 2
+      has1 && has2
         ? "font-mono text-mono-sm text-gps-emerald"
         : "font-mono text-mono-sm text-ink-muted";
   }
@@ -273,36 +276,34 @@ export function updatePinSummaries() {
   updateCalibrationStatus();
 }
 
+/** Accent colour name of a pin: orange (1), cyan (2), amber (3+). */
+function pinAccent(pin) {
+  if (pin === 1) return "route-orange";
+  if (pin === 2) return "accent-cyan";
+  return "amber-300";
+}
+
 export function setPhotoActivePin(pin) {
   appState.activePhotoPin = pin;
-  const isPin1 = pin === 1;
+  const accent = pinAccent(pin);
   const dot = $("photo-step-dot");
-  if (dot)
-    dot.className =
-      "w-2 h-2 rounded-full shrink-0 " +
-      (isPin1 ? "bg-route-orange" : "bg-accent-cyan");
+  if (dot) dot.className = "w-2 h-2 rounded-full shrink-0 bg-" + accent;
   const text = $("photo-step-text");
-  if (text)
-    text.textContent = isPin1
-      ? "Active: Pin 1 — pan photo under crosshair"
-      : "Active: Pin 2 — pan photo under crosshair";
+  if (text) text.textContent = "Active: Pin " + pin + " — pan photo under crosshair";
   const label = $("btn-set-photo-label");
-  if (label) label.textContent = isPin1 ? "Set Pin 1 Here" : "Set Pin 2 Here";
+  if (label) label.textContent = "Set Pin " + pin + " Here";
   const btn = $("btn-set-photo-pin");
   if (btn) {
-    btn.className = isPin1
-      ? "ios-glass-btn w-full min-h-11 px-3 py-2 border-route-orange/70 font-label text-label-lg"
-      : "ios-glass-btn w-full min-h-11 px-3 py-2 border-accent-cyan/70 font-label text-label-lg";
+    btn.className =
+      "ios-glass-btn w-full min-h-11 px-3 py-2 border-" + accent + "/70 font-label text-label-lg";
   }
   const icon = btn && btn.querySelector(".material-symbols-outlined");
-  if (icon)
-    icon.className =
-      "material-symbols-outlined text-[16px] " +
-      (isPin1 ? "text-route-orange" : "text-accent-cyan");
+  if (icon) icon.className = "material-symbols-outlined text-[16px] text-" + accent;
   const loupe = $("photo-loupe");
   if (loupe) {
-    loupe.classList.toggle("border-route-orange", isPin1);
-    loupe.classList.toggle("border-accent-cyan", !isPin1);
+    loupe.classList.toggle("border-route-orange", pin === 1);
+    loupe.classList.toggle("border-accent-cyan", pin === 2);
+    loupe.classList.toggle("border-amber-300", pin >= FIRST_EXTRA_PIN);
   }
   updatePinSummaries();
 }
