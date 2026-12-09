@@ -17,9 +17,6 @@ TrailGraph integrates five mathematical layers to reconstruct navigable geospati
 5. **POI Edge-Splitting Merge & RelateDB Graph Routing (`src/plan.rs`, `src/merge.rs`, `src/graph/`)**:
    Queries an OpenAI-compatible VLM (`VLM_URL`) or JSON fixture/offline fallback for semantic POIs (`plan_map_with_fallback`), projects each POI orthogonally onto the nearest polyline segment (`merge_graph`), coalesces nearby projections into split `:Junction` nodes while subdividing edges into distance-preserving sub-edges, attaches `:POI` vertices via `-[:SNAPPED_TO]->`, persists everything into RelateDB (`persist_merged_graph`), and answers both declarative Cypher `shortestPath` (`execute_map_cypher`) and distance-weighted Dijkstra (`route_with_options`) queries.
 
-## Level-Targeted Mathematical Guides
+## The TrailGraph Guide
 
-- [Math for 10-Year-Olds](docs/MATH_FOR_10YO.md) — Everyday analogies and ASCII diagrams.
-- [Math for Undergraduates](docs/MATH_FOR_UNDERGRAD.md) — Formal linear algebra, differential geometry, colorimetry, chamfer EDT, and graph theory.
-- [Math for Developers](docs/MATH_FOR_DEVELOPERS.md) — Algorithmic complexity, floating-point stability guards, data structures, and RelateDB Cypher schema.
-- Legacy focused notes: [docs/transposition-math.md](docs/transposition-math.md) and [docs/skeleton.md](docs/skeleton.md).
+All of the above, derived in full with worked examples, proofs, figures and an annotated bibliography, is in one document: [docs/TRAILGRAPH_GUIDE.md](docs/TRAILGRAPH_GUIDE.md). It reads at three levels through its callouts (*The Big Picture* for everyone, *Under the Hood* for developers, *The Math Room* for undergraduates) and replaces the earlier tiered notes (`MATH_FOR_10YO.md`, `MATH_FOR_UNDERGRAD.md`, `MATH_FOR_DEVELOPERS.md`, `transposition-math.md`, `skeleton.md`); the retired seed-driven extractor of `skeleton.md` is kept in its History chapter.
