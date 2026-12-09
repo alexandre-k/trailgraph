@@ -15,8 +15,7 @@ import {
 } from "./state.js";
 import {
   getLastBackendFailure,
-  postJson,
-  VLM_REQUEST_TIMEOUT_MS,
+  postMapScan,
   loadRoute,
   refreshCredits,
   clearCypherHighlightLayer,
@@ -325,7 +324,7 @@ export async function runMapScan() {
   if ($("transpose-label")) $("transpose-label").textContent = callsVlm ? "Scanning…" : "Transposing…";
   setScanMessage(
     callsVlm
-      ? "scanning… " + stageNote + " · may take up to " + Math.round(VLM_REQUEST_TIMEOUT_MS / 60000) + " min"
+      ? "scanning… " + stageNote + " · a few minutes on a phone"
       : "transposing from calibration anchors · no VLM calls",
   );
   const startedAt = Date.now();
@@ -341,7 +340,8 @@ export async function runMapScan() {
   let scanResponse = null;
   try {
     if (hasBackendTarget()) {
-      scanResponse = await postJson("/api/maps", scanPayload, VLM_REQUEST_TIMEOUT_MS);
+      // A background job on the server: no fixed wait to run out, however long the phone takes.
+      scanResponse = await postMapScan(scanPayload);
     }
   } finally {
     clearInterval(progressTimer);

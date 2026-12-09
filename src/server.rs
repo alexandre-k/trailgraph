@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static MAP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -45,6 +45,28 @@ pub struct AppState {
     pub credits: Arc<Mutex<i64>>,
     pub data_dir: PathBuf,
     pub static_dir: PathBuf,
+    /// Scans running in the background (`Prefer: respond-async`), by job id.
+    map_jobs: Arc<Mutex<HashMap<String, MapJob>>>,
+}
+
+/// Largest upload (multipart or JSON with a base64 photo) a scan accepts.
+const UPLOAD_BODY_LIMIT_BYTES: usize = 40 * 1024 * 1024;
+/// How long a finished background scan waits for its client to collect the result.
+const FINISHED_MAP_JOB_RETENTION: Duration = Duration::from_secs(60 * 60);
+
+/// A scan started with `Prefer: respond-async`. A phone takes minutes for a ski board (CV plus a
+/// VLM request per strip of labels, pictograms and run badges), longer than any HTTP client should
+/// hold one request open, so the client polls `GET /api/maps/jobs/{job_id}` instead.
+struct MapJob {
+    started: Instant,
+    finished: Option<FinishedMapJob>,
+}
+
+/// What the synchronous call would have answered: its HTTP status and JSON body.
+struct FinishedMapJob {
+    at: Instant,
+    http_status: u16,
+    body: JsonValue,
 }
 
 impl AppState {
@@ -76,6 +98,7 @@ impl AppState {
             credits: Arc::new(Mutex::new(credits)),
             data_dir,
             static_dir,
+            map_jobs: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -103,6 +126,7 @@ pub fn build_router(app_state: AppState) -> Router {
             "/api/maps/{id}",
             get(get_map_handler).delete(delete_map_handler),
         )
+        .route("/api/maps/jobs/{job_id}", get(map_job_handler))
         .route(
             "/api/maps/import",
             post(import_maps_handler).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
@@ -119,7 +143,7 @@ pub fn build_router(app_state: AppState) -> Router {
         .route("/health", get(|| async { "ok" }))
         .fallback(static_file_handler)
         .layer(middleware::from_fn(cors_middleware))
-        .layer(DefaultBodyLimit::max(40 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(UPLOAD_BODY_LIMIT_BYTES))
         .with_state(app_state)
 }
 
@@ -183,7 +207,7 @@ fn apply_cors(headers: &mut HeaderMap, origin: Option<&str>) {
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("content-type, authorization"),
+        HeaderValue::from_static("content-type, authorization, prefer"),
     );
     headers.insert(
         header::ACCESS_CONTROL_MAX_AGE,
@@ -1694,9 +1718,117 @@ async fn handle_map_ingest(
 }
 
 async fn create_map_handler(State(app_state): State<AppState>, request: Request<Body>) -> Response {
+    if prefers_async_response(request.headers()) {
+        return start_map_job(app_state, request, false).await;
+    }
     handle_map_ingest(app_state, request, false).await
 }
 
 async fn scan_map_handler(State(app_state): State<AppState>, request: Request<Body>) -> Response {
+    if prefers_async_response(request.headers()) {
+        return start_map_job(app_state, request, true).await;
+    }
     handle_map_ingest(app_state, request, true).await
+}
+
+/// `Prefer: respond-async` (RFC 7240): the client wants `202 Accepted` and a job to poll.
+fn prefers_async_response(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("prefer")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|preference| preference.trim().eq_ignore_ascii_case("respond-async"))
+}
+
+fn next_map_job_id() -> String {
+    format!("job-{}", next_map_id().trim_start_matches("map-"))
+}
+
+/// Read the whole upload, answer `202 Accepted` with the job's status URL, and run the scan
+/// (`handle_map_ingest`, unchanged) in the background.
+async fn start_map_job(app_state: AppState, request: Request<Body>, legacy_scan_response: bool) -> Response {
+    let (parts, body) = request.into_parts();
+    let body_bytes = match axum::body::to_bytes(body, UPLOAD_BODY_LIMIT_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("read upload (at most {} MiB): {error}", UPLOAD_BODY_LIMIT_BYTES / (1024 * 1024)),
+            );
+        }
+    };
+    let job_id = next_map_job_id();
+    {
+        let mut map_jobs = app_state.map_jobs.lock().unwrap();
+        map_jobs.retain(|_, job| {
+            job.finished
+                .as_ref()
+                .is_none_or(|finished| finished.at.elapsed() < FINISHED_MAP_JOB_RETENTION)
+        });
+        map_jobs.insert(job_id.clone(), MapJob { started: Instant::now(), finished: None });
+    }
+    eprintln!("[scan] {job_id}: started in the background");
+    let job_state = app_state.clone();
+    let finished_job_id = job_id.clone();
+    tokio::spawn(async move {
+        let scan_state = job_state.clone();
+        let scan_request = Request::from_parts(parts, Body::from(body_bytes));
+        // A panic in the scan still finishes the job, so its client stops polling.
+        let (http_status, body) =
+            match tokio::spawn(handle_map_ingest(scan_state, scan_request, legacy_scan_response)).await {
+                Ok(response) => {
+                    let http_status = response.status().as_u16();
+                    let body = match axum::body::to_bytes(response.into_body(), usize::MAX).await {
+                        Ok(bytes) => serde_json::from_slice(&bytes)
+                            .unwrap_or_else(|_| json!({ "error": String::from_utf8_lossy(&bytes).to_string() })),
+                        Err(error) => json!({ "error": format!("read scan result: {error}") }),
+                    };
+                    (http_status, body)
+                }
+                Err(join_error) => (500, json!({ "error": format!("scan task failed: {join_error}") })),
+            };
+        let mut map_jobs = job_state.map_jobs.lock().unwrap();
+        if let Some(job) = map_jobs.get_mut(&finished_job_id) {
+            eprintln!(
+                "[scan] {finished_job_id}: finished with HTTP {http_status} after {:.1} s",
+                job.started.elapsed().as_secs_f64()
+            );
+            job.finished = Some(FinishedMapJob { at: Instant::now(), http_status, body });
+        }
+    });
+    let status_url = format!("/api/maps/jobs/{job_id}");
+    let mut response = (
+        StatusCode::ACCEPTED,
+        Json(json!({ "job_id": job_id, "status": "running", "status_url": status_url })),
+    )
+        .into_response();
+    if let Ok(location) = HeaderValue::from_str(&status_url) {
+        response.headers_mut().insert(header::LOCATION, location);
+    }
+    response
+}
+
+/// `GET /api/maps/jobs/{job_id}`: `running` with the time spent so far, or `done` with the HTTP
+/// status and JSON body the synchronous call would have answered (`http_status`, `result`).
+async fn map_job_handler(State(app_state): State<AppState>, AxumPath(job_id): AxumPath<String>) -> Response {
+    let map_jobs = app_state.map_jobs.lock().unwrap();
+    let Some(job) = map_jobs.get(&job_id) else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "no such scan job: the server restarted since it began, or it finished over an hour ago",
+        );
+    };
+    let elapsed_ms = (job.started.elapsed().as_secs_f64() * 1000.0).round();
+    match job.finished.as_ref() {
+        None => Json(json!({ "job_id": job_id, "status": "running", "elapsed_ms": elapsed_ms })).into_response(),
+        Some(finished) => Json(json!({
+            "job_id": job_id,
+            "status": "done",
+            "elapsed_ms": ((finished.at - job.started).as_secs_f64() * 1000.0).round(),
+            "http_status": finished.http_status,
+            "result": finished.body,
+        }))
+        .into_response(),
+    }
 }

@@ -584,3 +584,108 @@ async fn rectified_map_keeps_its_original_photo_for_map_view_poi_refresh_and_sha
     let restored_photo = client.get(format!("{base_url}/api/maps/{map_id}/original-image")).send().await.unwrap();
     assert_eq!(restored_photo.status(), 200);
 }
+
+/// A scan with `Prefer: respond-async` answers 202 at once and runs in the background; polling
+/// its job returns exactly what the synchronous call would have (phone scans of ski boards take
+/// minutes, longer than a client should hold one request open).
+#[tokio::test]
+async fn background_scan_job_is_polled_until_the_map_is_stored() {
+    let (base_url, _guard) = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let boundary = "----TrailGraphJobBoundary4242";
+    let mut multipart_body = Vec::new();
+    append_multipart_field(
+        &mut multipart_body,
+        boundary,
+        "image",
+        &fs::read("tests/fixtures/hakuba_ski.png").unwrap(),
+        Some(("hakuba_ski.png", "image/png")),
+    );
+    append_multipart_field(
+        &mut multipart_body,
+        boundary,
+        "vlm_fixture",
+        &fs::read("tests/fixtures/hakuba_ski_vlm.json").unwrap(),
+        Some(("hakuba_ski_vlm.json", "application/json")),
+    );
+    append_multipart_field(&mut multipart_body, boundary, "name", b"Hakuba Background Job", None);
+    append_multipart_field(&mut multipart_body, boundary, "map_type", b"ski", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin1_px", b"190,490", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin1_gps", b"36.69800,137.83300", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin2_px", b"380,120", None);
+    append_multipart_field(&mut multipart_body, boundary, "pin2_gps", b"36.70620,137.82350", None);
+    multipart_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base_url}/api/maps"))
+        .header("Origin", "https://localhost")
+        .send()
+        .await
+        .unwrap();
+    let allowed_headers = preflight.headers()["access-control-allow-headers"].to_str().unwrap().to_string();
+    assert!(allowed_headers.contains("prefer"), "{allowed_headers}");
+
+    let accepted = client
+        .post(format!("{base_url}/api/maps"))
+        .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+        .header("Prefer", "respond-async, wait=0")
+        .body(multipart_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), 202);
+    let location = accepted.headers()[reqwest::header::LOCATION].to_str().unwrap().to_string();
+    let accepted_json: JsonValue = accepted.json().await.unwrap();
+    assert_eq!(accepted_json["status"], "running");
+    assert_eq!(accepted_json["status_url"], location.as_str());
+    assert!(location.starts_with("/api/maps/jobs/job-"));
+
+    let mut finished = JsonValue::Null;
+    for _ in 0..600 {
+        let polled: JsonValue = client.get(format!("{base_url}{location}")).send().await.unwrap().json().await.unwrap();
+        if polled["status"] == "done" {
+            finished = polled;
+            break;
+        }
+        assert_eq!(polled["status"], "running");
+        assert!(polled["elapsed_ms"].as_f64().unwrap() >= 0.0);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(finished["http_status"], 201, "{finished}");
+    let created = &finished["result"];
+    assert_eq!(created["name"], "Hakuba Background Job");
+    assert_eq!(created["vlm_status"], "fixture");
+    assert!(created["stats"]["snapped_poi_count"].as_u64().unwrap() >= 2);
+    let map_id = created["id"].as_str().unwrap();
+
+    let listed: JsonValue = client.get(format!("{base_url}/api/maps")).send().await.unwrap().json().await.unwrap();
+    assert!(listed["maps"].as_array().unwrap().iter().any(|map| map["id"] == map_id));
+
+    // The finished job stays readable; an unknown one (e.g. after a server restart) is a 404.
+    let again: JsonValue = client.get(format!("{base_url}{location}")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(again["result"]["id"], map_id);
+    let unknown = client.get(format!("{base_url}/api/maps/jobs/job-0-0")).send().await.unwrap();
+    assert_eq!(unknown.status(), 404);
+
+    // A failing scan finishes its job with the synchronous error status.
+    let rejected = client
+        .post(format!("{base_url}/api/maps"))
+        .header("Prefer", "respond-async")
+        .json(&serde_json::json!({ "image_base64": "data:image/png;base64,AAAA", "anchor1_px": [1, 1], "anchor1_gps": [36.7, 137.8] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), 202);
+    let rejected_location = rejected.headers()[reqwest::header::LOCATION].to_str().unwrap().to_string();
+    let mut rejected_job = JsonValue::Null;
+    for _ in 0..100 {
+        rejected_job = client.get(format!("{base_url}{rejected_location}")).send().await.unwrap().json().await.unwrap();
+        if rejected_job["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(rejected_job["status"], "done");
+    assert!(rejected_job["http_status"].as_u64().unwrap() >= 400, "{rejected_job}");
+    assert!(rejected_job["result"]["error"].is_string());
+}

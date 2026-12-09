@@ -47,11 +47,11 @@ function parseJsonText(text) {
   }
 }
 
-async function sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs }) {
+async function sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs, headers }) {
   const request = {
     url,
     method,
-    headers: { Accept: "application/json" },
+    headers: { Accept: "application/json", ...headers },
     connectTimeout: Math.min(NATIVE_CONNECT_TIMEOUT_MS, timeoutMs),
     readTimeout: timeoutMs,
     responseType: "text",
@@ -80,13 +80,15 @@ async function sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs 
   }
 }
 
-async function sendThroughFetch({ url, method, jsonBody, timeoutMs }) {
+async function sendThroughFetch({ url, method, jsonBody, timeoutMs, headers }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const requestHeaders = { ...headers };
+  if (jsonBody !== undefined) requestHeaders["Content-Type"] = "application/json";
   try {
     const response = await fetch(url, {
       method,
-      headers: jsonBody !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers: Object.keys(requestHeaders).length ? requestHeaders : undefined,
       body: jsonBody !== undefined ? JSON.stringify(jsonBody) : undefined,
       signal: controller.signal,
     });
@@ -102,9 +104,9 @@ async function sendThroughFetch({ url, method, jsonBody, timeoutMs }) {
 
 /**
  * Send one request. `jsonBody` (any JSON value) makes it a JSON request; `timeoutMs` bounds the
- * whole wait (connect + server work + response).
+ * whole wait (connect + server work + response); `headers` adds request headers.
  */
-export async function sendHttpRequest({ url, method = "GET", jsonBody, timeoutMs = 30000 }) {
+export async function sendHttpRequest({ url, method = "GET", jsonBody, timeoutMs = 30000, headers = {} }) {
   const useNative = shouldUseNativeHttp(url, {
     isNativeApp: isNativeApp(),
     pageOrigin: window.location.origin,
@@ -120,8 +122,8 @@ export async function sendHttpRequest({ url, method = "GET", jsonBody, timeoutMs
   const startedAt = performance.now();
   try {
     const reply = plugin
-      ? await sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs })
-      : await sendThroughFetch({ url, method, jsonBody, timeoutMs });
+      ? await sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs, headers })
+      : await sendThroughFetch({ url, method, jsonBody, timeoutMs, headers });
     return {
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,

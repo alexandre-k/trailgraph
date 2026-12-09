@@ -26,6 +26,7 @@ import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
 import { waitForEmbeddedBackend } from "./embedded-backend.js";
 import { isNativeApp, sendHttpRequest } from "./http-client.js";
 import { buildStandaloneRouteJson } from "./standalone-graph.js";
+import { SCAN_JOB_LIMITS, SCAN_JOB_REQUEST_HEADERS, waitForScanJob } from "./scan-job.js";
 import {
   findNearestPoiTarget,
   isTapGesture,
@@ -50,9 +51,10 @@ import {
 } from "./cypher-helpers.js";
 
 /**
- * Client wait for requests that call the VLM (map scan, POI refresh): the server's own
+ * Client wait for requests that call the VLM (POI refresh, Refresh paths): the server's own
  * VLM budget (`DEFAULT_VLM_TIMEOUT_SECONDS` = 240 s in `src/plan.rs`) plus headroom for
- * CV extraction and RelateDB persistence, so the browser never gives up first.
+ * CV extraction and RelateDB persistence. Map scans do not use it: they run as a background
+ * job on the server (`postMapScan`), since a phone needs minutes for a ski board.
  */
 export const VLM_REQUEST_TIMEOUT_MS = (240 + 90) * 1000;
 
@@ -77,7 +79,7 @@ function reportBackendReachability(failure) {
  * when `timeoutMs` elapsed (the server may still be working), and `null` when there is no
  * backend to talk to or it cannot be reached (`getLastBackendFailure()` says why).
  */
-async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 30000 } = {}) {
+async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 30000, headers } = {}) {
   const target = resolveBackendRequestUrl(path, {
     backendBaseUrl: getBackendBaseUrl(),
     isNativeApp: isNativeApp(),
@@ -95,7 +97,7 @@ async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 
     return null;
   }
   try {
-    const reply = await sendHttpRequest({ url: target.url, method, jsonBody, timeoutMs });
+    const reply = await sendHttpRequest({ url: target.url, method, jsonBody, timeoutMs, headers });
     reportBackendReachability(null);
     return { ok: reply.ok, status: reply.status, json: reply.json || {} };
   } catch (transportError) {
@@ -131,6 +133,24 @@ export async function postJson(path, body, timeoutMs = 30000) {
 
 export async function getJson(path, timeoutMs = 60000) {
   return requestBackendJson(path, { timeoutMs });
+}
+
+/**
+ * Scan a map (`POST /api/maps`) as a background job on the server and wait for it, however long
+ * it takes (`scan-job.js`); resolves like `postJson`. `onProgress(elapsedMs)` reports the
+ * server's time spent so far.
+ */
+export async function postMapScan(scanPayload, { onProgress } = {}) {
+  const startResponse = await requestBackendJson("/api/maps", {
+    method: "POST",
+    jsonBody: scanPayload,
+    timeoutMs: SCAN_JOB_LIMITS.startTimeoutMs,
+    headers: SCAN_JOB_REQUEST_HEADERS,
+  });
+  return waitForScanJob(startResponse, {
+    fetchStatus: (statusUrl, timeoutMs) => requestBackendJson(statusUrl, { timeoutMs }),
+    onProgress,
+  });
 }
 
 export async function deleteJson(path, timeoutMs = 30000) {
