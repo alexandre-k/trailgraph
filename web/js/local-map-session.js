@@ -15,7 +15,10 @@ import {
   clearLocalMaps,
   createLocalMapId,
   deleteLocalMaps,
+  RL_EXPORT_PATH,
+  buildBrowserDatabaseExport,
   listLocalMaps,
+  loadAllLocalMaps,
   loadLocalMap,
   localMapToHistoryItem,
   requestPersistentStorage,
@@ -130,4 +133,41 @@ export function closeActiveLocalMap() {
   appState.standaloneReport = null;
   appState.activeHistoryId = null;
   replaceActivePhotoObjectUrl(null);
+}
+
+/**
+ * Download every map kept in this browser as one RelateDB file (`trailgraph.rl`). The site
+ * builds it from the graphs sent here, in a private temporary directory, and keeps nothing.
+ * Resolves `{ mapCount, byteCount }`; rejects with the reason when there is nothing to export
+ * or the site refuses.
+ */
+export async function downloadBrowserDatabase() {
+  const storedMaps = await loadAllLocalMaps();
+  if (!storedMaps.length) throw new Error("no maps in this browser yet");
+  const response = await fetch(RL_EXPORT_PATH, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(buildBrowserDatabaseExport(storedMaps)),
+  });
+  if (!response.ok) {
+    const replyText = await response.text().catch(() => "");
+    let message = replyText.slice(0, 200);
+    try {
+      const replyJson = JSON.parse(replyText);
+      message = (replyJson.error && (replyJson.error.message || replyJson.error)) || message;
+    } catch {
+      // Not JSON: keep the text.
+    }
+    throw new Error("export failed (HTTP " + response.status + (message ? ": " + message : "") + ")");
+  }
+  const databaseBlob = await response.blob();
+  const downloadUrl = URL.createObjectURL(databaseBlob);
+  const link = document.createElement("a");
+  link.href = downloadUrl;
+  link.download = "trailgraph.rl";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(downloadUrl), 60_000);
+  return { mapCount: storedMaps.length, byteCount: databaseBlob.size };
 }

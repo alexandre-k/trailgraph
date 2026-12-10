@@ -12,6 +12,12 @@
 //!   forwarded and is required: the upstream decides who pays. The model is always the
 //!   configured `VLM_MODEL`, so the proxy cannot be used to pick another model.
 //!
+//! - `POST /api/rl-export`: `{ "maps": [...] }` (the visitor's maps, sent by the page) →
+//!   a fresh single-file RelateDB `trailgraph.rl` holding exactly those maps. It is built in
+//!   a private temporary directory and deleted once its bytes are sent
+//!   (`graph::build_database_file_from_browser_maps`): each visitor gets their own file and
+//!   the server keeps nothing.
+//!
 //! Nothing else under `/api/` exists here: no Cypher, no shared map list, no credit top-up.
 
 use super::{cors_middleware, serve_static_file};
@@ -35,6 +41,12 @@ const VLM_PROXY_BODY_LIMIT_BYTES: usize = 24 * 1024 * 1024;
 /// Same budget as the page's own VLM timeout (`DIRECT_VLM_TIMEOUT_MS`, 240 s), plus slack.
 const VLM_PROXY_TIMEOUT: Duration = Duration::from_secs(300);
 const VLM_PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Path the page posts its maps to for a `.rl` download.
+pub const RL_EXPORT_PATH: &str = "/api/rl-export";
+/// Graphs only (no photos): a whole History is a few MB of JSON.
+const RL_EXPORT_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// `.rl` files built at the same time; more requests wait their turn.
+const RL_EXPORT_CONCURRENCY: usize = 2;
 
 /// Settings of the browser-storage site, from the environment (`BrowserSiteConfig::from_env`).
 #[derive(Clone, Debug)]
@@ -89,6 +101,12 @@ pub fn browser_mode_requested() -> bool {
 struct BrowserSiteState {
     config: Arc<BrowserSiteConfig>,
     http_client: reqwest::Client,
+    rl_export_slots: Arc<tokio::sync::Semaphore>,
+}
+
+#[derive(serde::Deserialize)]
+struct RlExportRequest {
+    maps: Vec<crate::graph::BrowserMap>,
 }
 
 /// Router of the browser-storage site. Fails only when the HTTP client cannot be built.
@@ -98,13 +116,21 @@ pub fn build_browser_router(config: BrowserSiteConfig) -> Result<Router, String>
         .timeout(VLM_PROXY_TIMEOUT)
         .build()
         .map_err(|error| format!("build VLM proxy client: {error}"))?;
-    let state = BrowserSiteState { config: Arc::new(config), http_client };
+    let state = BrowserSiteState {
+        config: Arc::new(config),
+        http_client,
+        rl_export_slots: Arc::new(tokio::sync::Semaphore::new(RL_EXPORT_CONCURRENCY)),
+    };
     Ok(Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/js/runtime-config.js", get(runtime_config_handler))
         .route(
             VLM_PROXY_PATH,
             post(vlm_proxy_handler).layer(DefaultBodyLimit::max(VLM_PROXY_BODY_LIMIT_BYTES)),
+        )
+        .route(
+            RL_EXPORT_PATH,
+            post(rl_export_handler).layer(DefaultBodyLimit::max(RL_EXPORT_BODY_LIMIT_BYTES)),
         )
         .route("/api/{*rest}", axum::routing::any(api_not_available_handler))
         .fallback(static_handler)
@@ -137,6 +163,38 @@ async fn api_not_available_handler() -> Response {
 
 async fn static_handler(State(state): State<BrowserSiteState>, uri: Uri) -> Response {
     serve_static_file(&state.config.static_dir, &uri).await
+}
+
+/// Build a `.rl` file from the visitor's maps; nothing is kept once it is sent.
+async fn rl_export_handler(State(state): State<BrowserSiteState>, body: Bytes) -> Response {
+    let request: RlExportRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, format!("maps are not valid: {error}")),
+    };
+    let Ok(_slot) = state.rl_export_slots.acquire().await else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "export is shutting down");
+    };
+    let scratch_root = std::env::temp_dir();
+    let built = tokio::task::spawn_blocking(move || {
+        crate::graph::build_database_file_from_browser_maps(&request.maps, &scratch_root)
+    })
+    .await;
+    match built {
+        Ok(Ok(database_bytes)) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/octet-stream")
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", crate::graph::BROWSER_DATABASE_FILE_NAME),
+            )
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(database_bytes))
+            .unwrap(),
+        Ok(Err(message)) => error_response(StatusCode::UNPROCESSABLE_ENTITY, message),
+        Err(join_error) => {
+            eprintln!("[rl-export] task failed: {join_error}");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "building the database failed")
+        }
+    }
 }
 
 /// The bearer credential of a request, if it has a non-empty one.

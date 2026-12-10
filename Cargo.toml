@@ -20,7 +20,7 @@ debug = 0
 [features]
 default = ["server", "https"]
 storage = ["dep:relate"]
-server = ["storage", "dep:axum", "tokio/net", "tokio/fs"]
+server = ["storage", "dep:axum", "tokio/net", "tokio/fs", "tokio/sync"]
 # Serve HTTPS as well (`HTTPS_PORT`), with a self-signed certificate generated on first use.
 https = ["server", "dep:axum-server", "dep:rcgen"]
 

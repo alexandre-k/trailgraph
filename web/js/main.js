@@ -143,6 +143,7 @@ import {
 import {
   clearLocalHistory,
   deleteLocalHistoryMaps,
+  downloadBrowserDatabase,
   openLocalMap,
   refreshLocalHistory,
 } from "./local-map-session.js";
@@ -1522,6 +1523,26 @@ function applyBrowserStorageMode() {
   }
   const shareButtons = $("btn-open-export") && $("btn-open-export").parentElement;
   if (shareButtons && !shareButtons.querySelector("button:not([data-server-only])")) shareButtons.dataset.serverOnly = "true";
+
+  const databaseRow = $("browser-db-row");
+  const downloadDatabaseButton = $("btn-download-rl");
+  if (databaseRow && downloadDatabaseButton) {
+    databaseRow.classList.remove("hidden");
+    databaseRow.classList.add("flex");
+    downloadDatabaseButton.onclick = async () => {
+      const message = $("browser-db-message");
+      downloadDatabaseButton.disabled = true;
+      if (message) message.textContent = "Building trailgraph.rl from the maps in this browser…";
+      try {
+        const { mapCount, byteCount } = await downloadBrowserDatabase();
+        if (message) message.textContent = "trailgraph.rl · " + mapCount + (mapCount === 1 ? " map · " : " maps · ") + Math.max(1, Math.round(byteCount / 1024)) + " KB";
+      } catch (exportError) {
+        if (message) message.textContent = exportError.message;
+      } finally {
+        downloadDatabaseButton.disabled = false;
+      }
+    };
+  }
 
   const keyRow = $("vlm-key-row");
   const keyInput = $("vlm-key-input");

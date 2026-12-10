@@ -90,6 +90,32 @@ export function sortLocalMapSummaries(summaries) {
   return summaries.slice().sort((left, right) => right.createdAtMs - left.createdAtMs);
 }
 
+/** Path of the browser-storage site's `.rl` builder (`src/server/browser_site.rs`). */
+export const RL_EXPORT_PATH = "/api/rl-export";
+
+/**
+ * Request body for `POST /api/rl-export` from stored maps (`{ summary, payload }` pairs):
+ * graph, pins and size only, never the photos. The server turns it into a fresh `trailgraph.rl`.
+ */
+export function buildBrowserDatabaseExport(storedMaps) {
+  return {
+    maps: storedMaps.map(({ summary, payload }) => ({
+      id: summary.id,
+      name: summary.title,
+      map_type: summary.mapType || "auto",
+      vlm_status: summary.vlmStatus || "on-device",
+      created_at_ms: summary.createdAtMs,
+      image_width: payload.overlay.imageWidth,
+      image_height: payload.overlay.imageHeight,
+      anchor1_px: payload.overlay.anchor1Pixel,
+      anchor1_gps: payload.overlay.anchor1Gps,
+      anchor2_px: payload.overlay.anchor2Pixel,
+      anchor2_gps: payload.overlay.anchor2Gps,
+      graph: payload.graph,
+    })),
+  };
+}
+
 let openDatabasePromise = null;
 
 function requestToPromise(request) {
@@ -169,6 +195,20 @@ export async function loadLocalMap(mapId) {
     requestToPromise(transaction.objectStore(PAYLOAD_STORE).get(mapId)),
   ]);
   return summary && payload ? { summary, payload } : null;
+}
+
+/** Every stored map as `{ summary, payload }`, newest first. */
+export async function loadAllLocalMaps() {
+  const database = await openLocalMapsDatabase();
+  const transaction = database.transaction([SUMMARY_STORE, PAYLOAD_STORE], "readonly");
+  const [summaries, payloads] = await Promise.all([
+    requestToPromise(transaction.objectStore(SUMMARY_STORE).getAll()),
+    requestToPromise(transaction.objectStore(PAYLOAD_STORE).getAll()),
+  ]);
+  const payloadById = new Map((payloads || []).map((payload) => [payload.id, payload]));
+  return sortLocalMapSummaries(summaries || [])
+    .filter((summary) => payloadById.has(summary.id))
+    .map((summary) => ({ summary, payload: payloadById.get(summary.id) }));
 }
 
 /** Delete the given maps; unknown ids are ignored. */

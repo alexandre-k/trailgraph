@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildBrowserDatabaseExport,
   buildLocalMapRecords,
   createLocalMapId,
   isLocalMapId,
@@ -77,5 +78,41 @@ describe("Maps kept in the browser", () => {
     assert.equal(item.storedInBrowser, true);
     const ordered = sortLocalMapSummaries([{ id: "old", createdAtMs: 1 }, { id: "new", createdAtMs: 9 }, { id: "mid", createdAtMs: 5 }]);
     assert.deepEqual(ordered.map((entry) => entry.id), ["new", "mid", "old"]);
+  });
+});
+
+describe("trailgraph.rl export request", () => {
+  it("sends graphs, pins and sizes in the server's field names, never photos", () => {
+    const { summary, payload } = buildLocalMapRecords({
+      id: "local-z",
+      title: "Gyoda",
+      createdAtMs: 1_765_000_000_000,
+      mapType: "park",
+      vlmStatus: "on-device+vlm",
+      plainGraph: PLAIN_GRAPH,
+      summary: SUMMARY,
+      scan: SCAN,
+      photo: { type: "image/jpeg", size: 2_000_000 },
+    });
+    const request = buildBrowserDatabaseExport([{ summary, payload }]);
+    assert.deepEqual(request, {
+      maps: [
+        {
+          id: "local-z",
+          name: "Gyoda",
+          map_type: "park",
+          vlm_status: "on-device+vlm",
+          created_at_ms: 1_765_000_000_000,
+          image_width: 640,
+          image_height: 480,
+          anchor1_px: [10, 20],
+          anchor1_gps: [35.0, 139.0],
+          anchor2_px: [300, 400],
+          anchor2_gps: [35.002, 139.004],
+          graph: PLAIN_GRAPH,
+        },
+      ],
+    });
+    assert.ok(!JSON.stringify(request).includes("image/jpeg"));
   });
 });

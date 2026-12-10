@@ -116,3 +116,51 @@ async fn the_vlm_proxy_needs_the_visitors_key_and_forwards_it_with_the_site_mode
     assert_eq!(requests[0].1["model"], "site-model");
     assert_eq!(requests[0].1["messages"], request_body["messages"]);
 }
+
+#[tokio::test]
+async fn builds_a_private_rl_file_from_the_visitors_maps() {
+    let (site_url, _) = spawn_site().await;
+    let client = trailgraph::http_client::default_client().unwrap();
+    let browser_map = json!({
+        "id": "local-test-1",
+        "name": "Test park",
+        "map_type": "park",
+        "vlm_status": "on-device",
+        "created_at_ms": 1_765_000_000_000i64,
+        "image_width": 1000.0,
+        "image_height": 800.0,
+        "anchor1_px": [0.0, 400.0],
+        "anchor1_gps": [35.72, 139.99],
+        "anchor2_px": [1000.0, 400.0],
+        "anchor2_gps": [35.72, 140.001],
+        "graph": {
+            "version": 1,
+            "nodes": [
+                {"id": "sa-j0", "label": "Junction", "lat": 35.72, "lon": 139.99},
+                {"id": "sa-j1", "label": "Junction", "lat": 35.72, "lon": 140.0}
+            ],
+            "edges": [
+                {"id": "sa-e0", "from": "sa-j0", "to": "sa-j1", "type": "PATH", "kind": "walkway", "grade": "easy", "stepFree": true, "polyline": [[35.72, 139.99], [35.72, 140.0]], "lengthM": 904.0}
+            ]
+        }
+    });
+    let reply = client
+        .post(format!("{site_url}/api/rl-export"))
+        .json(&json!({ "maps": [browser_map] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    let disposition = reply.headers().get("content-disposition").unwrap().to_str().unwrap().to_string();
+    assert!(disposition.contains("trailgraph.rl"), "{disposition}");
+    let database_bytes = reply.bytes().await.unwrap();
+    assert!(database_bytes.len() > 100);
+
+    let refused = client
+        .post(format!("{site_url}/api/rl-export"))
+        .json(&json!({ "maps": [] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 422);
+}
