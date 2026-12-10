@@ -109,7 +109,7 @@ export function poiRecordsFromCypherRows(rows) {
 }
 
 /**
- * Snapped POIs of the graph drawn on the device (standalone scan, offline sample): POI nodes marked
+ * Snapped POIs of the graph drawn on the device (standalone scan): POI nodes marked
  * `snapped` (standalone scans) or that a `SNAPPED_TO` edge of `network` joins to the paths.
  */
 export function poiRecordsFromGraph(nodes, network) {

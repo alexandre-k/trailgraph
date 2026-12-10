@@ -2573,14 +2573,13 @@ Before diving into RelateDB and Dijkstra's algorithm, let's unpack the four grap
 
 A **property graph** has nodes and directed relationships, each with a label (type) and arbitrary key–value properties. A trail network is one almost by definition: junctions are nodes, path segments are relationships, and a place is a node linked to the junction where it meets the paths. TrailGraph stores every map in **RelateDB**, an embedded graph database (one file, `trailgraph.rl`, no server process) queried in **Cypher**.
 
-Each uploaded map gets a unique `map_id` (for example `map-1796604890-1`), stamped on its nodes and relationships as both `map_id` and the older `scn` ("scenario"), so maps are isolated from each other and from the built-in demo scenarios (`park`, `ski`, `forest`, `subway`).
+Each uploaded map gets a unique `map_id` (for example `map-1796604890-1`), stamped on its nodes and relationships as both `map_id` and the older `scn` ("scenario"), so maps are isolated from each other. A fresh install starts with an empty database: there are no built-in demo maps.
 
 **Node labels.**
 
 - `:MapRecord {id, map_id, name, map_type, created_at, image_width, image_height, center_lat, center_lon, min_lat, max_lat, min_lon, max_lon, transform_json, image_path, vlm_status, source, node_count, poi_count, edge_count}`, plus, for a rectified map, `original_image_path, original_width, original_height, original_model_json`.
 - `:Junction {id, name, kind: 'junction', lat, lon, px_x, px_y, split, scn, map_id, hidden: true, goal: false}`; `split: true` marks junctions created by snapping a POI onto an edge.
 - `:POI {id, name, name_en, kind, category, lat, lon, px_x, px_y, scn, map_id, hidden: false, goal, snapped}`.
-- The demo scenarios also use `:GPS` (`id: 'user'`) and `:Exit`.
 
 **Relationship types.** Walkable ones (`TRAVERSABLE_RELATIONSHIP_TYPES` in `src/graph/proximity.rs`) are `PATH`, `PATH_TO`, `SNAPPED_TO`, `LIFT_TO`, `SKI_RUN` and `EXIT_TO`. Every path edge carries `{id, mid, dist_m, distance_m, length_m, kind, path_type, grade, line_style, extraction, difficulty, step_free, source, scn, map_id, color, bridged, confidence, bidirectional}`.
 

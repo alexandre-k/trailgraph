@@ -1,5 +1,5 @@
 /**
- * Backend fetch helpers, route drawing, offline sample-graph fallback.
+ * Backend fetch helpers and route drawing.
  */
 
 import {
@@ -1219,7 +1219,7 @@ export async function syncGraphFromRelateDb() {
  * Draw the active map's graph: every path edge, junction and routable POI dot (with its tap
  * target), plus the overview route. A standalone scan's in-memory graph (`appState.standaloneGraph`,
  * app without a backend) is drawn by the same renderer, so it looks and taps exactly like a
- * backend map; otherwise `GET /api/route` (or, offline, the bundled sample graph) is used.
+ * backend map; otherwise `GET /api/route` is used.
  */
 export async function loadRoute() {
   if (appState.standaloneGraph) {
@@ -1242,30 +1242,14 @@ export async function loadRoute() {
   }
   if (!routeResponse) {
     appState.isOffline = true;
-    if (!appState.cachedSampleGraph) {
-      try {
-        const sampleRes = await fetch("sample-graph.json");
-        appState.cachedSampleGraph = await sampleRes.json();
-      } catch {
-        /* ignore */
-      }
-    }
-    if (appState.cachedSampleGraph) {
-      const sample =
-        appState.cachedSampleGraph[appState.activeScenario] ||
-        appState.cachedSampleGraph.park ||
-        appState.cachedSampleGraph;
-      routeResponse = { ok: true, json: sample };
-    } else {
-      routeResponse = {
-        ok: false,
-        json: {
-          error:
-            "server unreachable — " +
-            ((lastBackendFailure && lastBackendFailure.message) || "is cargo run active?"),
-        },
-      };
-    }
+    routeResponse = {
+      ok: false,
+      json: {
+        error:
+          "server unreachable — " +
+          ((lastBackendFailure && lastBackendFailure.message) || "is cargo run active?"),
+      },
+    };
   } else {
     appState.isOffline = false;
   }

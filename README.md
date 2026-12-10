@@ -57,7 +57,7 @@ curl "http://localhost:3000/api/route?scenario=scan-1730000000"
 ```
 
 ## Layout
-- `src/graph/`: Relate graph layer (`types_and_helpers`, `seed_demo`, `routing`, `scan_insert`)
+- `src/graph/`: Relate graph layer (`types_and_helpers`, `routing`, `scan_insert`)
 - `web/js/`: frontend ES modules (`main.js` entry, `state`, `map-view`, `graph-api`, `calibration-ui`, `map-scanner`, `coord-math`)
 - Frontend checks: `npm run check:js` (syntax) · `npm test` (unit) · `npm run test:all` (both)
 - See `ARCHITECTURE.md` for the full context map and `STATUS.md` for current progress.

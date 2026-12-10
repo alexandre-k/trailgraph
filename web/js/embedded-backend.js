@@ -8,7 +8,7 @@
 import { EMBEDDED_BACKEND_URL } from "./endpoint-config.js";
 import { sendHttpRequest } from "./http-client.js";
 
-/** How long the app waits for the embedded server after start (RelateDB open, demo seed). */
+/** How long the app waits for the embedded server after start (RelateDB open). */
 export const EMBEDDED_BACKEND_START_TIMEOUT_MS = 20000;
 const HEALTH_POLL_INTERVAL_MS = 250;
 const HEALTH_REQUEST_TIMEOUT_MS = 1500;

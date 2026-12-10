@@ -214,7 +214,7 @@ async fn maps_upload_history_cypher_and_routing_end_to_end() {
     assert!(json_created["stats"]["edge_count"].as_u64().unwrap() >= 1);
     let gyoda_map_id = json_created["id"].as_str().unwrap().to_string();
 
-    // 8. Delete a single map: record, scoped graph, and image disappear; demo scenarios stay
+    // 8. Delete a single map: record, scoped graph, and image disappear
     let delete_response = client
         .delete(format!("{base_url}/api/maps/{map_id}"))
         .send()
@@ -256,12 +256,12 @@ async fn maps_upload_history_cypher_and_routing_end_to_end() {
         .await
         .unwrap();
     assert_eq!(repeat_delete.status(), 404);
-    let demo_delete = client
+    let unknown_map_delete = client
         .delete(format!("{base_url}/api/maps/park"))
         .send()
         .await
         .unwrap();
-    assert_eq!(demo_delete.status(), 404);
+    assert_eq!(unknown_map_delete.status(), 404);
 
     let listed_after_delete: JsonValue = client
         .get(format!("{base_url}/api/maps"))
@@ -298,14 +298,15 @@ async fn maps_upload_history_cypher_and_routing_end_to_end() {
         .unwrap();
     assert!(listed_after_clear["maps"].as_array().unwrap().is_empty());
 
-    let demo_route = client
+    // A fresh database holds no built-in demo data: the default map is empty, not an error.
+    let default_map_route = client
         .get(format!("{base_url}/api/route?scenario=park&lat=35.66905&lon=139.6985"))
         .send()
         .await
         .unwrap();
-    assert_eq!(demo_route.status(), 200);
-    let demo_route_json: JsonValue = demo_route.json().await.unwrap();
-    assert!(!demo_route_json["network"].as_array().unwrap().is_empty());
+    assert_eq!(default_map_route.status(), 200);
+    let default_map_route_json: JsonValue = default_map_route.json().await.unwrap();
+    assert!(default_map_route_json["network"].as_array().unwrap().is_empty());
 }
 
 async fn spawn_mock_vlm_server(plan_json: JsonValue) -> String {

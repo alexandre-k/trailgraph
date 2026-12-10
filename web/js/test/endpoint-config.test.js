@@ -64,7 +64,7 @@ describe("external endpoints", () => {
   it("uses CapacitorHttp only in the app and only for other origins", () => {
     const appPage = { isNativeApp: true, pageOrigin: "https://localhost" };
     assert.equal(shouldUseNativeHttp("http://192.168.8.176:8080/v1/models", appPage), true);
-    assert.equal(shouldUseNativeHttp("https://localhost/sample-graph.json", appPage), false);
+    assert.equal(shouldUseNativeHttp("https://localhost/js/main.js", appPage), false);
     assert.equal(shouldUseNativeHttp("/api/maps", appPage), false);
     assert.equal(
       shouldUseNativeHttp("http://192.168.8.176:8080/v1/models", { isNativeApp: false, pageOrigin: "http://x" }),

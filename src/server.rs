@@ -82,16 +82,7 @@ impl AppState {
             .map_err(|error| format!("create maps dir: {error}"))?;
 
         let database_file = data_dir.join("trailgraph.rl");
-        let is_fresh_database = !database_file.exists();
         let database = graph::open(database_file.to_str().unwrap_or("trailgraph.rl"))?;
-        if is_fresh_database {
-            let statements = graph::seed_demo(&database)?;
-            eprintln!(
-                "seeded {}: {} cypher statements",
-                database_file.display(),
-                statements.len()
-            );
-        }
 
         let credits_file = data_dir.join("credits.txt");
         let credits = std::fs::read_to_string(credits_file)
