@@ -6,7 +6,13 @@ Every push to `master` (and **Run workflow** in the Actions tab) runs:
 
 1. **Tests**: `npm run test:all` and `cargo test --lib`.
 2. **APK**: `npm run build:apk` on JDK 21, with the embedded server cross-compiled for `arm64-v8a` with the runner's NDK. The debug-signed APK is uploaded as the run artifact `trailgraph-apk`, named `trailgraph-<ref>-<sha>.apk`.
-3. **Container**: the `Dockerfile` image, pushed to `ghcr.io/alexandre-k/trailgraph` with the tags `master` and `sha-<short sha>`.
+3. **Container**: the `Dockerfile` image, pushed to `ghcr.io/alexandre-k/trailgraph` with the tags `master`, `sha-<short sha>` and the versioned `<Cargo.toml version>-<8-char sha>` (for example `0.1.0-3994578d`), which deployments pin.
+
+The image runs as the unprivileged user `trailgraph` (uid/gid `10001`), never as root. Only `$DATA_DIR` (`/data`) is written, so a volume mounted there must be writable by uid or gid 10001 (in Kubernetes: `runAsUser: 10001`, `fsGroup: 10001`). An existing Docker volume created by an older, root-run image needs a one-time `chown`:
+
+```bash
+docker run --rm -u 0 -v trailgraph-data:/data --entrypoint chown ghcr.io/alexandre-k/trailgraph:master -R 10001:10001 /data
+```
 
 Pushing a version tag also tags the image with the version and `latest` and publishes a **GitHub Release** with the APK attached:
 
