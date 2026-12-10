@@ -2,6 +2,22 @@
 
 Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-turn routes over it from a [Relate](https://relatedb.ai) graph stored in one file.
 
+## Table of contents
+
+- [Demo](#demo)
+- [Use case](#use-case)
+- [How it uses Relate](#how-it-uses-relate)
+- [Setup and run](#setup-and-run)
+  - [Prerequisites](#prerequisites)
+  - [Configure the VLM endpoint](#configure-the-vlm-endpoint)
+  - [Install and run](#install-and-run)
+  - [First result](#first-result)
+  - [Inspect the graph with Relate](#inspect-the-graph-with-relate)
+  - [Testing on a phone (HTTPS)](#testing-on-a-phone-https)
+  - [Tests](#tests)
+- [Where the data lives](#where-the-data-lives)
+- [License](#license)
+
 ## Demo
 
 A transposed park map (338 graph nodes, 23 POIs) over satellite imagery, with a route from Live GPS to a POI:
