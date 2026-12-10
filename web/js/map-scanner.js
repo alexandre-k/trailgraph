@@ -9,6 +9,7 @@ import {
   appState,
   setScanMessage,
   setStatusLine,
+  showToast,
   SCAN_MESSAGE_TONES,
   loadHistoryFromStorage,
   saveHistoryToStorage,
@@ -56,8 +57,17 @@ const MAX_WORKING_DIMENSION = 2048;
 const MAX_UPLOAD_DIMENSION = 2048;
 /** JPEG quality of the photo sent straight to llama-server when no TrailGraph server answers. */
 const STANDALONE_VLM_JPEG_QUALITY = 0.85;
-let cachedOriginalImage = null;
+/**
+ * JPEG quality of the on-screen rotated preview. The preview is only looked at and pinned; the
+ * scan upload is drawn from `rotatedPhotoCanvas`, so this lossy copy never reaches the server.
+ * (A PNG preview took seconds to encode on a phone for every 90° tap.)
+ */
+const ROTATED_PREVIEW_JPEG_QUALITY = 0.92;
+/** Decode of the upright original, shared by the preload and every rotation of that photo. */
+let cachedOriginalImagePromise = null;
 let cachedOriginalSrc = null;
+/** Full-quality pixels of the current rotation, the same size as the preview (null at 0°). */
+let rotatedPhotoCanvas = null;
 let rotationRenderSeq = 0;
 
 function clearPhotoControlPins(notifyIfCleared) {
@@ -78,15 +88,15 @@ function clearPhotoControlPins(notifyIfCleared) {
 }
 
 export function syncRotationControlsUi(degrees) {
-  const slider = $("photo-rotation-slider");
-  if (slider) slider.value = String(degrees);
   const readout = $("photo-rotation-readout");
   if (readout) {
     readout.textContent = (degrees > 0 ? "+" : "") + degrees + "°";
   }
 }
 
-export function revokeRotatedPreviewUrl() {
+/** Drop the rotated preview URL and its full-quality canvas (new photo, reset, back to 0°). */
+export function releaseRotatedPhoto() {
+  rotatedPhotoCanvas = null;
   if (appState.rotatedPreviewObjectUrl) {
     URL.revokeObjectURL(appState.rotatedPreviewObjectUrl);
     appState.rotatedPreviewObjectUrl = null;
@@ -109,19 +119,25 @@ function updatePhotoStatusReadout(img) {
 }
 
 function loadOriginalImageElement(dataUrl) {
-  if (cachedOriginalImage && cachedOriginalSrc === dataUrl) {
-    return Promise.resolve(cachedOriginalImage);
+  if (cachedOriginalImagePromise && cachedOriginalSrc === dataUrl) {
+    return cachedOriginalImagePromise;
   }
-  return new Promise((resolve, reject) => {
+  const decodePromise = new Promise((resolve, reject) => {
     const sourceImg = new Image();
-    sourceImg.onload = () => {
-      cachedOriginalImage = sourceImg;
-      cachedOriginalSrc = dataUrl;
-      resolve(sourceImg);
-    };
+    sourceImg.onload = () => resolve(sourceImg);
     sourceImg.onerror = reject;
     sourceImg.src = dataUrl;
   });
+  cachedOriginalImagePromise = decodePromise;
+  cachedOriginalSrc = dataUrl;
+  // A failed decode is not cached: the next rotation tries again.
+  decodePromise.catch(() => {
+    if (cachedOriginalImagePromise === decodePromise) {
+      cachedOriginalImagePromise = null;
+      cachedOriginalSrc = null;
+    }
+  });
+  return decodePromise;
 }
 
 export async function applyPhotoRotation(rawDegrees, options = {}) {
@@ -144,7 +160,7 @@ export async function applyPhotoRotation(rawDegrees, options = {}) {
   if (!img) return;
 
   if (degrees === 0) {
-    revokeRotatedPreviewUrl();
+    releaseRotatedPhoto();
     img.onload = () => {
       img.classList.remove("hidden");
       img.style.display = "block";
@@ -196,7 +212,8 @@ export async function applyPhotoRotation(rawDegrees, options = {}) {
       if (isObjectUrl) URL.revokeObjectURL(nextUrl);
       return;
     }
-    revokeRotatedPreviewUrl();
+    releaseRotatedPhoto();
+    rotatedPhotoCanvas = canvas;
     if (isObjectUrl) {
       appState.rotatedPreviewObjectUrl = nextUrl;
     }
@@ -215,18 +232,23 @@ export async function applyPhotoRotation(rawDegrees, options = {}) {
     img.src = nextUrl;
   };
 
-  // PNG, not JPEG: the scan upload is drawn from this preview at the same size, so a lossy
-  // preview would halve colour detail (chroma subsampling) before the upload is even encoded.
+  // JPEG, not PNG: encoding a 2048 px PNG takes seconds on a phone. The scan upload is drawn
+  // from `canvas` itself (kept in `rotatedPhotoCanvas`), so the preview's chroma subsampling
+  // never reaches the server.
   if (typeof canvas.toBlob === "function") {
-    canvas.toBlob((blob) => {
-      if (!blob) {
-        applyRotatedUrl(canvas.toDataURL("image/png"), false);
-        return;
-      }
-      applyRotatedUrl(URL.createObjectURL(blob), true);
-    }, "image/png");
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          applyRotatedUrl(canvas.toDataURL("image/jpeg", ROTATED_PREVIEW_JPEG_QUALITY), false);
+          return;
+        }
+        applyRotatedUrl(URL.createObjectURL(blob), true);
+      },
+      "image/jpeg",
+      ROTATED_PREVIEW_JPEG_QUALITY,
+    );
   } else {
-    applyRotatedUrl(canvas.toDataURL("image/png"), false);
+    applyRotatedUrl(canvas.toDataURL("image/jpeg", ROTATED_PREVIEW_JPEG_QUALITY), false);
   }
 }
 
@@ -246,14 +268,28 @@ export async function loadPhotoFile(file) {
     setScanMessage("Could not read the image: " + (readError && readError.message ? readError.message : readError), SCAN_MESSAGE_TONES.ERROR);
     return;
   }
-  revokeRotatedPreviewUrl();
-  cachedOriginalImage = null;
+  releaseRotatedPhoto();
+  cachedOriginalImagePromise = null;
   cachedOriginalSrc = null;
   appState.originalPhotoDataUrl = uprightPhoto.dataUrl;
   appState.originalPhotoName = file.name || "image";
   appState.photoRotationDeg = 0;
   syncRotationControlsUi(0);
   applyPhotoRotation(0, { forceClearPins: true, silent: true });
+  // Decode the photo now, while it is being looked at, so the first 90° tap does not wait for it.
+  loadOriginalImageElement(uprightPhoto.dataUrl).catch(() => {});
+}
+
+/** Pixels the scan is drawn from: the full-quality rotated canvas, or the shown photo at 0°. */
+function getScanSourceImage(img) {
+  if (
+    rotatedPhotoCanvas &&
+    rotatedPhotoCanvas.width === img.naturalWidth &&
+    rotatedPhotoCanvas.height === img.naturalHeight
+  ) {
+    return rotatedPhotoCanvas;
+  }
+  return img;
 }
 
 export async function runMapScan() {
@@ -293,7 +329,7 @@ export async function runMapScan() {
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(img.naturalWidth * imageScale);
   canvas.height = Math.round(img.naturalHeight * imageScale);
-  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  canvas.getContext("2d").drawImage(getScanSourceImage(img), 0, 0, canvas.width, canvas.height);
 
   const mapNameInput = $("map-name");
   const mapTypeSelect = $("map-type");
@@ -516,6 +552,13 @@ export async function runMapScan() {
   closeTransposeView();
   await loadRoute();
   refreshCredits();
+  // The Transpose sheet that holds the scan message is closed now: a failed OSM merge (busy
+  // Overpass, offline) would otherwise only show up the next time the sheet is opened.
+  if (scanJson.osm_merge && scanJson.osm_merge.status === "failed") {
+    const osmFailureNotice = "Map saved without OSM data · " + osmMergeNote + " · tap Paths later to merge it";
+    setStatusLine(osmFailureNotice);
+    showToast(osmFailureNotice);
+  }
   window.dispatchEvent(
     new CustomEvent("trailgraph:history-updated", { detail: historyItem }),
   );

@@ -51,7 +51,6 @@ export const appState = {
   dijkstraRouteLayer: null,
   manualPositionSet: false,
   isOffline: false,
-  cachedSampleGraph: null,
   lastScanResult: null,
   preferredGoalKind: null,
   photoOverlay: null,

@@ -1,4 +1,4 @@
-//! Relate graph layer: schema, seed, routing, geo-referencing, and scan insert.
+//! Relate graph layer: schema, routing, geo-referencing, and scan insert.
 //!
 //! Public types use full domain names (`GraphNode`, `GraphEdge`, `AffineTransform`).
 //! Cypher property keys and JSON wire fields remain stable.
@@ -9,7 +9,6 @@ mod poi_snap;
 mod proximity;
 mod routing;
 mod scan_insert;
-mod seed_demo;
 mod share;
 mod types_and_helpers;
 
@@ -42,7 +41,6 @@ pub use osm_store::{
     osm_seed_summary, record_osm_upload, save_merge_review, save_reviewed_items, store_osm_seed, stored_osm_tolerance,
 };
 pub use path_filter::{canonical_difficulty, PathFilter};
-pub use seed_demo::seed_demo;
 pub use share::{
     export_map_bundle_entry, import_map_bundle_entry, ImportedMapSummary, MapExport, SHARE_BUNDLE_FORMAT,
     SHARE_BUNDLE_VERSION,

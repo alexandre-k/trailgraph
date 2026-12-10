@@ -5,7 +5,7 @@
  * (Transpose a Map), OpenStreetMap's missing paths and places are merged in as in a scan.
  *
  * Only a map saved in RelateDB has a stored photo to re-read: every History map (desktop server or
- * the phone's embedded one). The demo map, the offline sample and an on-device (standalone) scan
+ * the phone's embedded one). The empty default map and an on-device (standalone) scan
  * have none, so the button is disabled there and says why. The rebuild replaces the map's paths, so
  * a first tap arms the button ("Confirm") and only a second tap within
  * `CONFIRM_WINDOW_MILLISECONDS` runs it.

@@ -694,24 +694,13 @@
               <span class="absolute w-1.5 h-1.5 rounded-full bg-ink-primary"></span>
             </div>
           </div>
-          <div id="photo-rotation-controls" class="ios-glass-card p-2.5 flex flex-col gap-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[15px] text-accent-cyan" aria-hidden="true">explore</span>
-                <span class="font-label text-label-sm text-ink-primary">North / Rotate</span>
-                <span id="photo-rotation-readout" class="font-mono text-mono-sm ios-metric text-accent-cyan">0°</span>
-              </div>
-              <div class="flex items-center gap-1">
-                <button id="btn-rotate-ccw" type="button" title="Rotate 90° counter-clockwise" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">↺ 90°</button>
-                <button id="btn-rotate-cw" type="button" title="Rotate 90° clockwise" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">↻ 90°</button>
-                <button id="btn-rotate-reset" type="button" title="Reset rotation to 0°" class="ios-glass-btn px-2.5 py-1 text-ink-muted font-label text-label-sm">Reset</button>
-              </div>
+          <div id="photo-rotation-controls" class="ios-glass-card p-2.5 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[15px] text-accent-cyan" aria-hidden="true">explore</span>
+              <span class="font-label text-label-sm text-ink-primary">North / Rotate</span>
+              <span id="photo-rotation-readout" class="font-mono text-mono-sm ios-metric text-accent-cyan">0°</span>
             </div>
-            <div class="flex items-center gap-2">
-              <span class="font-mono text-mono-sm text-ink-muted">-180°</span>
-              <input id="photo-rotation-slider" type="range" min="-180" max="180" step="1" value="0" aria-label="Fine map rotation angle" class="flex-1 h-1.5 bg-white/20 rounded-lg appearance-none cursor-pointer accent-accent-cyan" />
-              <span class="font-mono text-mono-sm text-ink-muted">+180°</span>
-            </div>
+            <button id="btn-rotate-ccw" type="button" title="Rotate 90° counter-clockwise" aria-label="Rotate photo 90° counter-clockwise" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">↺ 90°</button>
           </div>
           <button id="btn-set-photo-pin" type="button" class="ios-glass-btn w-full min-h-11 px-3 py-2 border-route-orange/70 font-label text-label-lg">
             <span class="material-symbols-outlined text-[16px] text-route-orange">my_location</span>

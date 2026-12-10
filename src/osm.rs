@@ -1037,24 +1037,83 @@ pub fn form_url_encode(text: &str) -> String {
     encoded
 }
 
-/// Run `query` on the Overpass instance at `overpass_url` and return the JSON text.
+/// Waits before the second and third try when Overpass answers that it is busy. A busy public
+/// instance refuses at once (it has no free query slot), so these waits are most of the cost.
+pub const OVERPASS_BUSY_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(15)];
+
+/// Whether an Overpass HTTP status means "busy, ask again later": rate limited (429) or no free
+/// query slot / gateway gave up (502, 503, 504). Other failures are not retried.
+pub fn is_overpass_busy_status(status: u16) -> bool {
+    matches!(status, 429 | 502 | 503 | 504)
+}
+
+/// Plain text of an Overpass error page: tags dropped, whitespace collapsed, at most
+/// `max_chars` characters (an ellipsis marks a cut).
+pub fn summarize_overpass_error_body(body: &str, max_chars: usize) -> String {
+    let mut plain_text = String::with_capacity(body.len());
+    let mut inside_tag = false;
+    for character in body.chars() {
+        match character {
+            '<' => {
+                inside_tag = true;
+                plain_text.push(' ');
+            }
+            '>' if inside_tag => inside_tag = false,
+            _ if !inside_tag => plain_text.push(character),
+            _ => {}
+        }
+    }
+    let collapsed = plain_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let mut shortened: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+    shortened.push('…');
+    shortened
+}
+
+/// The error message for a failed Overpass reply: what happened first, then the server's own
+/// words without HTML.
+pub fn describe_overpass_failure(status: u16, body: &str, attempt_count: usize) -> String {
+    let server_text = summarize_overpass_error_body(body, 160);
+    let detail = if server_text.is_empty() { String::new() } else { format!(" ({server_text})") };
+    if is_overpass_busy_status(status) {
+        let tries = if attempt_count == 1 { "1 try".to_string() } else { format!("{attempt_count} tries") };
+        format!("Overpass server is busy (HTTP {status}, {tries}); try again in a few minutes{detail}")
+    } else {
+        format!("Overpass answered HTTP {status}{detail}")
+    }
+}
+
+/// Run `query` on the Overpass instance at `overpass_url` and return the JSON text. A busy reply
+/// (`is_overpass_busy_status`) is retried after each of `OVERPASS_BUSY_RETRY_DELAYS`; a network
+/// error or timeout is not, because one try can already take `OVERPASS_QUERY_TIMEOUT_SECONDS`.
 pub async fn fetch_overpass_json(overpass_url: &str, query: &str) -> Result<String, String> {
     let client = OsmHttpClient::new(Duration::from_secs(OVERPASS_QUERY_TIMEOUT_SECONDS + 30))?;
-    let reply = client
-        .send(
-            "POST",
-            overpass_url,
-            None,
-            Some("application/x-www-form-urlencoded"),
-            format!("data={}", form_url_encode(query)),
-        )
-        .await
-        .map_err(|error| format!("Overpass request failed: {error}"))?;
-    if !reply.is_success() {
-        let excerpt: String = reply.body.chars().take(300).collect();
-        return Err(format!("Overpass answered HTTP {}: {excerpt}", reply.status));
+    let form_body = format!("data={}", form_url_encode(query));
+    let mut attempt_count = 0;
+    loop {
+        attempt_count += 1;
+        let reply = client
+            .send("POST", overpass_url, None, Some("application/x-www-form-urlencoded"), form_body.clone())
+            .await
+            .map_err(|error| format!("Overpass request failed: {error}"))?;
+        if reply.is_success() {
+            return Ok(reply.body);
+        }
+        let retry_delay = OVERPASS_BUSY_RETRY_DELAYS.get(attempt_count - 1).copied();
+        match retry_delay {
+            Some(delay) if is_overpass_busy_status(reply.status) => {
+                eprintln!(
+                    "[overpass] HTTP {} (busy), try {attempt_count}; trying again in {} s",
+                    reply.status,
+                    delay.as_secs()
+                );
+                tokio::time::sleep(delay).await;
+            }
+            _ => return Err(describe_overpass_failure(reply.status, &reply.body, attempt_count)),
+        }
     }
-    Ok(reply.body)
 }
 
 #[cfg(test)]
@@ -1103,6 +1162,28 @@ mod tests {
         assert_eq!(lift.protected_node_ids, [11, 12]);
         assert_eq!(lift.relation_ids, [500]);
         assert!(lift.delete_blocker().unwrap().contains("relation/500"));
+    }
+
+    #[test]
+    fn busy_overpass_error_page_becomes_one_short_sentence() {
+        let page = "<?xml version=\"1.0\"?>\n<html><head><title>Gateway Timeout</title></head>\n<body><h1>Gateway Timeout</h1>\n<p>This Overpass API server is currently at capacity.   All query workers are busy.</p></body></html>";
+        assert_eq!(
+            summarize_overpass_error_body(page, 200),
+            "Gateway Timeout Gateway Timeout This Overpass API server is currently at capacity. All query workers are busy."
+        );
+        let message = describe_overpass_failure(504, page, 3);
+        assert!(message.starts_with("Overpass server is busy (HTTP 504, 3 tries); try again in a few minutes ("));
+        assert!(!message.contains('<'));
+        assert!(is_overpass_busy_status(429) && is_overpass_busy_status(502));
+        assert!(!is_overpass_busy_status(400) && !is_overpass_busy_status(500));
+        assert_eq!(describe_overpass_failure(400, "", 1), "Overpass answered HTTP 400");
+    }
+
+    #[test]
+    fn long_overpass_error_text_is_cut_with_an_ellipsis() {
+        let shortened = summarize_overpass_error_body(&"word ".repeat(100), 20);
+        assert_eq!(shortened.chars().count(), 20);
+        assert!(shortened.ends_with('…'));
     }
 
     #[test]

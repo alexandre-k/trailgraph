@@ -113,7 +113,7 @@ function renderKeywordChips(keywords, sourceLabel) {
   refreshKeywordHighlight();
 }
 
-/** Keyword set from the drawn graph (standalone scan, offline sample, or a RelateDB reply that failed). */
+/** Keyword set from the drawn graph (standalone scan, or a RelateDB reply that failed). */
 function localKeywordSet() {
   return {
     poiKeywords: buildPoiKeywordSet(poiRecordsFromGraph(appState.activeMapNodes, appState.renderedNetwork)),

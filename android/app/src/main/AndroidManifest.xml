@@ -10,7 +10,9 @@
         - ACCESS_FINE_LOCATION + ACCESS_COARSE_LOCATION: Live GPS (navigator.geolocation) and the
           GnssStatus plugin (LocationManager.registerGnssStatusCallback needs FINE).
         No CAMERA: the "Take photo" input (capture="environment") hands off to the camera app via
-        ACTION_IMAGE_CAPTURE, which needs no permission when CAMERA is not declared.
+        ACTION_IMAGE_CAPTURE, which needs no permission when CAMERA is not declared. The <queries>
+        entry below makes camera apps visible (Android 11+ package visibility); without it
+        Capacitor's resolveActivity check finds no camera and falls back to the gallery picker.
         Sharing to LocalSend goes through Android's ACTION_SEND share sheet (@capacitor/share),
         which needs no Nearby devices / Bluetooth permission; the receiving app asks for its own.
     -->
@@ -28,6 +30,12 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" tools:node="remove" />
     <!-- Lint reads this removal marker as a camera request; it removes the permission instead. -->
     <uses-permission android:name="android.permission.CAMERA" tools:node="remove" tools:ignore="PermissionImpliesUnsupportedChromeOsHardware" />
+
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"

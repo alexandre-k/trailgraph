@@ -22,7 +22,7 @@ The relationships that matter:
   - On a server (Docker, Fly.io) the whole store is one file on one mounted volume (`/data/trailgraph.rl`).
   - The same file can be inspected or queried with the `relate` CLI when the server is stopped (a `.rl` file has a single writer, and the server binds its port before opening the file so a second copy exits instead of opening it twice).
 - **What the graph models:**
-  - Nodes: `:MapRecord` (one per scanned map: name, type, calibration, image path, counts), `:Junction` (path endpoints and crossings), `:POI` (named places with category, GPS and pixel position), demo nodes (`:UserLocation`, `:Waypoint`, `:Amenity`) for the built-in park, ski, forest and subway scenarios, and OSM merge state (`:OsmSeed`, `:OsmRemovalCandidate`, `:OsmChangeset`).
+  - Nodes: `:MapRecord` (one per scanned map: name, type, calibration, image path, counts), `:Junction` (path endpoints and crossings), `:POI` (named places with category, GPS and pixel position), and OSM merge state (`:OsmSeed`, `:OsmRemovalCandidate`, `:OsmChangeset`).
   - Walkable relationships: `:PATH_TO` / `:PATH` (walkways, roads, trails), `:SKI_RUN`, `:LIFT_TO` (directed uphill), `:EXIT_TO` and `:SNAPPED_TO` (POI onto its path), each with `distance_m`, `difficulty`, step-free flag, path type and the GPS polyline.
   - `:NEAR {distance_m, near_kind, radius_m}`: spatial links rebuilt after every change.
   - Every node and edge carries `scn` / `map_id`, so one file holds many maps and a map is deleted or exported as one subgraph.
@@ -33,7 +33,7 @@ The relationships that matter:
 ### Prerequisites
 
 - Rust 1.99 or newer (Relate 1.5 needs it): `rustup update stable`.
-- **An OpenAI-compatible chat completions endpoint with a vision model** for map scanning. TrailGraph sends the map image and a prompt to `POST /v1/chat/completions` (OpenAI format, image as a data URL) to read labels, pictograms and run badges. Any server that speaks that API works: llama.cpp `llama-server`, vLLM, Ollama, LM Studio, OpenRouter or OpenAI. Without it, the demo routes still work, but scans only get the computer-vision paths and no named POIs.
+- **An OpenAI-compatible chat completions endpoint with a vision model** for map scanning. TrailGraph sends the map image and a prompt to `POST /v1/chat/completions` (OpenAI format, image as a data URL) to read labels, pictograms and run badges. Any server that speaks that API works: llama.cpp `llama-server`, vLLM, Ollama, LM Studio, OpenRouter or OpenAI. Without a reachable endpoint, scans still trace paths with computer vision but get no named POIs.
 - Optional: the `relate` CLI (v1.5) to inspect the database.
 
 ### Configure the VLM endpoint
@@ -69,23 +69,26 @@ cargo run --release
 # TrailGraph on http://0.0.0.0:3000 (data_dir=.)
 ```
 
-On the first start the server creates `trailgraph.rl` and seeds four demo scenarios (park, ski, forest, subway).
+On the first start the server creates an empty `trailgraph.rl`. New installs have no demo data: the graph fills up as you scan maps.
 
 ### First result
 
-```bash
-# Step-free park route from the gate (the stairs shortcut is excluded)
-curl 'localhost:3000/api/route?scenario=park&lat=35.6605&lon=139.729'
-curl 'localhost:3000/api/route?scenario=subway&lat=35.68925&lon=139.7001'
-```
+Open http://localhost:3000, click **Transpose a Map**, upload or photograph a map, set Pin 1 and Pin 2 on the photo and on the map (paste GPS or use Live GPS), and press **Transpose Map**. The paths, POIs and junctions are written to `trailgraph.rl`.
 
-Then open http://localhost:3000, click **Transpose a Map**, upload or photograph a map, set Pin 1 and Pin 2 on the photo and on the map (paste GPS or use Live GPS), and press **Transpose Map**. The scan is stored in the graph and listed by `curl localhost:3000/api/maps`. The same scan from the command line:
+The same from the command line, with the bundled sample map:
 
 ```bash
+# Scan a map (needs the VLM endpoint above for named POIs)
 curl -X POST localhost:3000/api/scan-map \
   -F "image=@web/samples/park-map.svg" \
   -F 'anchor1_px=[10,20]' \
   -F 'anchor1_gps=[35.66,139.73]'
+
+# List saved maps and their ids (map-<seconds>-<n>)
+curl localhost:3000/api/maps
+
+# Route on that map from a GPS position; add &step_free=true or &to=<POI name>
+curl 'localhost:3000/api/route?scenario=<map id>&lat=35.66&lon=139.73'
 ```
 
 ### Inspect the graph with Relate
@@ -118,6 +121,6 @@ Deployment (Docker, Fly.io, GHCR) is in `DEPLOY.md`, the Android APK in `BUILD_A
 
 ## Where the data lives
 
-- **Graph store:** `trailgraph.rl` in `$DATA_DIR`. With the default `DATA_DIR=.`, that is `./trailgraph.rl` at the root of this repo, created and seeded on first run and ignored by git (`.gitignore`). In the Docker image and on Fly.io it is `/data/trailgraph.rl` on the mounted volume.
+- **Graph store:** `trailgraph.rl` in `$DATA_DIR`. With the default `DATA_DIR=.`, that is `./trailgraph.rl` at the root of this repo, created on first run and ignored by git (`.gitignore`). In the Docker image and on Fly.io it is `/data/trailgraph.rl` on the mounted volume.
 - Next to it in `$DATA_DIR`: `maps/` (the stored map images, `maps/{id}.jpg` or `.png`, referenced from each `:MapRecord`), `credits.txt` (scan credits) and `tls/` (self-signed certificate when `HTTPS_PORT` is set).
 - Code that opens it: `src/server.rs` (`AppState::open_with_dirs`) and `src/graph/types_and_helpers.rs` (`open`).

@@ -1284,8 +1284,8 @@ fn delete_map_from_connection(
 }
 
 /// Delete a saved `:MapRecord` and every node scoped to it (`scn` / `map_id`).
-/// Returns `None` when no `:MapRecord` with that id exists, so built-in demo
-/// scenarios (which have no `:MapRecord`) can never be removed through this path.
+/// Returns `None` when no `:MapRecord` with that id exists, so graph data
+/// without a `:MapRecord` can never be removed through this path.
 pub fn delete_map_record(
     database: &Database,
     map_id: &str,
