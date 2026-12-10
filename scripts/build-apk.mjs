@@ -76,6 +76,13 @@ const FORBIDDEN_PERMISSIONS = [
 const TOOLS_NAMESPACE = 'xmlns:tools="http://schemas.android.com/tools"';
 const GPS_FEATURE = '<uses-feature android:name="android.hardware.location.gps" android:required="false" />';
 const NETWORK_SECURITY_ATTRIBUTE = 'android:networkSecurityConfig="@xml/network_security_config"';
+// Android 11+ package visibility: without this query Capacitor's file chooser cannot resolve a
+// camera app for capture="environment" and opens the gallery picker instead.
+const IMAGE_CAPTURE_QUERY_ACTION = 'android.media.action.IMAGE_CAPTURE';
+const IMAGE_CAPTURE_QUERIES =
+  '<queries>\n        <intent>\n            <action android:name="' +
+  IMAGE_CAPTURE_QUERY_ACTION +
+  '" />\n        </intent>\n    </queries>\n\n    ';
 const NETWORK_SECURITY_CONFIG_PATH = 'android/app/src/main/res/xml/network_security_config.xml';
 const SYNCED_WEB_ASSETS_DIR = 'android/app/src/main/assets/public';
 const GENERATED_NETWORK_SECURITY_CONFIG_PATH =
@@ -107,6 +114,9 @@ function ensureManifestPermissions(manifestPath) {
   ];
   if (additions.length) {
     manifestXml = manifestXml.replace('</manifest>', additions.map((line) => `    ${line}\n`).join('') + '</manifest>');
+  }
+  if (!manifestXml.includes(IMAGE_CAPTURE_QUERY_ACTION)) {
+    manifestXml = manifestXml.replace(/<application\b/, `${IMAGE_CAPTURE_QUERIES}<application`);
   }
   if (!manifestXml.includes(NETWORK_SECURITY_ATTRIBUTE)) {
     manifestXml = manifestXml
@@ -142,6 +152,10 @@ function verifyMergedManifestPermissions(variantName) {
   console.log(`Merged manifest permissions: ${requestedPermissions.join(', ')}`);
   if (!mergedXml.includes(NETWORK_SECURITY_ATTRIBUTE)) {
     console.error('Merged manifest lost android:networkSecurityConfig; LAN cleartext would be blocked.');
+    process.exit(1);
+  }
+  if (!mergedXml.includes(IMAGE_CAPTURE_QUERY_ACTION)) {
+    console.error('Merged manifest lost the IMAGE_CAPTURE <queries> entry; Take a Picture would open the gallery.');
     process.exit(1);
   }
   if (existsSync(GENERATED_NETWORK_SECURITY_CONFIG_PATH)) {

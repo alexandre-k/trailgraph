@@ -69,7 +69,7 @@ import {
   loadPhotoFile,
   applyPhotoRotation,
   syncRotationControlsUi,
-  revokeRotatedPreviewUrl,
+  releaseRotatedPhoto,
 } from "./map-scanner.js";
 import { mergeMapHistory, removeHistoryEntries } from "./coord-math.js";
 import {
@@ -1369,7 +1369,7 @@ function wireCalibration() {
         img.removeAttribute("src");
         img.classList.add("hidden");
       }
-      revokeRotatedPreviewUrl();
+      releaseRotatedPhoto();
       appState.originalPhotoDataUrl = null;
       appState.originalPhotoName = "";
       appState.photoRotationDeg = 0;
@@ -1399,21 +1399,6 @@ function wireCalibration() {
   if (rotateCcwBtn) {
     rotateCcwBtn.onclick = () =>
       rotatePhoto((appState.photoRotationDeg || 0) - 90);
-  }
-  const rotateCwBtn = $("btn-rotate-cw");
-  if (rotateCwBtn) {
-    rotateCwBtn.onclick = () =>
-      rotatePhoto((appState.photoRotationDeg || 0) + 90);
-  }
-  const rotateResetBtn = $("btn-rotate-reset");
-  if (rotateResetBtn) {
-    rotateResetBtn.onclick = () => rotatePhoto(0);
-  }
-  const rotateSlider = $("photo-rotation-slider");
-  if (rotateSlider) {
-    rotateSlider.oninput = () => {
-      rotatePhoto(parseFloat(rotateSlider.value));
-    };
   }
 
   const fileIn = $("file-in");
