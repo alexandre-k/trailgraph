@@ -9,6 +9,7 @@ import {
   appState,
   setScanMessage,
   setStatusLine,
+  showToast,
   SCAN_MESSAGE_TONES,
   loadHistoryFromStorage,
   saveHistoryToStorage,
@@ -551,6 +552,13 @@ export async function runMapScan() {
   closeTransposeView();
   await loadRoute();
   refreshCredits();
+  // The Transpose sheet that holds the scan message is closed now: a failed OSM merge (busy
+  // Overpass, offline) would otherwise only show up the next time the sheet is opened.
+  if (scanJson.osm_merge && scanJson.osm_merge.status === "failed") {
+    const osmFailureNotice = "Map saved without OSM data · " + osmMergeNote + " · tap Paths later to merge it";
+    setStatusLine(osmFailureNotice);
+    showToast(osmFailureNotice);
+  }
   window.dispatchEvent(
     new CustomEvent("trailgraph:history-updated", { detail: historyItem }),
   );
