@@ -213,6 +213,25 @@ export function buildShareFileName(bundle, date = new Date()) {
   return "trailgraph-" + namePart + "-" + datePart + SHARE_FILE_EXTENSION;
 }
 
+/** MIME type and endpoint of the whole-database export (`GET /api/database/export`). */
+export const DATABASE_FILE_MIME_TYPE = "application/octet-stream";
+export const DATABASE_EXPORT_PATH = "/api/database/export";
+
+/** `trailgraph-20261208-1530.rl`: the whole RelateDB bundle, stamped with local date and time. */
+export function buildDatabaseFileName(date = new Date()) {
+  const twoDigits = (value) => String(value).padStart(2, "0");
+  return (
+    "trailgraph-" +
+    date.getFullYear() +
+    twoDigits(date.getMonth() + 1) +
+    twoDigits(date.getDate()) +
+    "-" +
+    twoDigits(date.getHours()) +
+    twoDigits(date.getMinutes()) +
+    ".rl"
+  );
+}
+
 /** Toast text for a `POST /api/maps/import` response. */
 export function describeImportResult(importResponse) {
   const totals = (importResponse && importResponse.totals) || {};

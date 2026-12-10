@@ -3,6 +3,7 @@
 //! Public types use full domain names (`GraphNode`, `GraphEdge`, `AffineTransform`).
 //! Cypher property keys and JSON wire fields remain stable.
 
+mod database_export;
 mod osm_store;
 mod path_filter;
 mod poi_snap;
@@ -40,6 +41,7 @@ pub use osm_store::{
     list_osm_changesets, load_conflation_features, load_merge_review, load_osm_seed, merge_osm_pois_into_map, move_poi_to_survey_position,
     osm_seed_summary, record_osm_upload, save_merge_review, save_reviewed_items, store_osm_seed, stored_osm_tolerance,
 };
+pub use database_export::export_database_bundle;
 pub use path_filter::{canonical_difficulty, PathFilter};
 pub use share::{
     export_map_bundle_entry, import_map_bundle_entry, ImportedMapSummary, MapExport, SHARE_BUNDLE_FORMAT,

@@ -3250,13 +3250,15 @@ The complete, current reference with every field is `ARCHITECTURE.md` (`src/serv
 - **`GET /api/maps/{id}/image`**: the work image stored as `$DATA_DIR/maps/{id}.jpg` (`.png` for a rectified map; the content type is detected from the bytes). **`GET /api/maps/{id}/original-image`**: the original photo of a rectified map, `maps/{id}-original.jpg`.
 - **`POST /api/maps/{id}/cypher`** with `{"query": "...", "params": {...}}`: `$map_id` and `$scn` are bound to `{id}` unless given; runs through `Connection::query_with_params` and returns `{map_id, query, columns, column_types, rows, row_count, stats, elapsed_ms}`. `CALL trailgraph.refresh_pois()` re-reads the places with the VLM; POIs created by a query are auto-snapped.
 - **`POST /api/maps/{id}/pois/refresh`**, **`POST /api/maps/{id}/reextract`** (rebuild the paths from the stored photo with the current extractor, keep the POIs; no VLM, no credit).
-- **`GET /api/maps/{id}/export`**, **`POST /api/maps/import`** (Chapter 25).
+- **`GET /api/maps/{id}/export`**, **`POST /api/maps/import`**, **`GET /api/database/export`** (Chapter 25).
 - **`POST /api/maps/{id}/osm-seed`**, **`POST …/osm-diff`**, **`GET`/`POST …/osm-review`**, **`GET …/export-osc`**, **`GET …/export-osm?format=josm|geojson`**, **`POST …/osm-upload`** (Chapter 26).
 - **`GET /api/route?scenario=…&lat=…&lon=…&from=…&to=…&step_free=…&path_filter=…`**: weighted Dijkstra (§19), returning `edges`, `nodes`, `network`, `all_nodes`, `total_m`, `snap_m` and a display `cypher` string.
 
 ## 25. Sharing maps offline
 
 A map can be exported as a **`.trailgraph.json` bundle** (`GET /api/maps/{id}/export`, or all maps at once): the `:MapRecord` with its bounds and `transform_json`, every junction, POI and edge, the stored image as base64 (unless `?image=false`) and, for a rectified map, the original photo and its model. The bundle is plain JSON, so it travels by any means: LocalSend, a messaging app, a USB stick.
+
+The whole database can also leave the phone as a file: *Whole database* → *Share / Save trailgraph.rl* in the Export sheet calls **`GET /api/database/export`**, which returns a consistent copy of `trailgraph.rl` (every map, junction, POI and edge; map images stay in `maps/`). The server holds the live file open for writing, so it checkpoints, copies the bundle and republishes the copy with `Database::clone` before sending it. The result is a backup or something to inspect with RelateDB tools; to move maps between devices, the merge-only `.trailgraph.json` bundles stay the right tool.
 
 **Import is merge-only** (`POST /api/maps/import`, 160 MiB body limit): a map whose id already exists is skipped, a new one is inserted with its nodes and edges, and an image is written only where none exists. Importing the same bundle twice therefore adds nothing the second time; import is **idempotent**, so a group can pass bundles around freely without creating duplicates. The reply lists per-map summaries and totals.
 

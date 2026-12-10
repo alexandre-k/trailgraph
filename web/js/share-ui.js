@@ -10,12 +10,19 @@
  * JSON, or an image-free light copy when images are off or the text is large; in the app it
  * refuses copies beyond Android's clipboard limit and points to Share / Save.
  *
+ * The whole RelateDB (`trailgraph.rl`) exports from `GET /api/database/export`: in the app the
+ * Filesystem plugin downloads it natively into the cache (no base64 through the bridge) and the
+ * Share plugin hands it on; browsers share or download it as a file.
+ *
  * Import reads a file or pasted JSON and posts it to `POST /api/maps/import`, which merges
  * into RelateDB and never replaces local data.
  */
 
 import { $, appState, setStatusLine, showToast } from "./state.js";
 import { getJson, postJson } from "./graph-api.js";
+import { resolveBackendRequestUrl } from "./endpoint-config.js";
+import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
+import { waitForEmbeddedBackend } from "./embedded-backend.js";
 import {
   combineShareBundles,
   describeImportResult,
@@ -24,11 +31,14 @@ import {
   parseShareBundleText,
   prepareClipboardPayload,
   buildShareFileCandidates,
+  buildDatabaseFileName,
   buildShareFileName,
   pickShareableFile,
   summarizeShareBundle,
   utf8ByteLength,
   ANDROID_CLIPBOARD_MAX_BYTES,
+  DATABASE_EXPORT_PATH,
+  DATABASE_FILE_MIME_TYPE,
   SHARE_FILE_MIME_TYPE,
 } from "./share-bundle.js";
 import { canReadClipboard, isNativeApp, readClipboardText, writeClipboardText } from "./clipboard.js";
@@ -36,6 +46,7 @@ import { canReadClipboard, isNativeApp, readClipboardText, writeClipboardText } 
 export const MAPS_IMPORTED_EVENT = "trailgraph:maps-imported";
 
 const IMPORT_TIMEOUT_MS = 180000;
+const DATABASE_EXPORT_TIMEOUT_MS = 180000;
 const EXPORT_SCOPES = Object.freeze({ ACTIVE: "active", ALL: "all" });
 const SEGMENT_ACTIVE_CLASS = "ios-glass-pill-active px-3 py-1 font-label text-label-sm";
 const SEGMENT_IDLE_CLASS = "px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm";
@@ -50,10 +61,16 @@ const shareState = {
   bundleText: "",
   prepareSequence: 0,
   isImporting: false,
+  isExportingDatabase: false,
 };
 
 function setExportMessage(text) {
   const element = $("share-export-message");
+  if (element) element.textContent = text || "";
+}
+
+function setDatabaseMessage(text) {
+  const element = $("share-database-message");
   if (element) element.textContent = text || "";
 }
 
@@ -270,6 +287,123 @@ async function shareBundleAsFile() {
   setExportMessage("Saved " + fileName + " — send it with LocalSend");
 }
 
+function describeShareError(error) {
+  return String((error && (error.message || error.errorMessage || error.code)) || error || "unknown error");
+}
+
+/** Absolute (or same-origin) URL of the database export, or `{ error }` when there is no server. */
+async function resolveDatabaseExportUrl() {
+  const target = resolveBackendRequestUrl(DATABASE_EXPORT_PATH, {
+    backendBaseUrl: getBackendBaseUrl(),
+    isNativeApp: isNativeApp(),
+  });
+  if (target.error) return { error: target.error };
+  if (usesEmbeddedBackend() && !(await waitForEmbeddedBackend())) {
+    return { error: "the TrailGraph server inside the app did not start" };
+  }
+  return { url: target.url };
+}
+
+/** App: download the bundle natively into the cache, then hand it to Android's share sheet. */
+async function shareDatabaseNatively(plugins, exportUrl, fileName) {
+  const cachePath = "exports/" + fileName;
+  try {
+    await plugins.filesystem.mkdir({ path: "exports", directory: "CACHE", recursive: true });
+  } catch {
+    // Already there.
+  }
+  try {
+    await plugins.filesystem.downloadFile({
+      url: exportUrl,
+      path: cachePath,
+      directory: "CACHE",
+      recursive: true,
+      connectTimeout: 10000,
+      readTimeout: DATABASE_EXPORT_TIMEOUT_MS,
+    });
+  } catch (error) {
+    return "Could not export the database (" + describeShareError(error) + ")";
+  }
+  try {
+    const { uri } = await plugins.filesystem.getUri({ path: cachePath, directory: "CACHE" });
+    await plugins.share.share({ files: [uri], dialogTitle: "Send " + fileName });
+    return "Shared " + fileName;
+  } catch (error) {
+    const reason = describeShareError(error);
+    return /cancel/i.test(reason) ? "Share cancelled" : "Could not share " + fileName + " (" + reason + ")";
+  }
+}
+
+/** Browser: fetch the bundle, offer it to the Web Share API, else download it. */
+async function shareDatabaseFromBrowser(exportUrl, fileName) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), DATABASE_EXPORT_TIMEOUT_MS);
+  let databaseBlob;
+  try {
+    const response = await fetch(exportUrl, { signal: controller.signal });
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({}));
+      return "Database export failed (" + (errorBody.error || "HTTP " + response.status) + ")";
+    }
+    databaseBlob = await response.blob();
+  } catch (error) {
+    return controller.signal.aborted
+      ? "Database export timed out"
+      : "Server unreachable — the database lives on the server (" + describeShareError(error) + ")";
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const databaseFile = new File([databaseBlob], fileName, { type: DATABASE_FILE_MIME_TYPE });
+  const canShareFile =
+    typeof navigator.share === "function" &&
+    typeof navigator.canShare === "function" &&
+    navigator.canShare({ files: [databaseFile] });
+  if (canShareFile) {
+    try {
+      await navigator.share({ files: [databaseFile] });
+      return "Shared " + fileName + " (" + formatByteSize(databaseBlob.size) + ")";
+    } catch (error) {
+      if (error && error.name === "AbortError") return "Share cancelled";
+      // The fetch used up the tap's user gesture, or the browser refused the file: save instead.
+      console.warn("Web Share failed, saving the database instead", error);
+    }
+  }
+  const blobUrl = URL.createObjectURL(databaseFile);
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+  return "Saved " + fileName + " (" + formatByteSize(databaseBlob.size) + ")";
+}
+
+async function shareDatabaseFile() {
+  if (shareState.isExportingDatabase) return;
+  shareState.isExportingDatabase = true;
+  const databaseButton = $("btn-share-database");
+  if (databaseButton) databaseButton.disabled = true;
+  const fileName = buildDatabaseFileName();
+  setDatabaseMessage("Preparing " + fileName + "…");
+  try {
+    const target = await resolveDatabaseExportUrl();
+    if (target.error) {
+      setDatabaseMessage("Server unreachable — " + target.error);
+      return;
+    }
+    const plugins = nativeSharePlugins();
+    const message = plugins
+      ? await shareDatabaseNatively(plugins, target.url, fileName)
+      : await shareDatabaseFromBrowser(target.url, fileName);
+    setDatabaseMessage(message);
+  } finally {
+    shareState.isExportingDatabase = false;
+    if (databaseButton) databaseButton.disabled = false;
+  }
+}
+
 async function copyBundleToClipboard() {
   if (!shareState.bundle) return;
   const payload = prepareClipboardPayload(shareState.bundle, {
@@ -394,6 +528,7 @@ export function openShareSheet(tabName = "export") {
   shareState.scope = appState.activeHistoryId ? EXPORT_SCOPES.ACTIVE : EXPORT_SCOPES.ALL;
   renderExportControls();
   setExportMessage("");
+  setDatabaseMessage("");
   setImportMessage("");
   // One sheet at a time: History steps aside and comes back when this sheet closes.
   const historySheet = $("history-sheet");
@@ -456,6 +591,8 @@ export function initShareSheet() {
   if (fileButton) fileButton.onclick = () => shareBundleAsFile();
   const clipboardButton = $("btn-share-clipboard");
   if (clipboardButton) clipboardButton.onclick = () => copyBundleToClipboard();
+  const databaseButton = $("btn-share-database");
+  if (databaseButton) databaseButton.onclick = () => shareDatabaseFile();
 
   const fileInput = $("share-import-file");
   if (fileInput) {

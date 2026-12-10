@@ -2,6 +2,20 @@
 
 GPS-anchored trail/park/ski/subway routing on an embedded [Relate](https://relatedb.ai) graph (`trailgraph.rl`), served by one Rust binary (axum) with a Leaflet satellite UI.
 
+## Demo
+
+A transposed park map (338 graph nodes, 23 POIs) over satellite imagery, with a route from Live GPS to a POI:
+
+![TrailGraph desktop: transposed map graph and active route](docs/assets/demo-route.jpg)
+
+The RelateDB Cypher drawer runs `trailgraph.route_from_gps` against the same graph, and Smart Search keywords come from the map's POIs:
+
+![TrailGraph Cypher drawer with route_from_gps results](docs/assets/demo-cypher.jpg)
+
+<p align="center">
+  <img src="docs/assets/demo-mobile.jpg" alt="TrailGraph on a phone" width="300" />
+</p>
+
 ## Quick start
 
 ```bash
@@ -71,3 +85,7 @@ curl -X POST localhost:3000/api/scan-map \
   -F 'anchor1_px=[10,20]' \
   -F 'anchor1_gps=[35.66,139.73]'
 ```
+
+## License
+
+TrailGraph is released under the [MIT License](LICENSE).

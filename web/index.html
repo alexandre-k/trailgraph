@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>TrailGraph — Main Map &amp; History</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#172535" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
   <script>
@@ -576,6 +581,17 @@
           </div>
           <p class="font-body text-body-sm text-ink-muted">Pick <span class="text-ink-primary">LocalSend</span> in the share sheet to send the file, or copy the JSON and send it with LocalSend's text transfer. Large copies drop images automatically so the clipboard never stalls.</p>
           <p id="share-export-message" class="font-mono text-mono-sm ios-metric text-ink-secondary min-h-[1.2em]" aria-live="polite"></p>
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <span class="flex flex-col">
+              <span class="font-label text-label-lg">Whole database</span>
+              <span class="font-body text-body-sm text-ink-muted">The RelateDB file (.rl) with every map, path, node, edge and POI, for backup or opening in RelateDB tools. Map images are not inside it.</span>
+            </span>
+            <button id="btn-share-database" type="button" class="ios-glass-btn min-h-11 px-4 py-2.5 font-label text-label-lg">
+              <span class="material-symbols-outlined text-[18px] text-accent-teal" aria-hidden="true">database</span>
+              Share / Save trailgraph.rl
+            </button>
+            <p id="share-database-message" class="font-mono text-mono-sm ios-metric text-ink-secondary min-h-[1.2em]" aria-live="polite"></p>
+          </div>
         </section>
 
         <section id="share-import-panel" class="hidden flex-col gap-3" role="tabpanel" aria-labelledby="share-tab-import">

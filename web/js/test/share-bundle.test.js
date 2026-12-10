@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildDatabaseFileName,
   buildShareFileName,
   combineShareBundles,
   describeImportResult,
@@ -112,5 +113,12 @@ describe("LocalSend file sharing", () => {
     const payload = prepareClipboardPayload(heavy, { maxBytes: ANDROID_CLIPBOARD_MAX_BYTES });
     assert.equal(payload.tooLarge, true);
     assert.equal(prepareClipboardPayload(heavy).tooLarge, false);
+  });
+});
+
+describe("database export", () => {
+  it("names the file with the local date and time", () => {
+    assert.equal(buildDatabaseFileName(new Date(2026, 11, 8, 9, 5)), "trailgraph-20261208-0905.rl");
+    assert.equal(buildDatabaseFileName(new Date(2026, 0, 31, 23, 59)), "trailgraph-20260131-2359.rl");
   });
 });

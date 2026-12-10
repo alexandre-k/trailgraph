@@ -7,6 +7,7 @@
 //! - `GET  /api/maps/{id}/image`   — serve persisted JPEG image for map overlay
 //! - `GET  /api/maps/{id}/export`  — `.trailgraph.json` share bundle (`?image=false` for a light copy)
 //! - `POST /api/maps/import`       — merge share-bundle maps into RelateDB (never replaces local data)
+//! - `GET  /api/database/export`   — consistent copy of the whole `trailgraph.rl` RelateDB bundle
 //! - `POST /api/maps/{id}/pois/refresh` — re-extract VLM POIs, project & snap onto RelateDB edges
 //! - `POST /api/maps/{id}/cypher`  — execute parameterized OpenCypher queries against map
 //! - `POST /api/scan-map`          — compatible map scan endpoint delegating to unified pipeline
@@ -55,6 +56,10 @@ pub struct AppState {
     map_jobs: Arc<Mutex<HashMap<String, MapJob>>>,
 }
 
+/// The RelateDB bundle inside the data dir, and where its exports are assembled.
+const DATABASE_FILE_NAME: &str = "trailgraph.rl";
+const DATABASE_EXPORT_SCRATCH_DIR: &str = "export-scratch";
+
 /// Largest upload (multipart or JSON with a base64 photo) a scan accepts.
 const UPLOAD_BODY_LIMIT_BYTES: usize = 40 * 1024 * 1024;
 /// How long a finished background scan waits for its client to collect the result.
@@ -81,8 +86,8 @@ impl AppState {
         std::fs::create_dir_all(data_dir.join("maps"))
             .map_err(|error| format!("create maps dir: {error}"))?;
 
-        let database_file = data_dir.join("trailgraph.rl");
-        let database = graph::open(database_file.to_str().unwrap_or("trailgraph.rl"))?;
+        let database_file = data_dir.join(DATABASE_FILE_NAME);
+        let database = graph::open(database_file.to_str().unwrap_or(DATABASE_FILE_NAME))?;
 
         let credits_file = data_dir.join("credits.txt");
         let credits = std::fs::read_to_string(credits_file)
@@ -129,6 +134,7 @@ pub fn build_router(app_state: AppState) -> Router {
             post(import_maps_handler).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
         )
         .route("/api/maps/{id}/export", get(export_map_handler))
+        .route("/api/database/export", get(export_database_handler))
         .route("/api/maps/{id}/image", get(get_map_image_handler))
         .route("/api/maps/{id}/original-image", get(get_map_original_image_handler))
         .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
@@ -546,6 +552,40 @@ struct ExportQuery {
 
 /// `GET /api/maps/{id}/export`: a one-map share bundle with the `:MapRecord`, every scoped
 /// node and relationship, and (unless `?image=false`) the stored image (JPEG, or PNG for a rectified map) as base64.
+/// `GET /api/database/export`: the whole RelateDB as a self-contained `.rl` bundle (every map,
+/// path, node, edge and POI; map images stay in `maps/` and travel in `.trailgraph.json` bundles).
+async fn export_database_handler(State(app_state): State<AppState>) -> Response {
+    let database = app_state.database.clone();
+    let database_file = app_state.data_dir.join(DATABASE_FILE_NAME);
+    let scratch_dir = app_state.data_dir.join(DATABASE_EXPORT_SCRATCH_DIR);
+    let export_result = tokio::task::spawn_blocking(move || {
+        graph::export_database_bundle(&database, &database_file, &scratch_dir)
+    })
+    .await;
+    let bundle_bytes = match export_result {
+        Ok(Ok(bundle_bytes)) => bundle_bytes,
+        Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("database export task: {join_error}"),
+            )
+        }
+    };
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{DATABASE_FILE_NAME}\""),
+            ),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        bundle_bytes,
+    )
+        .into_response()
+}
+
 async fn export_map_handler(
     State(app_state): State<AppState>,
     AxumPath(map_id): AxumPath<String>,
