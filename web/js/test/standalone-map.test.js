@@ -21,7 +21,10 @@ import {
   buildStandaloneRouteJson,
   difficultyRank,
   haversineMeters,
+  restoreStandaloneGraph,
   routeStandaloneFromPosition,
+  routeStandaloneToPoint,
+  serializeStandaloneGraph,
 } from "../standalone-graph.js";
 import { assembleStandaloneMap } from "../standalone-map.js";
 import { COORDINATE_SPACES, buildDirectVlmPrompt, detectCoordinateSpace, normalizeDirectVlmPlan } from "../vlm-direct.js";
@@ -317,6 +320,25 @@ describe("Standalone routing", () => {
     assert.match(routeStandaloneFromPosition(graph, user, graph.pois[2].id).error, /more than 120 m/);
     assert.equal(difficultyRank("expert"), 3);
     assert.equal(difficultyRank("unknown"), 1);
+  });
+
+  it("keeps a graph through serialization (JSON) with the same routes", () => {
+    const storedText = JSON.stringify(serializeStandaloneGraph(graph));
+    const restored = restoreStandaloneGraph(JSON.parse(storedText));
+    assert.equal(restored.nodes.size, graph.nodes.size);
+    assert.equal(restored.edges.length, graph.edges.length);
+    assert.deepEqual(restored.pois.map((poi) => poi.name), graph.pois.map((poi) => poi.name));
+    assert.deepEqual(restored.unsnappedPois.map((poi) => poi.name), ["Far Shed"]);
+    assert.ok(restored.pois.every((poi) => restored.nodes.get(poi.id) === poi), "POIs are the node objects");
+    const user = applyPixelToGpsTransform(transform, [20, 520]);
+    const original = routeStandaloneFromPosition(graph, user, graph.pois[0].id);
+    const reloaded = routeStandaloneFromPosition(restored, user, restored.pois[0].id);
+    assert.equal(reloaded.totalDist, original.totalDist);
+    assert.deepEqual(reloaded.coordinates, original.coordinates);
+    const pin = applyPixelToGpsTransform(transform, [150, 470]);
+    assert.equal(routeStandaloneToPoint(restored, user, pin).totalDist, routeStandaloneToPoint(graph, user, pin).totalDist);
+    assert.deepEqual(buildStandaloneRouteJson(restored), buildStandaloneRouteJson(graph));
+    assert.throws(() => restoreStandaloneGraph({ version: 99, nodes: [], edges: [] }), /unsupported stored graph/);
   });
 
   it("measures haversine distances", () => {

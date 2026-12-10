@@ -102,6 +102,8 @@ async function postVlmChat(imageDataUrl, prompt, vlmEndpoint) {
       method: "POST",
       jsonBody: buildDirectVlmRequestBody({ model: vlmEndpoint.model, prompt, imageDataUrl }),
       timeoutMs: DIRECT_VLM_TIMEOUT_MS,
+      // The browser-storage site's proxy bills the visitor's own key (`getVlmEndpoint`).
+      headers: vlmEndpoint.apiKey ? { Authorization: "Bearer " + vlmEndpoint.apiKey } : {},
     });
   } catch (transportError) {
     throw new Error("VLM " + transportError.message);

@@ -22,7 +22,7 @@ import {
   vectorPaneOptions,
 } from "./map-view.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
-import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
+import { getBackendBaseUrl, isBrowserStorageMode, usesEmbeddedBackend } from "./endpoints.js";
 import { waitForEmbeddedBackend } from "./embedded-backend.js";
 import { isNativeApp, sendHttpRequest } from "./http-client.js";
 import { buildStandaloneRouteJson } from "./standalone-graph.js";
@@ -176,6 +176,8 @@ export async function deleteAllMapsOnServer() {
 }
 
 export async function refreshCredits() {
+  // The browser-storage site has no credit counter: VLM scans are billed to the visitor's key.
+  if (isBrowserStorageMode()) return null;
   return getJson("/api/billing/credits");
 }
 
@@ -1225,6 +1227,13 @@ export async function loadRoute() {
   if (appState.standaloneGraph) {
     appState.isOffline = true;
     return renderRouteGraph(buildStandaloneRouteJson(appState.standaloneGraph), { isStandalone: true });
+  }
+  if (isBrowserStorageMode()) {
+    // No server graph on the browser-storage site: nothing to draw until a map is scanned or opened.
+    appState.isOffline = true;
+    renderRouteGraph({ network: [], all_nodes: [] }, { isStandalone: true });
+    setStatusLine("Transpose a map to start · your maps stay in this browser (History)");
+    return null;
   }
   const params = new URLSearchParams();
   params.set("scenario", appState.activeScenario || "park");
