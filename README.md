@@ -2,6 +2,17 @@
 
 GPS-anchored trail/park/ski/subway routing on an embedded [Relate](https://relatedb.ai) graph (`trailgraph.rl`), served by one Rust binary (axum) with a Leaflet satellite UI.
 
+## How TrailGraph runs Relate
+
+**As a single file.** The server opens one embedded Relate database file, `$DATA_DIR/trailgraph.rl`
+(`./trailgraph.rl` by default, `/data/trailgraph.rl` in the Docker image and on Fly.io, the app's private
+files directory on Android). Every map, path, junction, POI and edge lives in that one file. Back it up,
+export it, or open it with the `relate` CLI by copying that file.
+
+- Not a directory: there is no multi-file database folder to manage.
+- In memory only in unit tests (`Database::open(":memory:")`), so tests never touch your data.
+- The file has a single writer: stop the server before opening it with `relate query`.
+
 ## Demo
 
 A transposed park map (338 graph nodes, 23 POIs) over satellite imagery, with a route from Live GPS to a POI:
