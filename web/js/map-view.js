@@ -20,6 +20,7 @@ import {
 } from "./gps-heading.js";
 import { describeOriginalMapView, fitOriginalImageZoom, northBearingOnImage } from "./original-image-projection.js";
 import { createOriginalImageCrs, originalPixelLatLng } from "./original-map-crs.js";
+import { clipLatLngsToImage, isLatLngOnImage } from "./original-map-clip.js";
 
 /** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
 const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
@@ -27,10 +28,12 @@ const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
 // Must run before the map (and its default renderer) is created.
 if (ROTATION_PLUGIN_LOADED) installRotationRenderSync(L);
 
+// Paths stay drawn into the corners while the map turns mid-gesture (see rotation-render-sync.js).
+const MAIN_VECTOR_RENDERER = L.svg({ padding: ROTATION_PLUGIN_LOADED ? ROTATION_SAFE_RENDERER_PADDING : 0.1 });
+
 export const map = L.map("main-map", {
   zoomControl: false,
-  // Paths stay drawn into the corners while the map turns mid-gesture (see rotation-render-sync.js).
-  renderer: L.svg({ padding: ROTATION_PLUGIN_LOADED ? ROTATION_SAFE_RENDERER_PADDING : 0.1 }),
+  renderer: MAIN_VECTOR_RENDERER,
   attributionControl: true,
   rotate: ROTATION_PLUGIN_LOADED,
   bearing: 0,
@@ -144,6 +147,63 @@ export function vectorPaneOptions(paneName) {
 }
 
 /**
+ * Map view clip: every vector renderer (paths, route, connectors, POI dots, Cypher hits, OSM
+ * review) is clipped to the original photo's `[0, width] × [0, height]` while the Map view is
+ * shown, so nothing is drawn on the slate around it. The clip polygon is the photo's four corners
+ * in the renderer's layer-point space (the space Leaflet draws the paths in, rotation included),
+ * refreshed after every renderer update (pan, zoom, CRS switch).
+ */
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+const ORIGINAL_IMAGE_CLIP_RENDERERS = [MAIN_VECTOR_RENDERER, ...Object.values(VECTOR_PANE_RENDERERS)];
+let nextClipPathSerial = 1;
+
+function syncRendererImageClip(renderer) {
+  const svgElement = renderer._container;
+  const rootGroup = renderer._rootGroup;
+  if (!svgElement || !rootGroup || !renderer._map) return;
+  const view = appState.originalMapView;
+  const crs = appState.originalMapCrs;
+  if (!isOriginalMapMode() || !view || !crs) {
+    rootGroup.removeAttribute("clip-path");
+    return;
+  }
+  if (!renderer.originalImageClip) {
+    const clipId = "original-image-clip-" + nextClipPathSerial;
+    nextClipPathSerial += 1;
+    const definitions = document.createElementNS(SVG_NAMESPACE, "defs");
+    const clipPath = document.createElementNS(SVG_NAMESPACE, "clipPath");
+    clipPath.setAttribute("id", clipId);
+    clipPath.setAttribute("clipPathUnits", "userSpaceOnUse");
+    const polygon = document.createElementNS(SVG_NAMESPACE, "polygon");
+    clipPath.appendChild(polygon);
+    definitions.appendChild(clipPath);
+    svgElement.insertBefore(definitions, svgElement.firstChild);
+    renderer.originalImageClip = { clipId, polygon };
+  }
+  const corners = [
+    [0, 0],
+    [view.width, 0],
+    [view.width, view.height],
+    [0, view.height],
+  ].map(([pixelX, pixelY]) => map.latLngToLayerPoint(originalPixelLatLng(crs, pixelX, pixelY)));
+  if (!corners.every((corner) => Number.isFinite(corner.x) && Number.isFinite(corner.y))) {
+    rootGroup.removeAttribute("clip-path");
+    return;
+  }
+  renderer.originalImageClip.polygon.setAttribute("points", corners.map((corner) => corner.x + "," + corner.y).join(" "));
+  rootGroup.setAttribute("clip-path", "url(#" + renderer.originalImageClip.clipId + ")");
+}
+
+function syncOriginalImageClips() {
+  ORIGINAL_IMAGE_CLIP_RENDERERS.forEach(syncRendererImageClip);
+}
+
+ORIGINAL_IMAGE_CLIP_RENDERERS.forEach((renderer) => {
+  renderer.on("update", () => syncRendererImageClip(renderer));
+  renderer.on("add", () => syncRendererImageClip(renderer));
+});
+
+/**
  * The user puck: a green dot, or a green arrow pointing along the GNSS course while the phone
  * moves (`updateUserHeading`). The arrow's tip and notch sit symmetric about the icon centre, so
  * the position is the arrow's middle at every rotation.
@@ -180,6 +240,31 @@ export const OVERLAY_OPACITY_STORAGE_KEY = "trailgraph_overlay_opacity_v1";
 /** True while the Map view draws everything on the active map's original photo. */
 export function isOriginalMapMode() {
   return appState.mapViewMode === "map" && Boolean(appState.originalMapView) && map.options.crs === appState.originalMapCrs;
+}
+
+/** Fired on `window` when the view switches between Sat and the Map view (or the Map view's map changes). */
+export const MAP_VIEW_CHANGED_EVENT = "trailgraph:map-view-changed";
+
+/**
+ * Leaflet polyline coordinates of `latLngs` for the view on screen: unchanged on Sat; on the Map
+ * view, only the runs the original photo shows (`clipLatLngsToImage`), or `null` when none.
+ */
+export function polylineLatLngsForView(latLngs) {
+  if (!isOriginalMapMode()) return latLngs && latLngs.length >= 2 ? latLngs : null;
+  const runs = clipLatLngsToImage(appState.originalMapView, latLngs);
+  if (!runs.length) return null;
+  return runs.length === 1 ? runs[0] : runs;
+}
+
+/** The runs of `latLngs` drawn in the view on screen (`[latLngs]` on Sat). */
+export function polylineRunsForView(latLngs) {
+  if (!isOriginalMapMode()) return latLngs && latLngs.length >= 2 ? [latLngs] : [];
+  return clipLatLngsToImage(appState.originalMapView, latLngs);
+}
+
+/** Whether a marker at `latLng` is drawn in the view on screen: always on Sat, on the photo only in the Map view. */
+export function isLatLngShownInView(latLng) {
+  return !isOriginalMapMode() || isLatLngOnImage(appState.originalMapView, latLng);
 }
 
 /**
@@ -281,6 +366,8 @@ function switchMapCrs(targetCrs) {
   map.fire("zoomlevelschange");
 }
 
+let lastAppliedViewKey = null;
+
 export function applyView() {
   if (appState.mapViewMode === "map" && !appState.originalMapView) appState.mapViewMode = "sat";
   const showOriginal = appState.mapViewMode === "map";
@@ -326,6 +413,16 @@ export function applyView() {
   if (appState.photoOverlay) appState.photoOverlay.setOpacity(appState.photoOpacity);
   if (appState.originalImageOverlay) appState.originalImageOverlay.setOpacity(appState.photoOpacity);
   syncOverlayOpacityControl();
+  syncOriginalImageClips();
+  // Layers drawn for the other view (OSM paths, unclipped lines) are redrawn for this one.
+  const viewKey = showOriginal ? appState.originalMapCrs && appState.originalMapCrs.crsKey : "sat";
+  if (viewKey !== lastAppliedViewKey) {
+    const isFirstApply = lastAppliedViewKey === null;
+    lastAppliedViewKey = viewKey;
+    if (!isFirstApply) {
+      window.dispatchEvent(new CustomEvent(MAP_VIEW_CHANGED_EVENT, { detail: { mode: showOriginal ? "map" : "sat" } }));
+    }
+  }
 }
 
 /** The original photo, placed in its own pixel space under the Map CRS. */
@@ -519,6 +616,9 @@ export function showOsmMergeOverlay(shapesByItem, { selectedItemId = null, onSel
     const isSelected = itemId === selectedItemId;
     for (const shape of shapes) {
       const style = shape.style;
+      // On the Map view a shape is cut to the part the original photo shows.
+      const drawnLineLatLngs = shape.kind === "point" ? null : polylineLatLngsForView(shape.latLngs);
+      if (shape.kind === "point" ? !isLatLngShownInView(shape.latLngs[0]) : !drawnLineLatLngs) continue;
       let layer;
       if (shape.kind === "point" && shape.isPrimary && shape.status === "confirmed_removed") {
         layer = L.marker(shape.latLngs[0], {
@@ -542,7 +642,7 @@ export function showOsmMergeOverlay(shapesByItem, { selectedItemId = null, onSel
           dashArray: style.dashArray || null,
         });
       } else {
-        layer = L.polyline(shape.latLngs, {
+        layer = L.polyline(drawnLineLatLngs, {
           ...paneOptions,
           color: style.color,
           weight: (style.weight || 3) + (isSelected ? OSM_MERGE_SELECTED_WEIGHT_BONUS_PX : 0),

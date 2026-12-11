@@ -808,6 +808,17 @@ impl Rectification {
         self.backward.apply_unfolded(self.rectified_to_plane_km(rectified))
     }
 
+    /// True when the original photo shows a GPS `[latitude, longitude]`: in front of the horizon,
+    /// unfolded, and inside the photo's `[0, width] × [0, height]`. The north-up rectified image
+    /// is a rectangle around what the photo sees; this is the part of it the photo really covers.
+    pub fn shows_gps(&self, gps: [f64; 2]) -> bool {
+        self.gps_to_source(gps).is_some_and(|source| {
+            source.iter().all(|value| value.is_finite())
+                && (0.0..=self.source_width).contains(&source[0])
+                && (0.0..=self.source_height).contains(&source[1])
+        })
+    }
+
     /// Rectified coordinate of a source pixel: the exact inverse of `rectified_to_source`
     /// (Newton iterations from the inverted base model), or `None` when it does not converge
     /// to an unfolded point.

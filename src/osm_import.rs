@@ -24,6 +24,7 @@ use crate::osm::{
     OsmSeedElement,
 };
 use crate::osm_diff::{clamp_tolerance, is_point_in_ring, SegmentIndex, TrailGraphPoi};
+use crate::rectify::Rectification;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -84,6 +85,10 @@ pub struct MapFootprint<'a> {
     pub transform: &'a AffineTransform,
     pub width: f64,
     pub height: f64,
+    /// For a map rectified from an oblique photo: its model. The north-up stored image is a
+    /// rectangle around what the photo sees, transparent beyond its horizon and edges; only the
+    /// ground the photo itself shows is part of the map.
+    pub rectification: Option<&'a Rectification>,
 }
 
 impl MapFootprint<'_> {
@@ -93,6 +98,7 @@ impl MapFootprint<'_> {
             && pixel_y.is_finite()
             && (0.0..=self.width).contains(&pixel_x)
             && (0.0..=self.height).contains(&pixel_y)
+            && self.rectification.is_none_or(|rectification| rectification.shows_gps([latitude, longitude]))
     }
 
     fn center(&self) -> (f64, f64) {
@@ -556,10 +562,13 @@ fn push_distinct(points: &mut Vec<(f64, f64)>, point: (f64, f64)) {
 }
 
 /// Add the OSM ways `merged` does not show to it (see the module notes). `includes_ski`
-/// admits ski runs and lifts; a map that is not a ski map takes only paths and roads.
+/// admits ski runs and lifts; a map that is not a ski map takes only paths and roads. Only the
+/// stretches inside the map's footprint are taken: the stored image's geographic rectangle and,
+/// for a map rectified from an oblique photo (`rectification`), the ground that photo shows.
 pub fn merge_osm_paths(
     merged: &mut MergedGraph,
     transform: &AffineTransform,
+    rectification: Option<&Rectification>,
     seed: &[OsmSeedElement],
     tolerance_m: f64,
     includes_ski: bool,
@@ -569,6 +578,7 @@ pub fn merge_osm_paths(
         transform,
         width: merged.width as f64,
         height: merged.height as f64,
+        rectification,
     };
     let (center_latitude, center_longitude) = footprint.center();
     let plane = LocalPlane::new(center_latitude, center_longitude);
@@ -848,7 +858,7 @@ mod tests {
     fn a_way_the_map_already_shows_adds_nothing() {
         let mut merged = extracted_graph();
         let seed = [way(1, &[(11, 100.0, 505.0), (12, 900.0, 505.0)], &[("highway", "residential")], OsmFeatureClass::Path)];
-        let summary = merge_osm_paths(&mut merged, &transform(), &seed, 25.0, false);
+        let summary = merge_osm_paths(&mut merged, &transform(), None, &seed, 25.0, false);
         assert_eq!(summary.paths_added, 0);
         assert_eq!(merged.edges.len(), 1);
     }
@@ -858,7 +868,7 @@ mod tests {
         let mut merged = extracted_graph();
         // A footway leaving the road at x = 400 and going north to y = 200.
         let seed = [way(2, &[(21, 400.0, 500.0), (22, 400.0, 200.0)], &[("highway", "footway")], OsmFeatureClass::Path)];
-        let summary = merge_osm_paths(&mut merged, &transform(), &seed, 25.0, false);
+        let summary = merge_osm_paths(&mut merged, &transform(), None, &seed, 25.0, false);
         assert_eq!(summary.paths_added, 1);
         assert_eq!(summary.edges_split, 1);
         let imported = merged.edges.iter().find(|edge| edge.source.as_deref() == Some(OSM_SOURCE)).expect("imported edge");
@@ -881,7 +891,7 @@ mod tests {
             way(3, &[(31, 200.0, 100.0), (30, 600.0, 100.0), (32, 1400.0, 100.0)], &[("highway", "path")], OsmFeatureClass::Path),
             way(4, &[(30, 600.0, 100.0), (41, 600.0, 300.0)], &[("highway", "steps")], OsmFeatureClass::Path),
         ];
-        let summary = merge_osm_paths(&mut merged, &transform(), &seed, 25.0, false);
+        let summary = merge_osm_paths(&mut merged, &transform(), None, &seed, 25.0, false);
         let imported: Vec<&MergedEdge> = merged.edges.iter().filter(|edge| edge.source.as_deref() == Some(OSM_SOURCE)).collect();
         assert_eq!(summary.paths_added, imported.len());
         let shared: HashSet<&String> = imported
@@ -908,9 +918,9 @@ mod tests {
     fn ski_ways_only_join_ski_maps() {
         let lift = way(5, &[(51, 300.0, 900.0), (52, 300.0, 600.0)], &[("aerialway", "chair_lift")], OsmFeatureClass::Lift);
         let mut town = extracted_graph();
-        assert_eq!(merge_osm_paths(&mut town, &transform(), std::slice::from_ref(&lift), 25.0, false).paths_added, 0);
+        assert_eq!(merge_osm_paths(&mut town, &transform(), None, std::slice::from_ref(&lift), 25.0, false).paths_added, 0);
         let mut ski = extracted_graph();
-        assert_eq!(merge_osm_paths(&mut ski, &transform(), &[lift], 25.0, true).paths_added, 1);
+        assert_eq!(merge_osm_paths(&mut ski, &transform(), None, &[lift], 25.0, true).paths_added, 1);
         let imported = ski.edges.last().expect("lift edge");
         assert_eq!(imported.edge_type, "LIFT_TO");
         assert!(!imported.is_bidirectional);
@@ -936,6 +946,7 @@ mod tests {
             transform: &transform,
             width: 1000.0,
             height: 1000.0,
+            rectification: None,
         };
         let existing = [
             existing_poi("p-park", "行田公園", "park", 300.0, 300.0),
@@ -978,12 +989,58 @@ mod tests {
     }
 
     #[test]
+    fn a_rectified_map_takes_only_the_ground_its_photo_shows() {
+        // Togakushi ski panorama rectified from 13 pins (the client's Map view fixture).
+        let model: crate::rectify::RectificationModel =
+            serde_json::from_str(include_str!("../web/js/test/fixtures/togakushi-rectification.json")).expect("model");
+        let rectification = Rectification::from_model(&model).expect("rectification");
+        let transform = rectification.transform();
+        let rectangle_only = MapFootprint {
+            transform: &transform,
+            width: rectification.width as f64,
+            height: rectification.height as f64,
+            rectification: None,
+        };
+        let photo_footprint = MapFootprint {
+            rectification: Some(&rectification),
+            ..rectangle_only
+        };
+        for pin in &model.control_points {
+            assert!(photo_footprint.contains(pin.gps[0], pin.gps[1]), "pin {:?} is on the photo", pin.gps);
+        }
+        // The north-up rectangle holds ground the oblique photo does not show (beyond its
+        // horizon or its edges): OSM ways there are not part of the map.
+        let grid_side = 40;
+        let mut unseen_inside_rectangle = 0;
+        for row in 0..=grid_side {
+            for column in 0..=grid_side {
+                let pixel = (
+                    rectification.width as f64 * column as f64 / grid_side as f64,
+                    rectification.height as f64 * row as f64 / grid_side as f64,
+                );
+                let (latitude, longitude) = transform.apply(pixel);
+                if !rectangle_only.contains(latitude, longitude) {
+                    continue;
+                }
+                if !photo_footprint.contains(latitude, longitude) {
+                    unseen_inside_rectangle += 1;
+                    assert!(!rectification.shows_gps([latitude, longitude]));
+                }
+            }
+        }
+        assert!(unseen_inside_rectangle > 0, "the rectangle should hold ground the photo does not show");
+        let far_away = transform.apply((-5.0 * rectification.width as f64, -5.0 * rectification.height as f64));
+        assert!(!photo_footprint.contains(far_away.0, far_away.1));
+    }
+
+    #[test]
     fn a_generic_label_takes_the_osm_name() {
         let transform = transform();
         let footprint = MapFootprint {
             transform: &transform,
             width: 1000.0,
             height: 1000.0,
+            rectification: None,
         };
         let existing = [existing_poi("p-wc", "トイレ", "landmark", 600.0, 600.0)];
         let seed = [place(2, 605.0, 600.0, &[("amenity", "toilets"), ("name", "中央公衆トイレ")])];

@@ -18,9 +18,14 @@ import {
   ROUTE_PANE,
   SELECTED_PATH_PANE,
   fitLatLngsIntoView,
+  isLatLngShownInView,
   isOriginalMapMode,
+  MAP_VIEW_CHANGED_EVENT,
+  polylineLatLngsForView,
+  polylineRunsForView,
   vectorPaneOptions,
 } from "./map-view.js";
+import { isOsmMergedEdge, isOsmMergedNode } from "./original-map-clip.js";
 import { resolveBackendRequestUrl, TRANSPORT_FAILURE_KINDS } from "./endpoint-config.js";
 import { getBackendBaseUrl, isBrowserStorageMode, usesEmbeddedBackend } from "./endpoints.js";
 import { waitForEmbeddedBackend } from "./embedded-backend.js";
@@ -311,9 +316,12 @@ const SELECTED_EDGE_CORE_STYLE = {
 
 function drawSelectedEdgeHighlight(latLngs) {
   if (appState.selectedEdgeLayer) map.removeLayer(appState.selectedEdgeLayer);
+  appState.selectedEdgeLayer = null;
+  const drawnLatLngs = polylineLatLngsForView(latLngs);
+  if (!drawnLatLngs) return;
   appState.selectedEdgeLayer = L.layerGroup([
-    L.polyline(latLngs, { ...SELECTED_EDGE_GLOW_STYLE, ...vectorPaneOptions(SELECTED_PATH_PANE) }),
-    L.polyline(latLngs, { ...SELECTED_EDGE_CORE_STYLE, ...vectorPaneOptions(SELECTED_PATH_PANE) }),
+    L.polyline(drawnLatLngs, { ...SELECTED_EDGE_GLOW_STYLE, ...vectorPaneOptions(SELECTED_PATH_PANE) }),
+    L.polyline(drawnLatLngs, { ...SELECTED_EDGE_CORE_STYLE, ...vectorPaneOptions(SELECTED_PATH_PANE) }),
   ]).addTo(map);
 }
 
@@ -378,10 +386,13 @@ function findEdgeNearContainerPoint(containerPoint, maxRadiusPx) {
   const candidates = [];
   for (const target of appState.edgeTapTargets) {
     if (viewBounds && !target.bounds.intersects(viewBounds)) continue;
-    candidates.push({
-      edgeKey: target.edgeKey,
-      points: target.latLngs.map((latLng) => map.latLngToContainerPoint(latLng)),
-    });
+    // Only the drawn runs are tappable (on the Map view, the parts the photo shows).
+    for (const run of target.drawnRuns || [target.latLngs]) {
+      candidates.push({
+        edgeKey: target.edgeKey,
+        points: run.map((latLng) => map.latLngToContainerPoint(latLng)),
+      });
+    }
   }
   return findNearestEdgeTarget(containerPoint, candidates, maxRadiusPx);
 }
@@ -437,8 +448,21 @@ export function clearActiveCypherRouteLayer() {
     appState.activeCypherRouteLayer = null;
   }
   appState.originConnectorLine = null;
+  lastGlowingRouteInfo = null;
   if (wasDrawn) announceRouteDisplay({ visible: false });
 }
+
+/**
+ * Redraw the graph and the active route for the view now on screen: the Map view leaves out the
+ * paths merged from OpenStreetMap and cuts every line to the original photo, Sat draws them all.
+ */
+function redrawForMapView() {
+  const routeInfo = lastGlowingRouteInfo;
+  if (lastRenderedRouteGraph) renderRouteGraph(lastRenderedRouteGraph.routeJson, { isStandalone: lastRenderedRouteGraph.isStandalone });
+  if (routeInfo && appState.activeCypherRouteLayer) renderGlowingCypherRoute({ ...routeInfo, fitRouteToView: false });
+}
+
+window.addEventListener(MAP_VIEW_CHANGED_EVENT, redrawForMapView);
 
 function announceRouteDisplay(detail) {
   window.dispatchEvent(new CustomEvent(ROUTE_DISPLAY_CHANGED_EVENT, { detail }));
@@ -539,12 +563,16 @@ function splitDestinationConnector(coordinates, destinationSnap) {
   return { networkPath: coordinates, connector: null };
 }
 
+/** The route `renderGlowingCypherRoute` drew last, redrawn when the view switches (Sat ↔ Map). */
+let lastGlowingRouteInfo = null;
+
 export function renderGlowingCypherRoute(routeInfo) {
   if (!routeInfo || !Array.isArray(routeInfo.coordinates) || routeInfo.coordinates.length < 2) {
     return;
   }
   clearActiveCypherRouteLayer();
   clearDijkstraRouteLayer();
+  lastGlowingRouteInfo = routeInfo;
 
   const routeLayerGroup = L.layerGroup().addTo(map);
   appState.activeCypherRouteLayer = routeLayerGroup;
@@ -558,21 +586,36 @@ export function renderGlowingCypherRoute(routeInfo) {
   if (connector) {
     // The green user dot is the origin: start the dashed connector at the puck's current
     // position and keep a handle so later position updates drag its first vertex along.
-    appState.originConnectorLine = L.polyline(
-      anchorConnectorToUserPosition(connector, appState.userPosition),
-      { ...ORIGIN_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) },
-    ).addTo(routeLayerGroup);
+    const anchoredConnector = anchorConnectorToUserPosition(connector, appState.userPosition);
+    if (!isOriginalMapMode()) {
+      appState.originConnectorLine = L.polyline(anchoredConnector, {
+        ...ORIGIN_CONNECTOR_STYLE,
+        ...vectorPaneOptions(ROUTE_PANE),
+      }).addTo(routeLayerGroup);
+    } else {
+      // On the Map view only the part on the photo is drawn; it keeps the handle only while it
+      // still starts at the user (a single run), so dragging its first vertex stays correct.
+      const connectorRuns = polylineRunsForView(anchoredConnector);
+      connectorRuns.forEach((run, runIndex) => {
+        const line = L.polyline(run, { ...ORIGIN_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) }).addTo(routeLayerGroup);
+        const startsAtUser = runIndex === 0 && run[0][0] === anchoredConnector[0][0] && run[0][1] === anchoredConnector[0][1];
+        if (connectorRuns.length === 1 && startsAtUser) appState.originConnectorLine = line;
+      });
+    }
   }
   const { networkPath: pathBeforeExit, connector: destinationConnector } = splitDestinationConnector(
     networkPath,
     routeInfo.destinationSnap,
   );
-  if (destinationConnector) {
-    L.polyline(destinationConnector, { ...DESTINATION_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) }).addTo(routeLayerGroup);
+  const drawnDestinationConnector = destinationConnector && polylineLatLngsForView(destinationConnector);
+  if (drawnDestinationConnector) {
+    L.polyline(drawnDestinationConnector, { ...DESTINATION_CONNECTOR_STYLE, ...vectorPaneOptions(ROUTE_PANE) }).addTo(routeLayerGroup);
   }
   const glowingCoordinates =
     pathBeforeExit.length >= 2 ? pathBeforeExit : networkPath.length >= 2 ? networkPath : coordinates;
-  L.polyline(glowingCoordinates, {
+  // On the Map view only the stretches the photo shows are drawn (no rays past its edge).
+  const drawnGlowingCoordinates = polylineLatLngsForView(glowingCoordinates) || [];
+  L.polyline(drawnGlowingCoordinates, {
     color: "#00f5ff",
     weight: 14,
     opacity: 0.28,
@@ -583,7 +626,7 @@ export function renderGlowingCypherRoute(routeInfo) {
     ...vectorPaneOptions(ROUTE_PANE),
   }).addTo(routeLayerGroup);
 
-  L.polyline(glowingCoordinates, {
+  L.polyline(drawnGlowingCoordinates, {
     color: "#ffffff",
     weight: 4,
     opacity: 0.95,
@@ -600,7 +643,7 @@ export function renderGlowingCypherRoute(routeInfo) {
       ? " (" + Math.round(routeInfo.totalDist) + " m)"
       : "";
 
-  if (!startsAtUserPosition) {
+  if (!startsAtUserPosition && isLatLngShownInView(startCoord)) {
     // Node-to-node routes (e.g. Shortest Path) have no GPS origin, so they keep an "A" pin.
     const startMarker = L.marker(startCoord, {
       icon: L.divIcon({
@@ -617,7 +660,7 @@ export function renderGlowingCypherRoute(routeInfo) {
   }
 
   // A dropped pin is its own B (`showTemporaryDestinationPin`), drawn until the route stops.
-  if (!routeInfo.endsAtTemporaryDestination) {
+  if (!routeInfo.endsAtTemporaryDestination && isLatLngShownInView(endCoord)) {
     const endMarker = L.marker(endCoord, {
       icon: L.divIcon({
         className: "",
@@ -860,7 +903,9 @@ export function renderCypherResults(resultJson, errorText = null, renderOptions 
       const marker = L.circleMarker([point.lat, point.lon], {
         ...CYPHER_HIT_STYLE,
         ...vectorPaneOptions(CYPHER_HITS_PANE),
-      }).addTo(appState.cypherHighlightLayer);
+      });
+      // On the Map view a point the photo does not show is kept for its row but not drawn.
+      if (isLatLngShownInView([point.lat, point.lon])) marker.addTo(appState.cypherHighlightLayer);
       marker.bindPopup(String(point.label));
       return marker;
     });
@@ -959,11 +1004,15 @@ function highlightCypherRowTarget(target) {
   }
   if (appState.selectedEdgeKey) clearEdgeSelection();
   if (target.kind === CYPHER_ROW_TARGET_KINDS.LINE) {
-    cypherRowSelectionLayer = L.layerGroup(
-      CYPHER_SELECTED_LINE_STYLES.map((style) => L.polyline(target.latLngs, { ...style, ...vectorPaneOptions(SELECTED_PATH_PANE) })),
-    ).addTo(map);
+    const drawnLatLngs = polylineLatLngsForView(target.latLngs);
+    if (drawnLatLngs) {
+      cypherRowSelectionLayer = L.layerGroup(
+        CYPHER_SELECTED_LINE_STYLES.map((style) => L.polyline(drawnLatLngs, { ...style, ...vectorPaneOptions(SELECTED_PATH_PANE) })),
+      ).addTo(map);
+    }
     return target.latLngs;
   }
+  if (!isLatLngShownInView(target.latLng)) return [];
   const ring = L.circleMarker(target.latLng, {
     ...CYPHER_SELECTED_HIT_STYLE,
     fillOpacity: 0.35,
@@ -1283,7 +1332,14 @@ export async function loadRoute() {
 const FILTER_MATCH_STYLE = { weight: 7, opacity: 1, lineCap: "round", lineJoin: "round" };
 const FILTER_CONTEXT_STYLE = { weight: 1.5, opacity: 0.25 };
 
+/** The graph `renderRouteGraph` drew last, redrawn when the view switches (Sat ↔ Map). */
+let lastRenderedRouteGraph = null;
+
 function renderRouteGraph(routeJson, { isStandalone }) {
+  lastRenderedRouteGraph = { routeJson, isStandalone };
+  // The Map view shows the map's own drawing on its original photo: paths merged in from
+  // OpenStreetMap stay on Sat, and every line and dot is cut to the part the photo shows.
+  const inOriginalMap = isOriginalMapMode();
   if (appState.routeLayer) {
     map.removeLayer(appState.routeLayer);
     appState.routeLayer = null;
@@ -1301,6 +1357,9 @@ function renderRouteGraph(routeJson, { isStandalone }) {
   (routeJson.network || []).forEach((edge, edgeIndex) => {
     const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
     if (latlngs.length < 2) return;
+    if (inOriginalMap && isOsmMergedEdge(edge)) return;
+    const drawnRuns = polylineRunsForView(latlngs);
+    if (!drawnRuns.length) return;
     // Smart Search: matching paths are wide and opaque; the others stay as thin faded lines (not
     // tappable, not routed) so it is plain where to look while the map still reads around them.
     const focusRole = pathFocusRole(edge, appState.pathFilter);
@@ -1311,6 +1370,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
         edgeKey: edgeKeyOf(edge, edgeIndex),
         edge,
         latLngs: latlngs,
+        drawnRuns,
         bounds: L.latLngBounds(latlngs),
       });
     }
@@ -1336,7 +1396,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
     else if (isDashed) options.dashArray = "6, 6";
     // Taps are resolved geometrically (nearest line within EDGE_TAP_RADIUS_PX), not by the 4 px stroke.
     options.interactive = false;
-    L.polyline(latlngs, options).addTo(appState.routeLayer);
+    L.polyline(drawnRuns.length === 1 ? drawnRuns[0] : drawnRuns, options).addTo(appState.routeLayer);
   });
   appState.hiddenEdgeCount = hiddenByFilter;
   // Keep the selected edge highlighted across redraws (filter changes, route updates) while it is drawn.
@@ -1351,11 +1411,13 @@ function renderRouteGraph(routeJson, { isStandalone }) {
     (routeJson.edges || []).forEach((edge) => {
       const latlngs = (edge.polyline || []).map((pair) => [pair[0], pair[1]]);
       if (latlngs.length < 2) return;
+      const drawnLatLngs = polylineLatLngsForView(latlngs);
+      if (!drawnLatLngs) return;
       const routeStyle =
         edge.type === GPS_CONNECTOR_EDGE_TYPE
           ? ORIGIN_CONNECTOR_STYLE
           : { color: "#F97316", weight: 5.5, opacity: 0.95 };
-      L.polyline(latlngs, { ...routeStyle, ...vectorPaneOptions(ROUTE_PANE) }).addTo(appState.dijkstraRouteLayer);
+      L.polyline(drawnLatLngs, { ...routeStyle, ...vectorPaneOptions(ROUTE_PANE) }).addTo(appState.dijkstraRouteLayer);
     });
   }
 
@@ -1363,6 +1425,7 @@ function renderRouteGraph(routeJson, { isStandalone }) {
   const renderInteractiveNode = (node) => {
     if (!node || node.id === "user" || renderedNodeIds.has(node.id)) return;
     renderedNodeIds.add(node.id);
+    if (inOriginalMap && (isOsmMergedNode(node) || !isLatLngShownInView([node.lat, node.lon]))) return;
     const isStart =
       node.id === activeStartNodeId || node.id === appState.selectedStartId;
     const isGoal = Boolean(node.goal) || node.id === appState.selectedGoalId;

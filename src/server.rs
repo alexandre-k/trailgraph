@@ -1096,10 +1096,11 @@ async fn reextract_map_handler(
         let map_record = graph::load_map_record(&database, &map_id_lookup)?;
         let retained_pois = graph::load_map_pois(&database, &map_id_lookup)?;
         let osm_tolerance_m = clamp_tolerance(graph::stored_osm_tolerance(&database, &map_id_lookup)?);
-        Ok::<_, String>(map_record.map(|record| (record, retained_pois, osm_tolerance_m)))
+        let rectification = graph::load_map_rectification(&database, &map_id_lookup)?;
+        Ok::<_, String>(map_record.map(|record| (record, retained_pois, osm_tolerance_m, rectification)))
     })
     .await;
-    let (map_record, retained_pois, osm_tolerance_m) = match loaded {
+    let (map_record, retained_pois, osm_tolerance_m, rectification) = match loaded {
         Ok(Ok(Some(found))) => found,
         Ok(Ok(None)) => return error_response(StatusCode::NOT_FOUND, "map record not found"),
         Ok(Err(message)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, message),
@@ -1142,6 +1143,7 @@ async fn reextract_map_handler(
         osm_path_summary = merge_osm_paths(
             &mut processed.merged,
             &processed.transform,
+            rectification.as_ref(),
             &merge_elements.elements,
             osm_tolerance_m,
             includes_ski,
@@ -1769,9 +1771,15 @@ async fn handle_map_ingest(
     };
     if let Some(merge_elements) = &osm_merge_elements {
         let includes_ski = osm_routes::merges_ski_ways(&processed.map_type, &processed.merged);
+        // A rectified map takes only the ground its original photo shows.
+        let rectification = processed
+            .original_image
+            .as_ref()
+            .and_then(|original| crate::rectify::Rectification::from_model(&original.model).ok());
         osm_path_summary = merge_osm_paths(
             &mut processed.merged,
             &processed.transform,
+            rectification.as_ref(),
             &merge_elements.elements,
             DEFAULT_TOLERANCE_METERS,
             includes_ski,

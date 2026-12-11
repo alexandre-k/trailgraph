@@ -21,6 +21,12 @@ export const MERCATOR_METERS_PER_PIXEL_AT_ZOOM_0 = 156543.03392;
 const NEWTON_TOLERANCE_PX = 0.01;
 const NEWTON_MAX_ITERATIONS = 40;
 const JACOBIAN_STEP_KM = 1e-4;
+/**
+ * Smallest projective weight a homography point may have, whatever `min_weight` the model
+ * carries: as the weight `w` of `H · (east, north, 1)` approaches 0 (the horizon), `x / w` and
+ * `y / w` grow without bound, so a point that close to the horizon is treated as beyond it.
+ */
+export const HOMOGRAPHY_WEIGHT_FLOOR = 1e-9;
 
 function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
@@ -186,11 +192,13 @@ export function createRectificationProjection(model) {
     const [east, north] = planePoint;
     if (!isHomography) return applyAffine(baseMatrix, planePoint);
     const weight = baseMatrix[6] * east + baseMatrix[7] * north + baseMatrix[8];
-    if (weight < minWeight) return null;
-    return [
+    // `!(weight >= …)` also rejects NaN; the floor guards models whose `min_weight` is 0.
+    if (!(weight >= minWeight) || !(weight >= HOMOGRAPHY_WEIGHT_FLOOR)) return null;
+    const pixel = [
       (baseMatrix[0] * east + baseMatrix[1] * north + baseMatrix[2]) / weight,
       (baseMatrix[3] * east + baseMatrix[4] * north + baseMatrix[5]) / weight,
     ];
+    return isFinitePair(pixel) ? pixel : null;
   };
   const applyBackward = (planePoint) => {
     const base = applyBase(planePoint);
@@ -306,6 +314,16 @@ export function createRectificationProjection(model) {
     isModelled(latitude, longitude) {
       return Boolean(applyBackward(gpsToPlaneKm(latitude, longitude)));
     },
+    /**
+     * `[x, y]` original-photo pixel of a GPS position through the model itself, or `null` where
+     * the photo does not show it: beyond the horizon (weight below `min_weight`, or `w → 0`) or
+     * outside `[0, width] × [0, height]`. No affine fallback, so nothing drawn from it can shoot
+     * off the photo.
+     */
+    gpsToImagePixel(latitude, longitude) {
+      const pixel = applyBackward(gpsToPlaneKm(latitude, longitude));
+      return pixel && isPixelOnImage(pixel[0], pixel[1], parsed.sourceWidth, parsed.sourceHeight) ? pixel : null;
+    },
     /** `[lat, lon]` of an original-photo pixel (always finite). */
     pixelToGps(x, y) {
       const planePoint = solvePlaneForPixel([x, y]) || invertAffine(fallbackAffine, [x, y]) || [0, 0];
@@ -389,6 +407,11 @@ export function createSimilarityProjection(transform, width, height) {
     },
     isModelled() {
       return true;
+    },
+    /** `[x, y]` pixel of a GPS position when it lies on the image, else `null`. */
+    gpsToImagePixel(latitude, longitude) {
+      const pixel = this.gpsToPixel(latitude, longitude);
+      return isPixelOnImage(pixel[0], pixel[1], width, height) ? pixel : null;
     },
     pixelToGps(x, y) {
       const worldX = scaleReal * x - scaleImaginary * -y;
