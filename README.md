@@ -22,6 +22,7 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
   - [Query the ski map](#query-the-ski-map)
   - [See where the data came from](#see-where-the-data-came-from)
   - [Draw the results in the terminal](#draw-the-results-in-the-terminal)
+  - [Show a map's photo in the terminal](#show-a-maps-photo-in-the-terminal)
 - [License](#license)
 
 ## Demo
@@ -506,6 +507,30 @@ The same works for any subgraph. For example, every lift on the ski map:
 echo "MATCH (from:Junction {map_id: 'map-1796945781-2'})-[lift:LIFT_TO]->(to:Junction)
 RETURN from, lift, to" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
 ```
+
+### Show a map's photo in the terminal
+
+A `.rl` file exported by this version carries each map's photo as a `:MapImage` node: `image_of` is the map id, `role` is `photo` (the image the map is drawn on) or `original` (a rectified map's photo before rectification), and the bytes are stored as base64 text in `data_base64`. [`demo/trailgraph-20261211-1215.rl`](demo/trailgraph-20261211-1215.rl) holds the same two maps as above, with their photos:
+
+```bash
+echo "MATCH (image:MapImage)
+RETURN image.image_of AS map_id, image.role AS role, image.mime AS mime, image.byte_count AS bytes" | relate query --database demo/trailgraph-20261211-1215.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"map_id":"map-1796904194-2","role":"photo","mime":"image/jpeg","bytes":113966}
+{"map_id":"map-1796945781-2","role":"photo","mime":"image/png","bytes":4489350}
+{"map_id":"map-1796945781-2","role":"original","mime":"image/jpeg","bytes":602662}
+```
+
+To see a photo, return its `data_base64`, extract it with `jq`, decode it, and pipe the image into a terminal image viewer such as [chafa](https://hpjansson.org/chafa/), which uses the Kitty, iTerm2 or Sixel graphics protocol when the terminal has one and character art otherwise. The park map's photo:
+
+```bash
+echo "MATCH (image:MapImage {image_of: 'map-1796904194-2', role: 'photo'})
+RETURN image.data_base64 AS data_base64" | relate query --database demo/trailgraph-20261211-1215.rl --read-only --mode jsonl | jq -r .data_base64 | base64 -d | chafa -
+```
+
+In Kitty, `kitten icat` in place of `chafa -` shows the photo at full resolution. To keep the file instead, replace `chafa -` with `> park-map.jpg`; `mime` gives the extension.
 
 ## License
 
