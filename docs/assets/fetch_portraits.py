@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify (and regenerate where procedural) the 14 historical portrait plates
+"""Verify (and regenerate where procedural) the 16 historical portrait plates
 used by docs/TRAILGRAPH_GUIDE.md in docs/assets/portraits/.
 
 Usage (from the repository root):
@@ -21,6 +21,7 @@ EXPECTED_PORTRAITS = [
     ("newton.png", "Sir Isaac Newton (1643-1727)"),
     ("taylor.png", "Brook Taylor (1685-1731)"),
     ("bayes.png", "Thomas Bayes (1701-1761)"),
+    ("euler.png", "Leonhard Euler (1707-1783)"),
     ("wessel.png", "Caspar Wessel (1745-1818)"),
     ("gauss.png", "Carl Friedrich Gauss (1777-1855)"),
     ("jacobi.png", "Carl Gustav Jacob Jacobi (1804-1851)"),
@@ -28,6 +29,7 @@ EXPECTED_PORTRAITS = [
     ("chebyshev.png", "Pafnuty Chebyshev (1821-1894)"),
     ("rayleigh.png", "Lord Rayleigh (1842-1919)"),
     ("hausdorff.png", "Felix Hausdorff (1868-1942)"),
+    ("codd.png", "Edgar F. Codd (1923-2003)"),
     ("kruskal.png", "Joseph Kruskal (1928-2010)"),
     ("dijkstra.png", "Edsger Wybe Dijkstra (1930-2002)"),
 ]

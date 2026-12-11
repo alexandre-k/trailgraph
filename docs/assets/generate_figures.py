@@ -2199,6 +2199,392 @@ def figure_concept_bayes_osm() -> None:
     save_figure(figure, "concept_bayes_osm.png")
 
 
+def figure_math_cypher_explosion() -> None:
+    """Three-panel Part IV Math Room chart calibrated to demo/trailgraph-20261211-1333.rl:
+    (Left) Combinatorial path explosion [*1..d] vs linear BFS node settling on Gyoda park;
+    (Center) Relational B-tree index joins O(k log E) vs RelateDB index-free adjacency O(k * d_avg);
+    (Right) Measured RelateDB 1.5 write times for UNWIND MATCH vs chunked WHERE id IN $ids on Funabashi town.
+    """
+    figure, (left_axis, center_axis, right_axis) = plt.subplots(1, 3, figsize=(13.6, 4.3))
+    indigo_accent = "#4F46E5"
+
+    # --- Panel 1 (Left): Exact measured path explosion from 北入口 on Gyoda park (254 junctions) ---
+    hop_depths = np.arange(1, 11)
+    distinct_nodes_bfs = np.array([2, 5, 8, 12, 19, 31, 47, 59, 69, 76])
+    simple_paths_cum = np.array([2, 5, 8, 12, 21, 46, 99, 187, 341, 616])
+    opencypher_trails_cum = np.array([2, 7, 15, 32, 61, 133, 316, 939, 3009, 10741])
+    relate_measured_hops = np.arange(1, 10)
+    relate_measured_paths = np.array([2, 8, 19, 46, 93, 213, 477, 1328, 3946])
+
+    # Extrapolation guide b^d with effective branching factor b = 2.65
+    extrap_hops = np.arange(8, 15)
+    extrap_curve = 1328.0 * (2.65 ** (extrap_hops - 8))
+
+    left_axis.semilogy(hop_depths, opencypher_trails_cum, "s-", color=CORAL_NORTH, lw=2.0, ms=4.5,
+                       label="Junction trails (no repeat edge)")
+    left_axis.semilogy(relate_measured_hops, relate_measured_paths, "o-", color=ORANGE_LIFT, lw=2.2, ms=5.0,
+                       label="RelateDB [*1..d] (incl. poi_snap)")
+    left_axis.semilogy(extrap_hops, extrap_curve, ":", color=CORAL_NORTH, lw=1.6,
+                       label="~2.65^d blowup (>2 min by d≈14)")
+    left_axis.semilogy(hop_depths, simple_paths_cum, "^--", color=indigo_accent, lw=1.7, ms=4.5,
+                       label="Simple paths (no repeat node)")
+    left_axis.semilogy(hop_depths, distinct_nodes_bfs, "D-", color=GPS_EMERALD, lw=2.3, ms=5.0,
+                       label="shortestPath BFS nodes settled")
+    left_axis.axhline(241, color=GPS_EMERALD, ls="--", lw=1.0, alpha=0.65)
+    left_axis.text(1.2, 290, "Main component cap: 241 junctions", fontsize=7.0, color=GPS_EMERALD, weight="bold")
+    left_axis.annotate("d=9: 3,946 paths\n(825 ms in RelateDB)", xy=(9, 3946), xytext=(4.2, 22000),
+                       arrowprops=dict(arrowstyle="->", color=SLATE_DEEP, lw=1.1),
+                       fontsize=7.3, color=SLATE_DEEP, weight="bold",
+                       bbox=dict(fc="#FFF7ED", ec=ORANGE_LIFT, pad=2.2, lw=0.8))
+    left_axis.annotate("shortestPath to ALL\n60 POIs: 18.9 ms!", xy=(10, 76), xytext=(5.0, 6.5),
+                       arrowprops=dict(arrowstyle="->", color=GPS_EMERALD, lw=1.2),
+                       fontsize=7.3, color="#065F46", weight="bold",
+                       bbox=dict(fc="#ECFDF5", ec=GPS_EMERALD, pad=2.2, lw=0.8))
+    left_axis.set_xlim(0.7, 14.3)
+    left_axis.set_ylim(1.2, 2.5e6)
+    left_axis.set_xlabel("Max hop limit d (Gyoda park, from North Entrance)")
+    left_axis.set_ylabel("Paths / nodes explored (log scale)")
+    left_axis.set_title("1. Combinatorial explosion vs. shortestPath")
+    left_axis.grid(True, which="major", color=SLATE_LIGHT, lw=0.7)
+    left_axis.legend(loc="upper left", fontsize=6.6, framealpha=0.94)
+
+    # --- Panel 2 (Center): B-tree joins O(k log E) vs Index-Free Adjacency O(k * d_avg) ---
+    center_axis.axis("off")
+    center_axis.set_xlim(0, 10)
+    center_axis.set_ylim(0, 10)
+    center_axis.set_title("2. B-tree join vs. index-free adjacency")
+
+    # Top half: Relational B-tree index search per hop
+    center_axis.add_patch(FancyBboxPatch((0.25, 5.25), 9.5, 4.35, boxstyle="round,pad=0.18",
+                                         fc="#FFF1F2", ec=CORAL_NORTH, lw=1.3))
+    center_axis.text(5.0, 9.22, "Relational SQL JOIN: O(k · log₂ E) per k-hop path",
+                     ha="center", fontsize=8.1, weight="bold", color="#9F1239")
+    center_axis.text(5.0, 8.70, "Every hop climbs down a global B-tree over all E = 14,219 edges",
+                     ha="center", fontsize=7.0, color=SLATE_INK)
+    # Mini B-tree boxes
+    for level_idx, (box_x, box_y, box_w, label) in enumerate([
+        (3.8, 7.65, 2.4, "B-tree Root"),
+        (2.1, 6.65, 2.3, "Internal Page"),
+        (5.6, 6.65, 2.3, "Internal Page"),
+        (0.7, 5.60, 2.8, "Leaf: edges[from=j1]"),
+        (6.3, 5.60, 2.9, "Repeat log₂(E)≈14\ncomparisons/hop!"),
+    ]):
+        facecolor = "#FFE4E6" if level_idx < 4 else "#FFFFFF"
+        edgecolor = CORAL_NORTH if level_idx < 4 else "#9F1239"
+        center_axis.add_patch(FancyBboxPatch((box_x, box_y), box_w, 0.65, boxstyle="round,pad=0.08",
+                                             fc=facecolor, ec=edgecolor, lw=0.9))
+        center_axis.text(box_x + box_w / 2, box_y + 0.32, label, ha="center", va="center",
+                         fontsize=6.7, color=SLATE_DEEP, weight="bold" if level_idx == 4 else "normal")
+    center_axis.annotate("", xy=(3.25, 7.35), xytext=(4.6, 7.65), arrowprops=dict(arrowstyle="->", color=CORAL_NORTH, lw=1.2))
+    center_axis.annotate("", xy=(6.75, 7.35), xytext=(5.4, 7.65), arrowprops=dict(arrowstyle="->", color=SLATE_MUTED, lw=1.0))
+    center_axis.annotate("", xy=(2.1, 6.32), xytext=(3.1, 6.65), arrowprops=dict(arrowstyle="->", color=CORAL_NORTH, lw=1.2))
+    center_axis.annotate("", xy=(6.25, 5.95), xytext=(3.60, 5.95),
+                         arrowprops=dict(arrowstyle="->", color=CORAL_NORTH, lw=1.3, ls="--"))
+
+    # Bottom half: RelateDB Index-Free Adjacency pointer hopping
+    center_axis.add_patch(FancyBboxPatch((0.25, 0.35), 9.5, 4.35, boxstyle="round,pad=0.18",
+                                         fc="#ECFDF5", ec=GPS_EMERALD, lw=1.3))
+    center_axis.text(5.0, 4.32, "RelateDB Adjacency: O(k · d_avg) — independent of E!",
+                     ha="center", fontsize=8.1, weight="bold", color="#065F46")
+    center_axis.text(5.0, 3.80, "Each node holds direct pointers to its ~2.8 neighbours (Gyoda park)",
+                     ha="center", fontsize=7.0, color=SLATE_INK)
+    node_boxes = [
+        (0.55, 1.50, 2.25, "j_split_149\nptr → [e1, e2]"),
+        (3.85, 1.50, 2.30, "j_15\nptr → [e3, e4, e5]"),
+        (7.20, 1.50, 2.25, "j_44\nptr → [e6, e7]"),
+    ]
+    for box_x, box_y, box_w, label in node_boxes:
+        center_axis.add_patch(FancyBboxPatch((box_x, box_y), box_w, 1.25, boxstyle="round,pad=0.08",
+                                             fc="white", ec=GPS_EMERALD, lw=1.3))
+        center_axis.text(box_x + box_w / 2, box_y + 0.625, label, ha="center", va="center",
+                         fontsize=6.8, color=SLATE_DEEP, weight="bold")
+    center_axis.annotate("", xy=(3.78, 2.12), xytext=(2.88, 2.12),
+                         arrowprops=dict(arrowstyle="-|>", color=GPS_EMERALD, lw=2.2))
+    center_axis.annotate("", xy=(7.12, 2.12), xytext=(6.22, 2.12),
+                         arrowprops=dict(arrowstyle="-|>", color=GPS_EMERALD, lw=2.2))
+    center_axis.text(3.33, 3.08, "O(1) ptr", ha="center", fontsize=6.7, color="#065F46", weight="bold")
+    center_axis.text(6.67, 3.08, "O(1) ptr", ha="center", fontsize=6.7, color="#065F46", weight="bold")
+    center_axis.text(5.0, 0.78, "10× more maps in trailgraph.rl → 0% slower per hop!",
+                     ha="center", fontsize=7.2, color="#065F46", weight="bold")
+
+    # --- Panel 3 (Right): Measured UNWIND vs Chunked WHERE IN on Funabashi town (5,698 PATH_TO edges) ---
+    batch_sizes_unwind = np.array([50, 200, 400, 1000])
+    unwind_ms = np.array([1685.5, 5771.9, 6501.6, 14215.7])
+    batch_sizes_in = np.array([50, 200, 400, 1000, 2000])
+    where_in_ms = np.array([29.0, 19.5, 23.9, 30.7, 45.9])
+
+    # Linear O(R * E) fit extrapolated from R=1000 to R=2000
+    extrap_batch = np.array([1000, 2000])
+    extrap_unwind_ms = np.array([14215.7, 28431.4])
+
+    right_axis.plot(batch_sizes_unwind, unwind_ms / 1000.0, "o-", color=CORAL_NORTH, lw=2.2, ms=5.5,
+                    label="UNWIND ... MATCH: O(R · E)")
+    right_axis.plot(extrap_batch, extrap_unwind_ms / 1000.0, ":", color=CORAL_NORTH, lw=1.6,
+                    label="Linear O(R · E) trend (~28.4 s)")
+    right_axis.plot(batch_sizes_in, where_in_ms / 1000.0, "s-", color=ACCENT_CYAN, lw=2.4, ms=5.5,
+                    markeredgecolor=SLATE_DEEP, label="WHERE r.id IN $ids: O(E + R)")
+    right_axis.annotate("R=1,000 rows:\n14.22 s vs 0.031 s\n(463× speedup!)",
+                        xy=(1000, 14.22), xytext=(380, 19.5),
+                        arrowprops=dict(arrowstyle="->", color=SLATE_DEEP, lw=1.2),
+                        fontsize=7.4, weight="bold", color=SLATE_DEEP,
+                        bbox=dict(fc="#FEF2F2", ec=CORAL_NORTH, pad=2.5, lw=0.9))
+    right_axis.annotate("R=2,000 chunk:\n45.9 ms flat!", xy=(2000, 0.046), xytext=(1200, 5.2),
+                        arrowprops=dict(arrowstyle="->", color="#0E7490", lw=1.2),
+                        fontsize=7.4, weight="bold", color="#0E7490",
+                        bbox=dict(fc="#ECFEFF", ec=ACCENT_CYAN, pad=2.5, lw=0.9))
+    right_axis.set_xlim(0, 2150)
+    right_axis.set_ylim(-0.8, 30.5)
+    right_axis.set_xlabel("Rows updated R (Funabashi town, 5,698 PATH_TO)")
+    right_axis.set_ylabel("RelateDB 1.5 execute_ms (seconds)")
+    right_axis.set_title("3. Planner cliff: UNWIND vs. chunked IN")
+    right_axis.grid(True, color=SLATE_LIGHT, lw=0.7)
+    right_axis.legend(loc="upper left", fontsize=6.9, framealpha=0.94)
+
+    figure.tight_layout(w_pad=1.6)
+    save_figure(figure, "math_cypher_explosion.png")
+
+
+def figure_cypher_execution_pipeline() -> None:
+    """Two-lane visual anatomy of TrailGraph's RelateDB query pipelines on demo/trailgraph-20261211-1333.rl:
+    Top lane: Declarative Cypher (buildPoiSearchCypher) with Kleene 3-valued NULL guard & DISTINCT;
+    Bottom lane: Procedure escape hatch (CALL trailgraph.route_from_gps) with PathFilter + BinaryHeap Dijkstra.
+    """
+    figure, axis = plt.subplots(figsize=(13.2, 6.2))
+    axis.axis("off")
+    axis.set_xlim(0, 14.0)
+    axis.set_ylim(0, 8.2)
+    indigo_accent = "#4F46E5"
+
+    axis.text(7.0, 7.92, "Inside TrailGraph's Dual Query Engine (Measured on demo/trailgraph-20261211-1333.rl)",
+              ha="center", va="center", fontsize=11.0, weight="bold", color=SLATE_DEEP, parse_math=False)
+
+    # --- Top Lane Background: Declarative Cypher (Smart Search / buildPoiSearchCypher) ---
+    axis.add_patch(FancyBboxPatch((0.2, 4.25), 13.6, 3.35, boxstyle="round,pad=0.14",
+                                  fc="#F0F9FF", ec="#0284C7", lw=1.3))
+    axis.text(0.45, 7.36, "LANE A — Declarative RelateDB Cypher: buildPoiSearchCypher (Gyoda park · map-1796959911-2 · 2.24 ms)",
+              ha="left", va="center", fontsize=8.6, weight="bold", color="#0369A1", parse_math=False)
+
+    lane_a_boxes = [
+        (0.45, 4.55, 2.95, 2.45, "#1E1E1E", "#38BDF8", "white",
+         "1. ASCII Pattern & Params",
+         "MATCH (p:POI {map_id:$map_id})\n  -[:SNAPPED_TO]->()\nWHERE (toLower(coalesce(\n  p.category,'')) IN ['park']\n  OR ...)\nRETURN DISTINCT ...\n$map_id = 'map-1796959911-2'"),
+        (3.85, 4.55, 2.65, 2.45, "#FFFFFF", "#0284C7", SLATE_DEEP,
+         "2. MorselPipeline Expand",
+         "Scans :POI nodes of map,\nfollows :SNAPPED_TO edges\ninto :Junction.\n\n61 snapped POIs matched\n(37 have name_en = NULL!)"),
+        (6.95, 4.55, 3.35, 2.45, "#FFFBEB", "#D97706", SLATE_DEEP,
+         "3. Kleene 3-Valued Gate",
+         "Without coalesce():\n  NULL CONTAINS 'park' → NULL\n  NOT NULL → NULL (DROPPED!)\n\nWith coalesce(p.name_en, ''):\n  '' → FALSE; category/name\n  rescues all 37 JP-only POIs!"),
+        (10.75, 4.55, 2.80, 2.45, "#ECFDF5", GPS_EMERALD, SLATE_DEEP,
+         "4. DISTINCT & Wire Rows",
+         "Deduplicates multi-snap POIs\n& sorts ORDER BY name.\n\nResult for 'park' / Koen:\n14 rows (Turf Plaza, Higashi\nPlaza, Japanese Garden...)\nin 2.24 ms"),
+    ]
+    for box_x, box_y, box_w, box_h, facecolor, edgecolor, text_color, heading, body in lane_a_boxes:
+        axis.add_patch(FancyBboxPatch((box_x, box_y), box_w, box_h, boxstyle="round,pad=0.10",
+                                      fc=facecolor, ec=edgecolor, lw=1.3))
+        header_color = "#7DD3FC" if facecolor == "#1E1E1E" else edgecolor
+        axis.text(box_x + box_w / 2, box_y + box_h - 0.28, heading, ha="center", va="center",
+                  fontsize=7.9, weight="bold", color=header_color, parse_math=False)
+        axis.text(box_x + 0.14, box_y + box_h - 0.54, body, ha="left", va="top",
+                  fontsize=6.8, color=text_color, parse_math=False,
+                  family="DejaVu Sans Mono" if facecolor == "#1E1E1E" else "DejaVu Sans",
+                  linespacing=1.30)
+
+    for arrow_start_x in (3.44, 6.54, 10.34):
+        axis.annotate("", xy=(arrow_start_x + 0.37, 5.77), xytext=(arrow_start_x, 5.77),
+                      arrowprops=dict(arrowstyle="-|>", color="#0284C7", lw=2.0))
+
+    # --- Bottom Lane Background: Procedure Escape Hatch (CALL trailgraph.route_from_gps) ---
+    axis.add_patch(FancyBboxPatch((0.2, 0.35), 13.6, 3.55, boxstyle="round,pad=0.14",
+                                  fc="#F5F3FF", ec=indigo_accent, lw=1.3))
+    axis.text(0.45, 3.66, "LANE B — Rust Procedure Escape Hatch: CALL trailgraph.route_from_gps (Funabashi town · map-1796963138-2)",
+              ha="left", va="center", fontsize=8.6, weight="bold", color="#3730A3", parse_math=False)
+
+    lane_b_boxes = [
+        (0.45, 0.65, 2.95, 2.65, "#1E1E1E", "#A78BFA", "white",
+         "1. Procedure Intercept",
+         "CALL trailgraph.route_from_gps(\n  $user_lat, $user_lon,\n  \"Natsumi Hie Shrine\"\n)\n\nCaught in execute_map_cypher\n(trailgraph.rl stays READ-ONLY)"),
+        (3.85, 0.65, 2.65, 2.65, "#FFFFFF", indigo_accent, SLATE_DEEP,
+         "2. Edge-Predicate Prune",
+         "Loads map edges into Rust\nHashMap adjacency list:\n• Drops :NEAR (non-walkable)\n• Enforces PathFilter / grade\n• Keeps :LIFT_TO uphill-only\n• Adds 6× GPS_CONNECTOR (×2)"),
+        (6.95, 0.65, 3.35, 2.65, "#FFF7ED", ORANGE_LIFT, SLATE_DEEP,
+         "3. BinaryHeap Dijkstra",
+         "Minimises true metres:\n  2·snap + Σ dist_m(u, v)\nO((V + E) log V) in ~1 ms\n\nStale heap tickets skipped:\n  if cost > dist[u] + 1e-6\n  { continue; }"),
+        (10.75, 0.65, 2.80, 2.65, "#ECFDF5", GPS_EMERALD, SLATE_DEEP,
+         "4. Metric Optimal Route",
+         "Matsumoto Kiyoshi → Shrine:\n• Dijkstra: 10 hops · 432.3 m\n• Cypher BFS: 9 hops · 947.8 m\n\nSaves 515.5 m over hop-count\nshortestPath!"),
+    ]
+    for box_x, box_y, box_w, box_h, facecolor, edgecolor, text_color, heading, body in lane_b_boxes:
+        axis.add_patch(FancyBboxPatch((box_x, box_y), box_w, box_h, boxstyle="round,pad=0.10",
+                                      fc=facecolor, ec=edgecolor, lw=1.3))
+        header_color = "#C4B5FD" if facecolor == "#1E1E1E" else edgecolor
+        axis.text(box_x + box_w / 2, box_y + box_h - 0.28, heading, ha="center", va="center",
+                  fontsize=7.9, weight="bold", color=header_color, parse_math=False)
+        axis.text(box_x + 0.14, box_y + box_h - 0.58, body, ha="left", va="top",
+                  fontsize=6.8, color=text_color, parse_math=False,
+                  family="DejaVu Sans Mono" if facecolor == "#1E1E1E" else "DejaVu Sans",
+                  linespacing=1.30)
+
+    for arrow_start_x in (3.44, 6.54, 10.34):
+        axis.annotate("", xy=(arrow_start_x + 0.37, 1.97), xytext=(arrow_start_x, 1.97),
+                      arrowprops=dict(arrowstyle="-|>", color=indigo_accent, lw=2.0))
+
+    figure.tight_layout()
+    save_figure(figure, "cypher_execution_pipeline.png")
+
+
+def figure_graph_schema_visual_map() -> None:
+    """Illustrated property-graph topology map of TrailGraph populated with real nodes and edges
+    from Niseko ski resort (map-1796960290-2) in demo/trailgraph-20261211-1333.rl.
+    """
+    figure, axis = plt.subplots(figsize=(13.6, 7.0))
+    axis.axis("off")
+    axis.set_xlim(0, 14.4)
+    axis.set_ylim(0, 8.8)
+    indigo_accent = "#4F46E5"
+
+    axis.text(7.2, 8.52, "TrailGraph Property Graph Schema — Populated with Real Niseko Nodes (map-1796960290-2)",
+              ha="center", va="center", fontsize=10.8, weight="bold", color=SLATE_DEEP, parse_math=False)
+
+    # --- Top Metadata Strip: :MapRecord, :MapImage, and Isolated :OsmSeed ---
+    axis.add_patch(FancyBboxPatch((0.3, 6.65), 4.75, 1.50, boxstyle="round,pad=0.12",
+                                  fc="#EFF6FF", ec="#2563EB", lw=1.4))
+    axis.text(2.675, 7.88, ":MapRecord  (1 per map)", ha="center", fontsize=8.4, weight="bold", color="#1D4ED8")
+    axis.text(0.48, 7.58, "id: 'map-1796960290-2'   map_type: 'ski'\nnode_count: 1597 · edge_count: 3900 · poi_count: 182\ntransform_json + original_model_json (rectified)",
+              ha="left", va="top", fontsize=6.9, color=SLATE_DEEP, family="DejaVu Sans Mono", linespacing=1.35)
+
+    axis.add_patch(FancyBboxPatch((5.50, 6.65), 4.00, 1.50, boxstyle="round,pad=0.12",
+                                  fc="#F0FDFA", ec="#0F766E", lw=1.4))
+    axis.text(7.50, 7.88, ":MapImage  (no scn/map_id!)", ha="center", fontsize=8.4, weight="bold", color="#0F766E")
+    axis.text(5.68, 7.58, "image_of: 'map-1796960290-2'\n• role:'photo'    4.46 MB PNG\n• role:'original' 603 KB JPEG",
+              ha="left", va="top", fontsize=6.9, color=SLATE_DEEP, family="DejaVu Sans Mono", linespacing=1.35)
+
+    axis.add_patch(FancyBboxPatch((9.95, 6.65), 4.15, 1.50, boxstyle="round,pad=0.12",
+                                  fc="#FEFCE8", ec="#CA8A04", lw=1.4, ls="--"))
+    axis.text(12.025, 7.88, ":OsmSeed  (osm_map_id isolated)", ha="center", fontsize=8.4, weight="bold", color="#A16207")
+    axis.text(10.13, 7.58, "1,641 cached Overpass elements\nScoped by osm_map_id ONLY →\ninvisible to routers & exports!",
+              ha="left", va="top", fontsize=6.9, color=SLATE_DEEP, linespacing=1.35)
+
+    axis.annotate("", xy=(5.44, 7.40), xytext=(5.10, 7.40),
+                  arrowprops=dict(arrowstyle="<->", color="#0F766E", lw=1.2, ls=":"))
+    axis.annotate("", xy=(9.89, 7.40), xytext=(9.55, 7.40),
+                  arrowprops=dict(arrowstyle="<->", color="#CA8A04", lw=1.2, ls=":"))
+
+    # --- Main Routable Subgraph Canvas ---
+    axis.add_patch(FancyBboxPatch((0.3, 1.25), 13.8, 5.05, boxstyle="round,pad=0.14",
+                                  fc="#F8FAFC", ec=SLATE_MUTED, lw=1.1))
+    axis.text(0.55, 6.02, "Live Subgraph Around Ace Family Pair Chairlift (Niseko · 1,597 Junctions · 182 POIs · 2,158 SKI_RUN · 62 LIFT_TO · 1,300 NEAR)",
+              ha="left", va="center", fontsize=8.0, weight="bold", color=SLATE_INK)
+
+    # Spaciously separated node coordinates
+    coords = {
+        "poi_ace": (1.65, 2.45),
+        "poi_top": (1.65, 5.00),
+        "j_bot": (4.95, 2.45),
+        "j_top": (4.95, 5.00),
+        "j_527": (8.90, 5.00),
+        "j_531": (8.90, 2.45),
+        "j_439": (12.85, 5.25),
+        "j_528": (12.85, 3.70),
+        "j_near": (12.85, 2.05),
+    }
+
+    # 1. Non-walkable :NEAR dashed halo (clean bottom arc from poi_ace to j_near)
+    axis.add_patch(FancyArrowPatch((1.65, 1.98), (12.10, 1.88), connectionstyle="arc3,rad=0.11",
+                                   arrowstyle="-|>", mutation_scale=13, lw=1.7, ls=(0, (4, 3)),
+                                   color=CORAL_NORTH, zorder=2))
+    axis.text(6.85, 1.48, ":NEAR {near_kind: 'poi_to_path', distance_m: 61.1 m → osm-j664}  — NEVER WALKABLE!",
+              ha="center", va="center", fontsize=7.2, color="#BE123C", weight="bold",
+              bbox=dict(fc="#FFF1F2", ec=CORAL_NORTH, pad=2.2, lw=0.8), zorder=6)
+
+    axis.add_patch(FancyArrowPatch((9.65, 2.38), (12.10, 2.12), connectionstyle="arc3,rad=0.0",
+                                   arrowstyle="-|>", mutation_scale=13, lw=1.6, ls=(0, (4, 3)),
+                                   color=CORAL_NORTH, zorder=2))
+    axis.text(10.88, 2.66, ":NEAR {dead_end_to_path}\n(gap diagnostic only)",
+              ha="center", va="center", fontsize=6.7, color="#BE123C", weight="bold",
+              bbox=dict(fc="#FFF1F2", ec=CORAL_NORTH, pad=1.6, lw=0.6))
+
+    # 2. :SNAPPED_TO + poi_snap :PATH_TO (with generous gap between POI and Junction!)
+    axis.annotate("", xy=(coords["j_bot"][0] - 0.78, coords["j_bot"][1]),
+                  xytext=(coords["poi_ace"][0] + 1.18, coords["poi_ace"][1]),
+                  arrowprops=dict(arrowstyle="-|>", color="#0D9488", lw=2.3))
+    axis.text(3.50, 2.90, ":SNAPPED_TO\ndist_m: 0.0\n(+2× PATH_TO)", ha="center", va="center",
+              fontsize=6.7, color="#0F766E", weight="bold",
+              bbox=dict(fc="#F0FDFA", ec="#0D9488", pad=1.6, lw=0.6))
+
+    axis.annotate("", xy=(coords["j_top"][0] - 0.78, coords["j_top"][1]),
+                  xytext=(coords["poi_top"][0] + 1.18, coords["poi_top"][1]),
+                  arrowprops=dict(arrowstyle="-|>", color="#0D9488", lw=2.3))
+    axis.text(3.50, 5.40, ":SNAPPED_TO\ndist_m: 0.0", ha="center", va="center",
+              fontsize=6.7, color="#0F766E", weight="bold",
+              bbox=dict(fc="#F0FDFA", ec="#0D9488", pad=1.6, lw=0.6))
+
+    # 3. ONE-WAY UPHILL :LIFT_TO arrow (osm-j1 -> osm-j2)
+    axis.annotate("", xy=(coords["j_top"][0], coords["j_top"][1] - 0.50),
+                  xytext=(coords["j_bot"][0], coords["j_bot"][1] + 0.50),
+                  arrowprops=dict(arrowstyle="-|>", color=ORANGE_LIFT, lw=3.4))
+    axis.text(6.60, 3.74, ":LIFT_TO (ONE-WAY UPHILL!)\ndistance_m: 839.2 m\nbidirectional: false\n✕ no -rev edge stored",
+              ha="center", va="center", fontsize=7.1, color="#C2410C", weight="bold",
+              bbox=dict(fc="#FFF7ED", ec=ORANGE_LIFT, pad=2.8, lw=1.0), zorder=5)
+
+    # 4. Bidirectional :SKI_RUN pairs (forward + -rev)
+    def draw_bidir_edge(start_key: str, end_key: str, color: str, label: str, label_pos, rad=0.14):
+        start_pt = coords[start_key]
+        end_pt = coords[end_key]
+        axis.add_patch(FancyArrowPatch(start_pt, end_pt, connectionstyle=f"arc3,rad={rad}",
+                                       arrowstyle="-|>", mutation_scale=12, lw=1.9, color=color,
+                                       shrinkA=30, shrinkB=30, zorder=2))
+        axis.add_patch(FancyArrowPatch(end_pt, start_pt, connectionstyle=f"arc3,rad={rad}",
+                                       arrowstyle="-|>", mutation_scale=12, lw=1.5, ls="--", color=color,
+                                       shrinkA=30, shrinkB=30, zorder=2))
+        axis.text(label_pos[0], label_pos[1], label, ha="center", va="center", fontsize=6.7, color=SLATE_DEEP,
+                  weight="bold", bbox=dict(fc="white", ec=color, pad=1.8, lw=0.75, alpha=0.96), zorder=5)
+
+    draw_bidir_edge("j_top", "j_527", GPS_EMERALD, ":SKI_RUN (beginner)\n33.1 m (fwd + -rev)", (6.92, 5.56))
+    draw_bidir_edge("j_527", "j_439", GPS_EMERALD, ":SKI_RUN (beginner)\n103.7 m", (10.88, 5.62))
+    draw_bidir_edge("j_527", "j_528", "#2563EB", ":SKI_RUN (parallel)\n61.1 m & 100.4 m", (10.88, 3.85), rad=0.16)
+    draw_bidir_edge("j_bot", "j_531", indigo_accent, ":SKI_RUN (beginner)\n355.4 m · flat mid[...]", (6.92, 2.02))
+
+    # Draw POI pill boxes (compact width so plenty of breathing room before Junctions!)
+    for key, title, subtitle in [
+        ("poi_ace", ":POI  Ace family pair", "cat:'station' · osm-242920053"),
+        ("poi_top", ":POI  Lift station", "cat:'station' · osm-242920052"),
+    ]:
+        px, py = coords[key]
+        axis.add_patch(FancyBboxPatch((px - 1.15, py - 0.44), 2.30, 0.88, boxstyle="round,pad=0.07",
+                                      fc="#ECFEFF", ec="#0891B2", lw=1.6, zorder=4))
+        axis.text(px, py + 0.14, title, ha="center", va="center", fontsize=7.3, weight="bold", color="#0E7490", zorder=5)
+        axis.text(px, py - 0.18, subtitle, ha="center", va="center", fontsize=6.1, color=SLATE_INK, zorder=5)
+
+    # Draw Junction badges
+    for key, short_id, role_note, facecolor, edgecolor in [
+        ("j_bot", "osm-j1", "lift base", "#FFFFFF", SLATE_DEEP),
+        ("j_top", "osm-j2", "lift summit", "#FFFFFF", SLATE_DEEP),
+        ("j_527", "osm-j527", "run fork", "#FFFFFF", SLATE_DEEP),
+        ("j_439", "osm-j439", "slope A", "#FFFFFF", SLATE_DEEP),
+        ("j_528", "osm-j528", "slope B", "#FFFFFF", SLATE_DEEP),
+        ("j_531", "osm-j531", "lower run", "#FFFFFF", SLATE_DEEP),
+        ("j_near", "osm-j664", "nearby node", "#FFF1F2", CORAL_NORTH),
+    ]:
+        jx, jy = coords[key]
+        axis.add_patch(FancyBboxPatch((jx - 0.72, jy - 0.40), 1.44, 0.80, boxstyle="round,pad=0.12",
+                                      fc=facecolor, ec=edgecolor, lw=1.5, zorder=4))
+        axis.text(jx, jy + 0.14, ":Junction", ha="center", va="center", fontsize=6.5, color=SLATE_MUTED, weight="bold", zorder=5)
+        axis.text(jx, jy - 0.14, f"{short_id}\n({role_note})", ha="center", va="center", fontsize=6.4, color=SLATE_DEEP, weight="bold", zorder=5)
+
+    # --- Legend Footer Bar ---
+    legend_handles = [
+        Line2D([0], [0], color=ORANGE_LIFT, lw=3.0, label=":LIFT_TO (one-way uphill only)"),
+        Line2D([0], [0], color=GPS_EMERALD, lw=2.0, label=":SKI_RUN / :PATH_TO (forward + -rev pair)"),
+        Line2D([0], [0], color="#0D9488", lw=2.2, label=":SNAPPED_TO (POI → Junction attachment)"),
+        Line2D([0], [0], color=CORAL_NORTH, lw=1.8, ls="--", label=":NEAR (spatial hint — excluded from routers)"),
+    ]
+    axis.legend(handles=legend_handles, loc="lower center", bbox_to_anchor=(0.5, 0.01),
+                ncol=4, fontsize=7.6, frameon=True, facecolor="white", edgecolor=SLATE_LIGHT)
+
+    figure.tight_layout()
+    save_figure(figure, "graph_schema_visual_map.png")
+
+
 def figure_portrait_wessel() -> None:
     """Engraved cameo plate for Caspar Wessel (no authentic contemporary portrait survives)."""
     out_dir = ASSET_DIRECTORY / "portraits"
@@ -2285,6 +2671,9 @@ def main() -> None:
     figure_concept_kruskal_swap()
     figure_concept_gnss_trilateration()
     figure_concept_bayes_osm()
+    figure_math_cypher_explosion()
+    figure_cypher_execution_pipeline()
+    figure_graph_schema_visual_map()
     figure_portrait_wessel()
 
 
