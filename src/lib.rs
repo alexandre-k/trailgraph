@@ -23,6 +23,7 @@ pub mod server;
 pub mod ski_runs;
 pub mod solve;
 pub mod style;
+pub mod terminal_plot;
 pub mod trace;
 pub mod vlm;
 

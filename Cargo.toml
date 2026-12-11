@@ -3,6 +3,7 @@ name = "trailgraph"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+default-run = "trailgraph"
 
 [profile.dev]
 opt-level = 1
@@ -28,6 +29,11 @@ https = ["server", "dep:axum-server", "dep:rcgen"]
 name = "trailgraph"
 path = "src/main.rs"
 required-features = ["server"]
+
+# Draws `relate query --mode jsonl` results (paths, edges, POIs) as a map in the terminal.
+[[bin]]
+name = "trailgraph-plot"
+path = "src/bin/trailgraph-plot.rs"
 
 [dependencies]
 relate = { version = "1.5.0", default-features = false, features = ["parquet"], optional = true }

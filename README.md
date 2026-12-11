@@ -21,6 +21,7 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
   - [List the maps in a file](#list-the-maps-in-a-file)
   - [Query the ski map](#query-the-ski-map)
   - [See where the data came from](#see-where-the-data-came-from)
+  - [Draw the results in the terminal](#draw-the-results-in-the-terminal)
 - [License](#license)
 
 ## Demo
@@ -422,6 +423,86 @@ ORDER BY osm_features DESC" | relate query --database demo/trailgraph-20261211-0
 {"map_id":"map-1796945781-2","feature_class":"path","osm_features":611}
 {"map_id":"map-1796945781-2","feature_class":"ski_run","osm_features":206}
 {"map_id":"map-1796945781-2","feature_class":"lift","osm_features":31}
+```
+
+### Draw the results in the terminal
+
+`trailgraph-plot` draws query results as a map in the terminal. Pipe `relate query --mode jsonl` output into it, and return paths, nodes or relationships (with their end nodes) instead of only numbers. It places every node at its `lat` / `lon` and follows each edge's traced bends (`mid`). Edges are colored by path type, ski run grade or lift. POIs and path ends get numbered markers. Each returned path is also listed step by step, with consecutive segments of one kind merged and a lift ridden downhill flagged. Rows that return `lat` and `lon` columns become markers too.
+
+```bash
+cargo build --release --bin trailgraph-plot   # needs no server or VLM
+```
+
+The three ski descents from above, now returning the paths:
+
+```bash
+echo "MATCH (summit:POI {name: 'ゴンドラ山頂駅'}), (stop:POI {map_id: 'map-1796945781-2'})
+WHERE stop.category IN ['restaurant', 'toilet', 'first_aid']
+MATCH descent = shortestPath((summit)-[:SNAPPED_TO|SKI_RUN*..60]-(stop))
+RETURN descent, round(reduce(total = 0.0, segment IN relationships(descent) | total + segment.distance_m)) AS meters
+ORDER BY meters LIMIT 3" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl | target/release/trailgraph-plot
+```
+
+```text
+3 rows · 32 nodes · 31 relationships · 3 paths
+┌───────────────────────────────────────────────────────────────────────── N↑ ─┐
+│                                                     ⢀2  3⠂                   │
+│                                                 ⢀⠤⠒⠂   ⢀⠤⠊                   │
+│                                             ⢀⡠⠔⠊⠁ ⢀⣀⡠⠔⠊⠁                     │
+│                                          ⢀⠤⠊⠁ ⢠⠤⠒⠉⠁                          │
+│                                  ⢀⣀⠤⠤⠒⠒⣪⠟⠊  ⢀⡠⠊                              │
+│                                   1  ⢠⡴⠋    ⡎                                │
+│                                      ⣾⠁    ⠈⡆                                │
+│                                      ⢇   ⣀⠤⠒⠁                                │
+│                                      ⠸⡤⠒⠉                                    │
+│                                      ⢀⠇                                      │
+│                                    ⠰⡺⠋                                       │
+│                                    ⢠⠃                                        │
+│                                    ⡇                                         │
+│                                   ⠘⡄                                         │
+│                                    ⠈⢆⡀                                       │
+│                     4            ⣀⠤⠒⠊⠁                                       │
+│                   ⣠⣚⣀⣀⣀     ⣀⣀⠤⠒⠉                                            │
+│                      ⣰⣁⡠⠔⠒⠉⠉                                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+ ├─────────┤ 500 m
+
+  ━━━ expert run           11 segments    2.4 km
+  ━━━ intermediate run      9 segments    1.7 km
+  ━━━ beginner run          7 segments     988 m
+  ⠒ ⠒ POI connector         4 segments     285 m
+
+  1 ゴンドラ山頂駅 (station)
+  2 Restaurant (restaurant)
+  3 Restaurant (restaurant)
+  4 Toilet (toilet)
+
+row 1 `descent` · 7 segments · 1.8 km
+  1 ゴンドラ山頂駅 ─POI connector 0 m→ ─intermediate run 349 m→ ─expert run 1.3 km ×4→ ─POI connector 136 m→ 2 Restaurant
+
+row 2 `descent` · 12 segments · 2.2 km
+  1 ゴンドラ山頂駅 ─POI connector 0 m→ ─intermediate run 349 m→ ─expert run 493 m ×2→ ─intermediate run 428 m→ ─beginner run 26 m→ ─intermediate run 265 m→ ─expert run 554 m ×4→ ─POI connector 114 m→ 3 Restaurant
+
+row 3 `descent` · 19 segments · 2.9 km
+  1 ゴンドラ山頂駅 ─POI connector 0 m→ ─intermediate run 349 m→ ─expert run 493 m ×2→ ─intermediate run 647 m ×6→ ─beginner run 551 m ×3→ ─expert run 457 m ×2→ ─beginner run 411 m ×3→ ─POI connector 35 m→ 4 Toilet
+```
+
+In a terminal the runs are green, blue and bold white by grade, lifts yellow, roads gray and walkways green, and POI connectors are dotted. `--width` and `--height` set the size (by default it fits the terminal), and `--no-color` or `NO_COLOR` turns colors off.
+
+To see a path on the whole network, add a second statement that returns the network. Edges that are not on a returned path are drawn in gray as context. `--max-rows 0` lifts `relate`'s 100-row limit:
+
+```bash
+echo "MATCH (shrine:POI {name: '夏見日枝神社'}), (bath:POI {name: '湯楽の里'})
+MATCH walk = shortestPath((shrine)-[:SNAPPED_TO|PATH_TO*..80]-(bath))
+RETURN walk;
+MATCH (from:Junction)-[segment:PATH_TO]->(to:Junction) RETURN from, segment, to" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
+```
+
+The same works for any subgraph. For example, every lift on the ski map:
+
+```bash
+echo "MATCH (from:Junction {map_id: 'map-1796945781-2'})-[lift:LIFT_TO]->(to:Junction)
+RETURN from, lift, to" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
 ```
 
 ## License
