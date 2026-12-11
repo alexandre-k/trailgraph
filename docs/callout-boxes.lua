@@ -1,6 +1,6 @@
 -- docs/callout-boxes.lua
 -- Pandoc Lua filter for TrailGraph:
---   1. Converts fenced callout divs (.concept, .symbols, .story, .exercise, .solution)
+--   1. Converts fenced callout divs (.concept, .symbols, .story, .profile, .exercise, .solution)
 --      into breakable LaTeX tcolorbox environments (or styled HTML divs).
 --   2. Prevents overlapping table columns by computing proportional column widths,
 --      adding break points to underscore/slash identifiers in both inline code and
@@ -10,6 +10,7 @@ local BOX_ENVS = {
   concept  = "conceptbox",
   symbols  = "symbolbox",
   story    = "storybox",
+  profile  = "profilebox",
   exercise = "exercisebox",
   solution = "solutionbox"
 }
@@ -45,6 +46,38 @@ local function escape_breakable_str(s)
   return s
 end
 
+local function render_inline_figure_latex(fig)
+  local found_img = nil
+  pandoc.walk_block(fig, {
+    Image = function(img)
+      if not found_img then
+        found_img = img:clone()
+      end
+    end
+  })
+  if not found_img then
+    return fig
+  end
+  local is_portrait = found_img.classes:includes("portrait")
+  found_img.attributes["width"] = is_portrait and "34%" or "94%"
+  local caption_text = ""
+  if fig.caption and fig.caption.long then
+    caption_text = pandoc.utils.stringify(fig.caption.long)
+  end
+  local inlines = {
+    pandoc.RawInline("latex", "\\begin{center}\n"),
+    found_img
+  }
+  if caption_text ~= "" then
+    inlines[#inlines + 1] = pandoc.RawInline(
+      "latex",
+      "\\par\\smallskip\n{\\small\\sffamily\\itshape " .. escape_latex(caption_text) .. "}"
+    )
+  end
+  inlines[#inlines + 1] = pandoc.RawInline("latex", "\n\\end{center}")
+  return pandoc.Para(inlines)
+end
+
 function Div(el)
   local matched_class, env_name = nil, nil
   for cls, env in pairs(BOX_ENVS) do
@@ -64,7 +97,11 @@ function Div(el)
       pandoc.RawBlock("latex", "\\begin{" .. env_name .. "}")
     }
     for _, block in ipairs(el.content) do
-      out[#out + 1] = block
+      if block.t == "Figure" then
+        out[#out + 1] = render_inline_figure_latex(block)
+      else
+        out[#out + 1] = block
+      end
     end
     out[#out + 1] = pandoc.RawBlock("latex", "\\end{" .. env_name .. "}")
     return out
