@@ -26,7 +26,9 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
 
 ## Demo
 
-▶️ Watch the video demo on YouTube: https://youtu.be/77fJivZhHsk
+[![TrailGraph video demo on YouTube](https://img.youtube.com/vi/77fJivZhHsk/maxresdefault.jpg)](https://youtu.be/77fJivZhHsk)
+
+▶️ [Watch the video demo on YouTube](https://youtu.be/77fJivZhHsk)
 
 <table>
   <tr>
