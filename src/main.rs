@@ -7,12 +7,16 @@
 //! - `DATA_DIR` (default `.`)
 //! - `VLM_URL` / `VLM_ENDPOINT`, `VLM_MODEL`, `VLM_API_KEY`, `VLM_FIXTURE_PATH`
 //! - `CORS_ORIGINS` optional comma-separated allowed origins
+//! - `TRAILGRAPH_MODE=browser`: the public web version. Maps are kept in each visitor's browser;
+//!   the server opens no RelateDB and only serves the UI and a VLM proxy to `VLM_URL` that
+//!   forwards the visitor's own bearer key (`BILLING_PORTAL_URL` says where to get one).
+//!   See `trailgraph::server::browser_site`.
 //! - `HTTPS_PORT` (e.g. 3443) also serves HTTPS, for phones on the LAN; the certificate is
 //!   `TLS_CERT_PATH` + `TLS_KEY_PATH`, or a self-signed one in `$DATA_DIR/tls/` (extra
 //!   names via `TLS_SAN`). See `trailgraph::https`.
 
 use std::path::PathBuf;
-use trailgraph::server::{build_router, AppState};
+use trailgraph::server::{browser_site, build_router, AppState};
 
 #[tokio::main]
 async fn main() {
@@ -40,9 +44,19 @@ async fn main() {
         }
     };
 
-    let app_state = AppState::open_with_dirs(data_dir.clone(), static_dir)
-        .expect("initialize TrailGraph RelateDB state");
-    let router = build_router(app_state);
+    let router = if browser_site::browser_mode_requested() {
+        // Public web version: maps live in each visitor's browser, no RelateDB is opened.
+        let site_config = browser_site::BrowserSiteConfig::from_env();
+        println!(
+            "TrailGraph browser-storage site (TRAILGRAPH_MODE=browser), VLM proxy {}",
+            site_config.vlm_upstream_url.as_deref().unwrap_or("off")
+        );
+        browser_site::build_browser_router(site_config).expect("build browser-storage site")
+    } else {
+        let app_state = AppState::open_with_dirs(data_dir.clone(), static_dir)
+            .expect("initialize TrailGraph RelateDB state");
+        build_router(app_state)
+    };
 
     #[cfg(feature = "https")]
     if let Some(https_port) = std::env::var("HTTPS_PORT").ok().filter(|port| !port.trim().is_empty()) {

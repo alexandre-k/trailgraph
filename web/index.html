@@ -422,6 +422,13 @@
             Import &amp; Merge
           </button>
         </div>
+        <div id="browser-db-row" class="hidden flex-col gap-1 shrink-0">
+          <button id="btn-download-rl" type="button" title="Download every map in this browser as one RelateDB file" class="ios-glass-btn w-full min-h-10 px-3 py-2 font-label text-label-sm">
+            <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">database</span>
+            Download trailgraph.rl
+          </button>
+          <p id="browser-db-message" class="font-mono text-mono-sm ios-metric text-ink-muted px-1 min-h-[1.2em]">Your maps are stored only in this browser.</p>
+        </div>
         <button id="btn-open-osm-review" type="button" title="Compare the open map with OpenStreetMap" class="ios-glass-btn w-full min-h-10 px-3 py-2 font-label text-label-sm shrink-0">
           <span class="material-symbols-outlined text-[16px] text-gps-emerald" aria-hidden="true">public</span>
           OSM Merge Review
@@ -813,6 +820,12 @@
             </span>
             <span class="ios-switch"><input id="osm-merge-toggle" type="checkbox" role="switch" checked /><span class="ios-switch-track" aria-hidden="true"></span></span>
           </label>
+          <div id="vlm-key-row" class="hidden flex-col gap-1.5">
+            <span class="h-px bg-white/15" aria-hidden="true"></span>
+            <label for="vlm-key-input" class="font-label text-label-lg">VLM API key</label>
+            <input id="vlm-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="bk_… or account number" class="ios-glass rounded-xl px-3 py-2 font-mono text-mono-sm text-ink-primary bg-transparent" />
+            <p id="vlm-key-hint" class="font-body text-body-sm text-ink-muted">VLM scans are paid from your prepaid account. The key stays in this browser. Without one, paths are still traced on this device.</p>
+          </div>
           <p id="vlm-stage-summary" class="font-mono text-mono-sm ios-metric text-accent-cyan">VLM: POIs + paths</p>
           <p id="osm-merge-summary" class="font-mono text-mono-sm ios-metric text-gps-emerald">OSM: missing paths and places merged in</p>
         </div>

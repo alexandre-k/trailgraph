@@ -158,6 +158,7 @@ export function buildStandaloneGraph({ pixelGraph, pixelToUpload, transform, def
   const graph = { nodes, edges, pois: [], unsnappedPois: [] };
   const firstNode = nodes.values().next().value;
   const planeOrigin = firstNode ? [firstNode.lat, firstNode.lon] : transform ? toLatLng([0, 0]) : [0, 0];
+  graph.planeOrigin = planeOrigin;
   graph.plane = createLocalPlane(planeOrigin);
   const componentOf = labelEdgeComponents(graph);
   const majorComponent = largestComponent(graph, componentOf);
@@ -531,5 +532,45 @@ export function summarizeStandaloneGraph(graph) {
     poiCount: graph.pois.length,
     snappedPoiCount: graph.pois.filter((poi) => poi.snapped).length,
     lengthM: pathEdges.reduce((sum, edge) => sum + edge.lengthM, 0),
+  };
+}
+
+/** Version of the plain form written by `serializeStandaloneGraph`. */
+export const STANDALONE_GRAPH_FORMAT_VERSION = 1;
+
+/**
+ * Plain, JSON-safe copy of a standalone graph, to keep it (browser storage, files): nodes as a
+ * list, edges, and the local plane's origin. `restoreStandaloneGraph` rebuilds the live graph.
+ */
+export function serializeStandaloneGraph(graph) {
+  return {
+    version: STANDALONE_GRAPH_FORMAT_VERSION,
+    planeOrigin: graph.planeOrigin ? [graph.planeOrigin[0], graph.planeOrigin[1]] : null,
+    nodes: Array.from(graph.nodes.values(), (node) => ({ ...node })),
+    edges: graph.edges.map((edge) => ({ ...edge, polyline: edge.polyline.map((point) => [point[0], point[1]]) })),
+  };
+}
+
+/**
+ * Live standalone graph from `serializeStandaloneGraph`'s output: the node map, POIs (the same
+ * objects as their nodes, snapped or not) and the local plane. Throws on another format version.
+ */
+export function restoreStandaloneGraph(plainGraph) {
+  if (!plainGraph || plainGraph.version !== STANDALONE_GRAPH_FORMAT_VERSION) {
+    throw new Error("unsupported stored graph (format " + (plainGraph && plainGraph.version) + ")");
+  }
+  const nodes = new Map();
+  for (const node of plainGraph.nodes) nodes.set(node.id, { ...node });
+  const edges = plainGraph.edges.map((edge) => ({ ...edge, polyline: edge.polyline.map((point) => [point[0], point[1]]) }));
+  const poiNodes = Array.from(nodes.values()).filter((node) => node.label === "POI");
+  const firstNode = nodes.values().next().value;
+  const planeOrigin = plainGraph.planeOrigin || (firstNode ? [firstNode.lat, firstNode.lon] : [0, 0]);
+  return {
+    nodes,
+    edges,
+    pois: poiNodes,
+    unsnappedPois: poiNodes.filter((node) => !node.snapped),
+    planeOrigin,
+    plane: createLocalPlane(planeOrigin),
   };
 }

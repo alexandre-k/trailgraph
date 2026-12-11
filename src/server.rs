@@ -13,9 +13,11 @@
 //! - `POST /api/scan-map`          — compatible map scan endpoint delegating to unified pipeline
 //! - `GET  /api/route`             — distance-weighted Dijkstra routing over stored graph
 //! - `GET  /api/billing/credits`, `POST /api/billing/topup`, `GET /health`
+//! - With `TRAILGRAPH_MODE=browser` none of the above: see `server/browser_site.rs`
 //! - OpenStreetMap merge (`osm-seed`, `osm-diff`, `osm-review`, `export-osc`, `export-osm`,
 //!   `osm-upload` under `/api/maps/{id}/`): see `server/osm_routes.rs`
 
+pub mod browser_site;
 mod osm_routes;
 
 use crate::osm_diff::{clamp_tolerance, DEFAULT_TOLERANCE_METERS};
@@ -154,7 +156,7 @@ fn error_response(status: StatusCode, message: impl ToString) -> Response {
     (status, Json(json!({ "error": message.to_string() }))).into_response()
 }
 
-async fn cors_middleware(request: Request<Body>, next: Next) -> Response {
+pub(crate) async fn cors_middleware(request: Request<Body>, next: Next) -> Response {
     let origin = request
         .headers()
         .get(header::ORIGIN)
@@ -219,6 +221,11 @@ fn apply_cors(headers: &mut HeaderMap, origin: Option<&str>) {
 }
 
 async fn static_file_handler(State(app_state): State<AppState>, uri: Uri) -> Response {
+    serve_static_file(&app_state.static_dir, &uri).await
+}
+
+/// A file under `static_dir` for the request path (`/` is `index.html`), or a JSON 404.
+pub(crate) async fn serve_static_file(static_dir: &std::path::Path, uri: &Uri) -> Response {
     let relative_path = uri.path().trim_start_matches('/');
     let relative_path = if relative_path.is_empty() {
         "index.html"
@@ -228,16 +235,17 @@ async fn static_file_handler(State(app_state): State<AppState>, uri: Uri) -> Res
     if relative_path.contains("..") {
         return error_response(StatusCode::BAD_REQUEST, "bad path");
     }
-    match tokio::fs::read(app_state.static_dir.join(relative_path)).await {
+    match tokio::fs::read(static_dir.join(relative_path)).await {
         Ok(bytes) => {
             let content_type = match relative_path.rsplit('.').next().unwrap_or("") {
                 "html" => "text/html; charset=utf-8",
-                "js" => "text/javascript",
+                "js" | "mjs" => "text/javascript",
                 "css" => "text/css",
                 "svg" => "image/svg+xml",
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
                 "json" => "application/json",
+                "webmanifest" => "application/manifest+json",
                 _ => "application/octet-stream",
             };
             Response::builder()

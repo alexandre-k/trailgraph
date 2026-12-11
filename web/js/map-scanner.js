@@ -34,8 +34,15 @@ import {
 import { clearRouteDestination } from "./route-sync.js";
 import { MAP_CHANGING_EVENT } from "./smart-search.js";
 import { chooseScanUploadFormat, describeBackendVlmProblem } from "./endpoint-config.js";
-import { getBackendAssetUrl, getBackendBaseUrl, getVlmEndpoint, hasBackendTarget } from "./endpoints.js";
-import { isNativeApp } from "./http-client.js";
+import {
+  getBackendAssetUrl,
+  getBackendBaseUrl,
+  getVlmEndpoint,
+  hasBackendTarget,
+  isBrowserStorageMode,
+  scansRunOnDevice,
+} from "./endpoints.js";
+import { saveStandaloneScanInBrowser } from "./local-map-session.js";
 import { clearStandaloneMap, runStandaloneTranspose } from "./standalone-transpose.js";
 import { loadUprightPhoto } from "./image-orientation.js";
 import { buildExtraAnchorsPayload, clearExtraPins } from "./extra-pins.js";
@@ -389,9 +396,11 @@ export async function runMapScan() {
     const backendFailure = getLastBackendFailure();
     const backendReason = hasBackendTarget()
       ? (backendFailure && backendFailure.message) || "TrailGraph backend unreachable"
-      : "no TrailGraph backend in this app build";
+      : isBrowserStorageMode()
+        ? "maps are kept in this browser"
+        : "no TrailGraph backend in this app build";
     if (hasBackendTarget()) console.error("[scan] backend scan unavailable:", backendReason);
-    if (isNativeApp() && extraAnchors.anchors.length) {
+    if (scansRunOnDevice() && extraAnchors.anchors.length) {
       // Rectifying an oblique map from 3+ pins runs in the TrailGraph server (embedded in the app).
       const message =
         "Rectifying from " + (extraAnchors.anchors.length + 2) + " pins needs the TrailGraph server — " + backendReason;
@@ -400,7 +409,7 @@ export async function runMapScan() {
       if ($("transpose-label")) $("transpose-label").textContent = "Transpose Map";
       return;
     }
-    if (isNativeApp()) {
+    if (scansRunOnDevice()) {
       await runStandaloneScan(
         {
           uploadCanvas: canvas,
@@ -420,6 +429,8 @@ export async function runMapScan() {
           displayImageHeight: img.naturalHeight,
           displayAnchor1Pixel: appState.photoPinPixels[0],
           displayAnchor2Pixel: appState.photoPinPixels[1],
+          title: requestedName,
+          mapType: requestedMapType,
         },
         vlmEndpoint,
         backendReason,
@@ -601,8 +612,12 @@ function describeStandaloneResult(result) {
  * result is drawn and routed like a backend map. Every problem is shown: a VLM failure (with its
  * endpoint) in red next to the on-device paths, a missing VLM URL, or a scan that found nothing.
  */
-async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
+async function runStandaloneScan(scan, configuredVlmEndpoint, backendReason) {
   const callsVlm = usesAnyVlmStage(appState.vlmStages);
+  // The browser-storage site's VLM is paid with the visitor's key: without one, paths only.
+  const missingVlmKey = callsVlm && configuredVlmEndpoint.keyRequired && !configuredVlmEndpoint.apiKey;
+  const vlmEndpoint = missingVlmKey ? { ...configuredVlmEndpoint, url: "" } : configuredVlmEndpoint;
+  const noVlmReason = missingVlmKey ? "no VLM API key (Transpose → VLM API key)" : "no VLM URL in this build (TRAILGRAPH_VLM_URL)";
   const vlmNote = callsVlm && vlmEndpoint.url ? describeVlmStages(appState.vlmStages) + " via " + vlmEndpoint.url : "on-device paths only";
   const startedAt = Date.now();
   let currentStep = "analysing the map on this device";
@@ -630,7 +645,7 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
   if (!summary.edgeCount && !summary.poiCount) {
     const message =
       "found no paths or POIs on this photo" +
-      (result.vlmError ? " · " + result.vlmError : callsVlm && !vlmEndpoint.url ? " · no VLM URL in this build (TRAILGRAPH_VLM_URL)" : "");
+      (result.vlmError ? " · " + result.vlmError : callsVlm && !vlmEndpoint.url ? " · " + noVlmReason : "");
     setScanMessage(message, SCAN_MESSAGE_TONES.ERROR);
     setStatusLine(message);
     return;
@@ -659,15 +674,34 @@ async function runStandaloneScan(scan, vlmEndpoint, backendReason) {
   const resultText = describeStandaloneResult(result);
   let problem = "";
   if (result.vlmError) problem = result.vlmError + " — no VLM POIs";
-  else if (callsVlm && !vlmEndpoint.url) problem = "no VLM URL in this build (TRAILGRAPH_VLM_URL) — no POIs";
+  else if (callsVlm && !vlmEndpoint.url) problem = noVlmReason + " — no POIs";
   else if (appState.vlmStages.pois && vlmEndpoint.url && !result.report.poisFromVlm) problem = "VLM at " + vlmEndpoint.url + " found no POIs";
   const tapHint = summary.snappedPoiCount ? " · tap a POI to route" : "";
+  let savedNote = "not saved (no backend)";
+  if (isBrowserStorageMode()) {
+    try {
+      const savedSummary = await saveStandaloneScanInBrowser(scan, result, {
+        vlmStatus: result.vlmError || (callsVlm && !vlmEndpoint.url) ? "on-device" : callsVlm ? "on-device+vlm" : "on-device",
+      });
+      savedNote = "saved in this browser";
+      window.dispatchEvent(new CustomEvent("trailgraph:history-updated", { detail: savedSummary }));
+    } catch (storageError) {
+      savedNote = "not saved: " + (storageError && storageError.message ? storageError.message : String(storageError));
+      console.error("[local-maps] save failed:", storageError);
+    }
+  }
   if (problem) {
-    setScanMessage("standalone · " + resultText + " · " + problem, SCAN_MESSAGE_TONES.ERROR);
-    setStatusLine("Standalone map · " + resultText + " · " + problem);
+    const savedSuffix = isBrowserStorageMode() ? " · " + savedNote : "";
+    setScanMessage("standalone · " + resultText + " · " + problem + savedSuffix, SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine("Standalone map · " + resultText + " · " + problem + savedSuffix);
   } else {
-    setScanMessage("standalone done · " + resultText + " · not saved (no backend)", SCAN_MESSAGE_TONES.SUCCESS);
-    setStatusLine("Standalone map · " + resultText + tapHint + " · not saved (" + backendReason + ")");
+    const isSaved = savedNote === "saved in this browser";
+    setScanMessage("standalone done · " + resultText + " · " + savedNote, isSaved || !isBrowserStorageMode() ? SCAN_MESSAGE_TONES.SUCCESS : SCAN_MESSAGE_TONES.ERROR);
+    setStatusLine(
+      isBrowserStorageMode()
+        ? "Map · " + resultText + tapHint + " · " + savedNote
+        : "Standalone map · " + resultText + tapHint + " · not saved (" + backendReason + ")",
+    );
   }
   closeTransposeView();
 }

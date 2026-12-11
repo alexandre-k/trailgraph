@@ -23,6 +23,21 @@ docker run --rm -p 8080:8080 -v trailgraph-data:/data ghcr.io/alexandre-k/trailg
 
 Endpoints baked into the APK come from the repository variables `TRAILGRAPH_VLM_URL`, `TRAILGRAPH_VLM_MODEL`, `TRAILGRAPH_BACKEND_URL` and `TRAILGRAPH_LAN_HOSTS` (Settings → Secrets and variables → Actions → Variables). They are optional; without them the defaults in `BUILD_APK.md` apply. The GHCR package starts private: make it public under the package's settings to pull it without logging in. Each CI run signs the APK with a fresh debug key, so installing a newer build over an older one needs an uninstall first.
 
+## Public web version (`TRAILGRAPH_MODE=browser`)
+
+For a public site, run the same image with `TRAILGRAPH_MODE=browser`. Every visitor's maps are then kept in their own browser (IndexedDB), and scans, graphs and routing run on their device. The server keeps nothing and opens no RelateDB, so there is no shared graph to write to and no credit counter to top up. Only the UI, `/health`, `/js/runtime-config.js` and a VLM proxy are served:
+
+```bash
+docker run --rm -p 8080:8080 \
+  -e TRAILGRAPH_MODE=browser \
+  -e VLM_URL=https://llm.example/v1/chat/completions \
+  -e VLM_MODEL=gemma-3-12b-it-Q4_K_M \
+  -e BILLING_PORTAL_URL=https://pay.example \
+  ghcr.io/alexandre-k/trailgraph:master
+```
+
+`POST /api/vlm/v1/chat/completions` forwards the visitor's own `Authorization: Bearer <key>` (typed in Transpose → VLM API key) to `VLM_URL`, so put a gateway that checks and bills that key behind it. Without a key, scans still trace paths on the device. History → **Download trailgraph.rl** gives the visitor one RelateDB file with all of their maps: `POST /api/rl-export` builds it from the graphs the page sends, in a private temporary directory that is deleted before the reply, so nothing is kept and no two visitors share a database. Inspect it with `relate query --database trailgraph.rl`, or open it with a default-mode server (`DATA_DIR` containing it). Server-only features (Cypher, OSM review/upload, Paths/POI refresh, Export/Import, 3+ pin rectification) are hidden. They stay available with the default mode on a private server or in the Android app.
+
 ## Fly.io
 
 ### Prerequisites

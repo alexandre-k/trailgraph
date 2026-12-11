@@ -133,7 +133,20 @@ import {
   usesAnyVlmStage,
 } from "./vlm-stages.js";
 import { describeOsmMergeSetting, loadOsmMergeEnabled, saveOsmMergeEnabled } from "./osm-merge-setting.js";
-import { getBackendAssetUrl } from "./endpoints.js";
+import {
+  getBackendAssetUrl,
+  getBillingPortalUrl,
+  getStoredVlmApiKey,
+  isBrowserStorageMode,
+  storeVlmApiKey,
+} from "./endpoints.js";
+import {
+  clearLocalHistory,
+  deleteLocalHistoryMaps,
+  downloadBrowserDatabase,
+  openLocalMap,
+  refreshLocalHistory,
+} from "./local-map-session.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -819,6 +832,17 @@ async function flushPendingMapDeletions() {
 
 async function deleteHistoryMap(mapId) {
   appState.historyConfirmation = null;
+  if (isBrowserStorageMode()) {
+    try {
+      await deleteLocalHistoryMaps([mapId]);
+      setStatusLine("Map deleted from this browser");
+    } catch (storageError) {
+      setStatusLine("Could not delete the map: " + storageError.message);
+    }
+    renderHistoryList();
+    if (!appState.standaloneGraph) resetActiveMapState();
+    return;
+  }
   removeMapsFromLocalHistory([mapId]);
   savePendingMapDeletions(loadPendingMapDeletions().concat(mapId));
   renderHistoryList();
@@ -835,6 +859,17 @@ async function deleteHistoryMap(mapId) {
 
 async function clearAllHistoryMaps() {
   appState.historyConfirmation = null;
+  if (isBrowserStorageMode()) {
+    try {
+      await clearLocalHistory();
+      setStatusLine("All maps deleted from this browser");
+    } catch (storageError) {
+      setStatusLine("Could not delete the maps: " + storageError.message);
+    }
+    renderHistoryList();
+    resetActiveMapState();
+    return;
+  }
   const removedIds = (appState.mapHistory || []).map((item) => item.id);
   removeMapsFromLocalHistory(removedIds);
   savePendingMapDeletions(loadPendingMapDeletions().concat(removedIds));
@@ -859,6 +894,20 @@ async function selectHistoryItem(item) {
   renderHistoryList();
   const sheet = $("history-sheet");
   if (sheet) sheet.classList.add("hidden");
+
+  if (isBrowserStorageMode()) {
+    try {
+      const opened = await openLocalMap(item.id);
+      if (!opened) {
+        setStatusLine("This map is no longer stored in this browser");
+        await refreshHistoryFromServer();
+      }
+    } catch (storageError) {
+      setStatusLine("Could not open the map: " + storageError.message);
+    }
+    renderHistoryList();
+    return;
+  }
 
   clearStandaloneMap();
   window.dispatchEvent(new CustomEvent(MAP_CHANGING_EVENT));
@@ -910,6 +959,16 @@ async function selectHistoryItem(item) {
 }
 
 async function refreshHistoryFromServer() {
+  if (isBrowserStorageMode()) {
+    try {
+      await refreshLocalHistory();
+    } catch (storageError) {
+      appState.mapHistory = [];
+      setStatusLine("Maps cannot be stored in this browser: " + storageError.message);
+    }
+    renderHistoryList();
+    return;
+  }
   await flushPendingMapDeletions();
   const pendingIds = loadPendingMapDeletions();
   const local = removeHistoryEntries(loadHistoryFromStorage(), pendingIds);
@@ -990,6 +1049,11 @@ function wireHistorySheet() {
   if (clearConfirmButton) clearConfirmButton.onclick = () => clearAllHistoryMaps();
 
   window.addEventListener("trailgraph:history-updated", () => {
+    if (isBrowserStorageMode()) {
+      // The scan already put the new map first in appState.mapHistory.
+      renderHistoryList();
+      return;
+    }
     appState.mapHistory = removeHistoryEntries(
       loadHistoryFromStorage(),
       loadPendingMapDeletions(),
@@ -1420,6 +1484,88 @@ function wireCalibration() {
   if (submit) submit.onclick = () => runMapScan();
 }
 
+/**
+ * Controls that need a TrailGraph server (RelateDB Cypher, server-side path and POI refresh,
+ * OSM review and upload, export/import of server maps, rectification from 3+ pins): hidden on
+ * the browser-storage site.
+ */
+const SERVER_ONLY_ELEMENT_IDS = [
+  "btn-sync-relatedb",
+  "btn-cypher-toggle",
+  "cypher-drawer",
+  "btn-refresh-vlm-pois",
+  "btn-create-poi",
+  "btn-refresh-paths",
+  "btn-route-save-poi",
+  "btn-open-export",
+  "btn-open-import",
+  "btn-open-osm-review",
+  "btn-add-pin",
+  "osm-merge-summary",
+];
+
+/** Browser-storage site: hide server-only controls, offer the VLM key field. */
+function applyBrowserStorageMode() {
+  document.documentElement.dataset.storageMode = "browser";
+  const style = document.createElement("style");
+  style.textContent = "[data-server-only]{display:none !important}";
+  document.head.appendChild(style);
+  for (const elementId of SERVER_ONLY_ELEMENT_IDS) {
+    const element = $(elementId);
+    if (element) element.dataset.serverOnly = "true";
+  }
+  const osmToggle = $("osm-merge-toggle");
+  const osmRow = osmToggle && osmToggle.closest("label");
+  if (osmRow) {
+    osmRow.dataset.serverOnly = "true";
+    const divider = osmRow.previousElementSibling;
+    if (divider && divider.classList.contains("h-px")) divider.dataset.serverOnly = "true";
+  }
+  const shareButtons = $("btn-open-export") && $("btn-open-export").parentElement;
+  if (shareButtons && !shareButtons.querySelector("button:not([data-server-only])")) shareButtons.dataset.serverOnly = "true";
+
+  const databaseRow = $("browser-db-row");
+  const downloadDatabaseButton = $("btn-download-rl");
+  if (databaseRow && downloadDatabaseButton) {
+    databaseRow.classList.remove("hidden");
+    databaseRow.classList.add("flex");
+    downloadDatabaseButton.onclick = async () => {
+      const message = $("browser-db-message");
+      downloadDatabaseButton.disabled = true;
+      if (message) message.textContent = "Building trailgraph.rl from the maps in this browser…";
+      try {
+        const { mapCount, byteCount } = await downloadBrowserDatabase();
+        if (message) message.textContent = "trailgraph.rl · " + mapCount + (mapCount === 1 ? " map · " : " maps · ") + Math.max(1, Math.round(byteCount / 1024)) + " KB";
+      } catch (exportError) {
+        if (message) message.textContent = exportError.message;
+      } finally {
+        downloadDatabaseButton.disabled = false;
+      }
+    };
+  }
+
+  const keyRow = $("vlm-key-row");
+  const keyInput = $("vlm-key-input");
+  if (keyRow && keyInput) {
+    keyRow.classList.remove("hidden");
+    keyRow.classList.add("flex");
+    keyInput.value = getStoredVlmApiKey();
+    keyInput.onchange = () => storeVlmApiKey(keyInput.value);
+    const portalUrl = getBillingPortalUrl();
+    const hint = $("vlm-key-hint");
+    if (hint && portalUrl) {
+      hint.append(" ");
+      const portalLink = document.createElement("a");
+      portalLink.href = portalUrl;
+      portalLink.target = "_blank";
+      portalLink.rel = "noopener";
+      portalLink.className = "underline text-accent-cyan";
+      portalLink.textContent = "Get a key";
+      hint.append(portalLink);
+    }
+  }
+}
+
 function boot() {
   initGpsTelemetry();
   wireLayerToggle();
@@ -1445,12 +1591,17 @@ function boot() {
   wireLongPressPinDrop(map);
   trackBottomOverlayHeight();
 
-  appState.mapHistory = removeHistoryEntries(
-    loadHistoryFromStorage(),
-    loadPendingMapDeletions(),
-  );
+  if (isBrowserStorageMode()) {
+    applyBrowserStorageMode();
+    appState.mapHistory = [];
+  } else {
+    appState.mapHistory = removeHistoryEntries(
+      loadHistoryFromStorage(),
+      loadPendingMapDeletions(),
+    );
+  }
   renderHistoryList();
-  refreshHistoryFromServer();
+  const historyReady = refreshHistoryFromServer();
 
   if (liveGpsUnavailableReason()) {
     setUserPositionWithSync(
@@ -1461,7 +1612,16 @@ function boot() {
     setUserPosition(SCENARIO_STARTS.park.slice(), USER_POSITION_SOURCES.DEFAULT);
   }
   setLocationMode(LOCATION_MODES.LIVE_GPS);
-  loadRoute().then(() => refreshCredits());
+  if (isBrowserStorageMode()) {
+    // Reopen the newest map kept in this browser, or start empty.
+    historyReady.then(() => {
+      const newestMap = (appState.mapHistory || [])[0];
+      if (newestMap) selectHistoryItem(newestMap);
+      else loadRoute();
+    });
+  } else {
+    loadRoute().then(() => refreshCredits());
+  }
 
   restoreCalibrationState();
   applyView();

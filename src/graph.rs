@@ -3,6 +3,7 @@
 //! Public types use full domain names (`GraphNode`, `GraphEdge`, `AffineTransform`).
 //! Cypher property keys and JSON wire fields remain stable.
 
+mod browser_export;
 mod database_export;
 mod osm_store;
 mod path_filter;
@@ -40,6 +41,10 @@ pub use proximity::{
 pub use osm_store::{
     list_osm_changesets, load_conflation_features, load_merge_review, load_osm_seed, merge_osm_pois_into_map, move_poi_to_survey_position,
     osm_seed_summary, record_osm_upload, save_merge_review, save_reviewed_items, store_osm_seed, stored_osm_tolerance,
+};
+pub use browser_export::{
+    browser_graph_element_count, build_database_file_from_browser_maps, BrowserMap, BROWSER_DATABASE_FILE_NAME,
+    MAX_BROWSER_GRAPH_ELEMENTS, MAX_BROWSER_MAPS,
 };
 pub use database_export::export_database_bundle;
 pub use path_filter::{canonical_difficulty, PathFilter};
