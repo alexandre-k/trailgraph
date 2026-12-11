@@ -5,6 +5,11 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
 ## Table of contents
 
 - [Demo](#demo)
+- [Sample Cypher queries](#sample-cypher-queries)
+  - [Query the park map](#query-the-park-map)
+  - [List the maps in a file](#list-the-maps-in-a-file)
+  - [Query the ski map](#query-the-ski-map)
+  - [See where the data came from](#see-where-the-data-came-from)
 - [Use case](#use-case)
 - [How it uses Relate](#how-it-uses-relate)
 - [Setup and run](#setup-and-run)
@@ -20,19 +25,24 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
 
 ## Demo
 
-A transposed park map (338 graph nodes, 23 POIs) over satellite imagery, with a route from Live GPS to a POI:
+<table>
+  <tr>
+    <td><a href="demo/demo-route.jpg"><img src="demo/demo-route.jpg" alt="TrailGraph desktop: transposed map graph and active route" height="210" /></a></td>
+    <td><a href="demo/demo-cypher.jpg"><img src="demo/demo-cypher.jpg" alt="TrailGraph Cypher drawer with route_from_gps results" height="210" /></a></td>
+    <td><a href="demo/demo-mobile.jpg"><img src="demo/demo-mobile.jpg" alt="TrailGraph on a phone" height="210" /></a></td>
+  </tr>
+  <tr>
+    <td>A transposed park map (338 graph nodes, 23 POIs) over satellite imagery, with a route from Live GPS to a POI.</td>
+    <td>The RelateDB Cypher drawer runs <code>trailgraph.route_from_gps</code> against the same graph; Smart Search keywords come from the map's POIs.</td>
+    <td>The same app on a phone.</td>
+  </tr>
+</table>
 
-![TrailGraph desktop: transposed map graph and active route](demo/demo-route.jpg)
+## Sample Cypher queries
 
-The RelateDB Cypher drawer runs `trailgraph.route_from_gps` against the same graph, and Smart Search keywords come from the map's POIs:
+The two demo files in `demo/` can be queried with the `relate` CLI (v1.5) without starting TrailGraph. Each query below is shown with its real output.
 
-![TrailGraph Cypher drawer with route_from_gps results](demo/demo-cypher.jpg)
-
-<p align="center">
-  <img src="demo/demo-mobile.jpg" alt="TrailGraph on a phone" width="300" />
-</p>
-
-### Query the demo graph
+### Query the park map
 
 [`demo/trailgraph-20261210-2143.rl`](demo/trailgraph-20261210-2143.rl) is the graph from the screenshots: a scanned neighborhood map of Natsumi, Funabashi (map id `map-1796904194-2`) with 338 junctions, 23 POIs, 936 `:PATH_TO` edges (each segment stored in both directions), 23 `:SNAPPED_TO` and 130 `:NEAR` links. Open it read-only with the `relate` CLI (v1.5), no server needed:
 
