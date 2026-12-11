@@ -166,7 +166,7 @@ async fn builds_a_private_rl_file_from_the_visitors_maps() {
 }
 
 /// `POST /api/rl-import` gives back the maps of a `.rl` file as browser maps: a file the site
-/// built comes back with the same ids and graph, a server's database gets `local-` ids, and a
+/// built comes back with the same ids, graph and photo, a server's database gets `local-` ids, and a
 /// file that is not a RelateDB is refused.
 #[tokio::test]
 async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
@@ -195,9 +195,13 @@ async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
             ]
         }
     });
+    let mut with_photo = browser_map.clone();
+    with_photo["id"] = json!("local-test-2");
+    // "/9j/4AAQ" is the start of a JPEG; the bytes come back exactly.
+    with_photo["photo"] = json!({ "mime": "image/jpeg", "base64": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==" });
     let exported = client
         .post(format!("{site_url}/api/rl-export"))
-        .json(&json!({ "maps": [browser_map] }))
+        .json(&json!({ "maps": [browser_map, with_photo] }))
         .send()
         .await
         .unwrap()
@@ -214,8 +218,11 @@ async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
     assert_eq!(reply.status(), 200);
     let imported: JsonValue = reply.json().await.unwrap();
     let maps = imported["maps"].as_array().unwrap();
-    assert_eq!(maps.len(), 1);
+    assert_eq!(maps.len(), 2);
     assert_eq!(maps[0]["id"], "local-test-1");
+    assert!(maps[0]["photo"].is_null(), "no photo was sent for the first map");
+    assert_eq!(maps[1]["id"], "local-test-2");
+    assert_eq!(maps[1]["photo"], json!({ "mime": "image/jpeg", "base64": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA==" }));
     assert_eq!(maps[0]["name"], "Test park");
     assert_eq!(maps[0]["graph"]["nodes"].as_array().unwrap().len(), 2);
     let edges = maps[0]["graph"]["edges"].as_array().unwrap();
@@ -244,6 +251,55 @@ async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
     let refused = client
         .post(format!("{site_url}/api/rl-import"))
         .body(b"not a database".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+}
+
+/// `POST /api/rl-cypher` runs a reading query on the map the page sends, with the browser's own
+/// ids in the rows, and refuses a query that would change the map.
+#[tokio::test]
+async fn queries_the_open_browser_map_with_cypher() {
+    let (site_url, _) = spawn_site().await;
+    let client = trailgraph::http_client::default_client().unwrap();
+    let browser_map = json!({
+        "id": "local-test-1",
+        "name": "Test park",
+        "created_at_ms": 1_765_000_000_000i64,
+        "image_width": 1000.0,
+        "image_height": 800.0,
+        "anchor1_px": [0.0, 400.0],
+        "anchor1_gps": [35.72, 139.99],
+        "anchor2_px": [1000.0, 400.0],
+        "anchor2_gps": [35.72, 140.001],
+        "graph": {
+            "version": 1,
+            "nodes": [
+                {"id": "sa-j0", "label": "Junction", "lat": 35.72, "lon": 139.99},
+                {"id": "sa-j1", "label": "Junction", "lat": 35.72, "lon": 140.0},
+                {"id": "sa-poi-0", "label": "POI", "name": "Gate", "category": "landmark", "lat": 35.7201, "lon": 140.0}
+            ],
+            "edges": [
+                {"id": "sa-e0", "from": "sa-j0", "to": "sa-j1", "type": "PATH", "kind": "walkway", "grade": "easy", "stepFree": true, "polyline": [[35.72, 139.99], [35.72, 140.0]], "lengthM": 904.0}
+            ]
+        }
+    });
+    let reply = client
+        .post(format!("{site_url}/api/rl-cypher"))
+        .json(&json!({ "map": browser_map, "query": "MATCH (poi:POI {map_id: $map_id}) RETURN poi.id AS id, poi.name AS name" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    let reply: JsonValue = reply.json().await.unwrap();
+    assert_eq!(reply["row_count"], 1, "{reply}");
+    assert_eq!(reply["rows"][0]["id"], "sa-poi-0", "{reply}");
+    assert_eq!(reply["rows"][0]["name"], "Gate", "{reply}");
+
+    let refused = client
+        .post(format!("{site_url}/api/rl-cypher"))
+        .json(&json!({ "map": browser_map, "query": "MATCH (poi:POI) DETACH DELETE poi" }))
         .send()
         .await
         .unwrap();

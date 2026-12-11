@@ -11,7 +11,7 @@ use crate::merge::MergedGraph;
 use relate::{params_from_value, query_result_to_wire, Connection, Database, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub type GraphResult<T> = Result<T, String>;
@@ -740,6 +740,19 @@ pub fn persist_merged_graph(
     }
     statements.push(format!("CREATE {} :POI vertices and :SNAPPED_TO / :PATH_TO links", merged.pois.len()));
 
+    // Labelled lookups use the node id indexes, where a database has them; an id that is
+    // neither a junction nor a POI of this graph keeps the label-free match.
+    let junction_ids: HashSet<&str> = merged.junctions.iter().map(|junction| junction.id.as_str()).collect();
+    let poi_ids: HashSet<&str> = merged.pois.iter().map(|poi| poi.id.as_str()).collect();
+    let node_pattern = |variable: &str, node_id: &str, parameter: &str| {
+        if junction_ids.contains(node_id) {
+            format!("({variable}:Junction {{id: ${parameter}}})")
+        } else if poi_ids.contains(node_id) {
+            format!("({variable}:POI {{id: ${parameter}}})")
+        } else {
+            format!("({variable} {{id: ${parameter}}})")
+        }
+    };
     for edge in &merged.edges {
         let edge_label = match edge.edge_type.as_str() {
             "LIFT_TO" => "LIFT_TO",
@@ -763,8 +776,13 @@ pub fn persist_merged_graph(
             .map(str_param)
             .unwrap_or(Value::Null);
 
+        let endpoints_match = format!(
+            "MATCH {}, {}",
+            node_pattern("a", &edge.from_id, "from_id"),
+            node_pattern("b", &edge.to_id, "to_id"),
+        );
         let forward_cypher = format!(
-            "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (a)-[:{edge_label} {{id: $id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: $bidirectional}}]->(b)"
+            "{endpoints_match} CREATE (a)-[:{edge_label} {{id: $id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: $bidirectional}}]->(b)"
         );
         let mut edge_params = BTreeMap::new();
         edge_params.insert("id".into(), str_param(&edge.id));
@@ -806,7 +824,7 @@ pub fn persist_merged_graph(
                 .flat_map(|&[latitude, longitude]| [Value::Float(latitude), Value::Float(longitude)])
                 .collect();
             let reverse_cypher = format!(
-                "MATCH (a {{id: $from_id}}), (b {{id: $to_id}}) CREATE (b)-[:{edge_label} {{id: $rev_id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: true}}]->(a)"
+                "{endpoints_match} CREATE (b)-[:{edge_label} {{id: $rev_id, mid: $mid, dist_m: $dist_m, distance_m: $dist_m, length_m: $dist_m, kind: $kind, path_type: $path_type, grade: $difficulty, line_style: $line_style, extraction: $extraction, difficulty: $difficulty, step_free: $step_free, source: $source, scn: $scn, map_id: $scn, color: $color, bridged: $bridged, confidence: $confidence, bidirectional: true}}]->(a)"
             );
             edge_params.insert("rev_id".into(), str_param(&format!("{}-rev", edge.id)));
             edge_params.insert("mid".into(), Value::List(Arc::new(mid_reverse)));

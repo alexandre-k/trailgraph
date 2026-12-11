@@ -144,11 +144,11 @@ describe("Whole-database .rl import", () => {
     const response = {
       totals: { maps_added: 2, pois_added: 207, junctions_added: 2070, relationships_added: 5727 },
       errors: [],
-      notes: ["a .rl file carries no map photos"],
+      notes: ["1 map without a photo in the file"],
     };
     assert.equal(
       describeImportOutcome(response),
-      "Imported 2 new maps · 207 POIs · 7797 path elements · a .rl file carries no map photos",
+      "Imported 2 new maps · 207 POIs · 7797 path elements · 1 map without a photo in the file",
     );
     assert.equal(
       describeImportOutcome({ totals: { maps_merged: 1 }, errors: ["map x has no calibration transform"] }),

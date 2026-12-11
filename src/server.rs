@@ -567,13 +567,16 @@ struct ExportQuery {
 /// `GET /api/maps/{id}/export`: a one-map share bundle with the `:MapRecord`, every scoped
 /// node and relationship, and (unless `?image=false`) the stored image (JPEG, or PNG for a rectified map) as base64.
 /// `GET /api/database/export`: the whole RelateDB as a self-contained `.rl` bundle (every map,
-/// path, node, edge and POI; map images stay in `maps/` and travel in `.trailgraph.json` bundles).
+/// path, node, edge and POI), with each map's photos from `maps/` added as `:MapImage` nodes.
 async fn export_database_handler(State(app_state): State<AppState>) -> Response {
     let database = app_state.database.clone();
     let database_file = app_state.data_dir.join(DATABASE_FILE_NAME);
     let scratch_dir = app_state.data_dir.join(DATABASE_EXPORT_SCRATCH_DIR);
+    let data_dir = app_state.data_dir.clone();
     let export_result = tokio::task::spawn_blocking(move || {
-        graph::export_database_bundle(&database, &database_file, &scratch_dir)
+        let bundle_bytes = graph::export_database_bundle(&database, &database_file, &scratch_dir)?;
+        let images = stored_map_images(&data_dir, &graph::map_image_paths(&database)?);
+        graph::add_map_images_to_bundle(&bundle_bytes, &images, &scratch_dir)
     })
     .await;
     let bundle_bytes = match export_result {
@@ -702,8 +705,8 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
 
 /// `POST /api/database/import`: merge every map of an uploaded `.rl` file (the raw bytes, as
 /// `GET /api/database/export` produces them) into RelateDB, with the same merge-only rules as
-/// `POST /api/maps/import`. A `.rl` holds no images: those still in `maps/` (e.g. when a backup
-/// of this server is restored) are attached again.
+/// `POST /api/maps/import`. Photos come from the file's `:MapImage` nodes; a map without one
+/// gets the image still in `maps/` (e.g. an older backup of this server), if any.
 async fn import_database_handler(State(app_state): State<AppState>, body: Bytes) -> Response {
     let scratch_dir = app_state.data_dir.join(DATABASE_IMPORT_SCRATCH_DIR);
     let read_result = tokio::task::spawn_blocking(move || {
@@ -726,17 +729,62 @@ async fn import_database_handler(State(app_state): State<AppState>, body: Bytes)
     }
 
     let mut pending_imports = Vec::new();
-    for map_export in map_exports {
-        let image_bytes = read_stored_image(&app_state, map_export.image_path.as_deref()).await;
-        let original_image_bytes = read_stored_image(&app_state, map_export.original_image_path.as_deref()).await;
-        pending_imports.push(PendingMapImport { entry: map_export.entry, image_bytes, original_image_bytes });
+    for graph::DatabaseMapExport { export, photo, original_photo } in map_exports {
+        let image_bytes = match photo {
+            Some(photo) => Some(photo.bytes),
+            None => read_stored_image(&app_state, export.image_path.as_deref()).await,
+        };
+        let original_image_bytes = match original_photo {
+            Some(original_photo) => Some(original_photo.bytes),
+            None => read_stored_image(&app_state, export.original_image_path.as_deref()).await,
+        };
+        let mut entry = export.entry;
+        if let Some(bytes) = &original_image_bytes {
+            // `import_map_bundle_entry` keeps an original photo only when the entry carries one.
+            entry["original_image"] = json!({
+                "mime": graph::image_mime_from_bytes(bytes),
+                "base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            });
+        }
+        pending_imports.push(PendingMapImport { entry, image_bytes, original_image_bytes });
     }
-    let notes = if pending_imports.iter().any(|pending| pending.image_bytes.is_none()) {
-        vec!["a .rl file carries no map photos: maps without one on this server show without their photo".to_string()]
+    let maps_without_photo = pending_imports.iter().filter(|pending| pending.image_bytes.is_none()).count();
+    let notes = if maps_without_photo > 0 {
+        vec![format!(
+            "{maps_without_photo} {} without a photo in the file: {} on the satellite view",
+            if maps_without_photo == 1 { "map" } else { "maps" },
+            if maps_without_photo == 1 { "it shows" } else { "they show" },
+        )]
     } else {
         Vec::new()
     };
     merge_map_imports(&app_state, pending_imports, notes).await
+}
+
+/// The photos under `data_dir` of `(map id, image_path, original_image_path)` rows, for a `.rl` export.
+/// Paths that leave `data_dir` and files that are gone are skipped.
+fn stored_map_images(data_dir: &Path, image_paths: &[(String, Option<String>, Option<String>)]) -> Vec<graph::MapImage> {
+    let mut images = Vec::new();
+    for (map_id, image_path, original_image_path) in image_paths {
+        let roles = [(graph::MAP_IMAGE_ROLE_PHOTO, image_path), (graph::MAP_IMAGE_ROLE_ORIGINAL, original_image_path)];
+        for (role, relative_path) in roles {
+            let Some(relative_path) = relative_path.as_deref().filter(|path| !path.contains("..") && !Path::new(path).is_absolute())
+            else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(data_dir.join(relative_path)) else { continue };
+            if bytes.is_empty() {
+                continue;
+            }
+            images.push(graph::MapImage {
+                map_id: map_id.clone(),
+                role: role.to_string(),
+                mime: graph::image_mime_from_bytes(&bytes).to_string(),
+                bytes,
+            });
+        }
+    }
+    images
 }
 
 /// Bytes of an image under `$DATA_DIR` (a `maps/…` path from a `:MapRecord`), if it is there.

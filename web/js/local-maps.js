@@ -93,11 +93,40 @@ export function sortLocalMapSummaries(summaries) {
 /** Path of the browser-storage site's `.rl` builder (`src/server/browser_site.rs`). */
 export const RL_EXPORT_PATH = "/api/rl-export";
 
+/** Photo bytes per `btoa` call: small enough for `String.fromCharCode.apply`. */
+const PHOTO_ENCODE_CHUNK_BYTES = 0x8000;
+
+/** A photo Blob as `{ mime, base64 }`, the form a `.rl` export carries it in. */
+export async function encodePhotoBlob(photoBlob) {
+  const photoBytes = new Uint8Array(await photoBlob.arrayBuffer());
+  let binaryText = "";
+  for (let offset = 0; offset < photoBytes.length; offset += PHOTO_ENCODE_CHUNK_BYTES) {
+    binaryText += String.fromCharCode.apply(null, photoBytes.subarray(offset, offset + PHOTO_ENCODE_CHUNK_BYTES));
+  }
+  return { mime: photoBlob.type || "image/jpeg", base64: btoa(binaryText) };
+}
+
+/** The Blob of an encoded photo (`{ mime, base64 }`), or null when there is none or it is unreadable. */
+export function decodeEncodedPhoto(encodedPhoto) {
+  if (!encodedPhoto || typeof encodedPhoto.base64 !== "string" || !encodedPhoto.base64) return null;
+  let binaryText;
+  try {
+    binaryText = atob(encodedPhoto.base64);
+  } catch {
+    return null;
+  }
+  const photoBytes = new Uint8Array(binaryText.length);
+  for (let index = 0; index < binaryText.length; index += 1) photoBytes[index] = binaryText.charCodeAt(index);
+  const mime = typeof encodedPhoto.mime === "string" && encodedPhoto.mime.startsWith("image/") ? encodedPhoto.mime : "image/jpeg";
+  return new Blob([photoBytes], { type: mime });
+}
+
 /**
- * Request body for `POST /api/rl-export` from stored maps (`{ summary, payload }` pairs):
- * graph, pins and size only, never the photos. The server turns it into a fresh `trailgraph.rl`.
+ * Request body for `POST /api/rl-export` from stored maps (`{ summary, payload }` pairs): graph,
+ * pins and size, plus each map's photo from `encodedPhotosById` (a Map of map id to
+ * `{ mime, base64 }`, see `encodePhotoBlob`). The server turns it into a fresh `trailgraph.rl`.
  */
-export function buildBrowserDatabaseExport(storedMaps) {
+export function buildBrowserDatabaseExport(storedMaps, encodedPhotosById = new Map()) {
   return {
     maps: storedMaps.map(({ summary, payload }) => ({
       id: summary.id,
@@ -112,6 +141,7 @@ export function buildBrowserDatabaseExport(storedMaps) {
       anchor2_px: payload.overlay.anchor2Pixel,
       anchor2_gps: payload.overlay.anchor2Gps,
       graph: payload.graph,
+      ...(encodedPhotosById.has(summary.id) ? { photo: encodedPhotosById.get(summary.id) } : {}),
     })),
   };
 }
@@ -140,8 +170,9 @@ export function planLocalMapImport(browserMaps, storedIds) {
 }
 
 /**
- * Stored records of one map from `POST /api/rl-import`. A `.rl` file holds no photo, so the map
- * opens on the satellite view; `summary` is `summarizeStandaloneGraph` of its restored graph.
+ * Stored records of one map from `POST /api/rl-import`, with its photo when the file carries one
+ * (`photo: { mime, base64 }`); a map without one opens on the satellite view. `summary` is
+ * `summarizeStandaloneGraph` of its restored graph.
  */
 export function buildImportedLocalMapRecords(browserMap, summary) {
   return buildLocalMapRecords({
@@ -161,17 +192,17 @@ export function buildImportedLocalMapRecords(browserMap, summary) {
       displayImageWidth: browserMap.image_width,
       displayImageHeight: browserMap.image_height,
     },
-    photo: null,
+    photo: decodeEncodedPhoto(browserMap.photo),
   });
 }
 
-/** Status text of a browser import: `{ addedIds, alreadyStoredIds, skipped }`. */
-export function describeLocalMapImport({ addedIds = [], alreadyStoredIds = [], skipped = [] }) {
+/** Status text of a browser import: `{ addedIds, alreadyStoredIds, skipped, withoutPhotoCount }`. */
+export function describeLocalMapImport({ addedIds = [], alreadyStoredIds = [], skipped = [], withoutPhotoCount = 0 }) {
   const plural = (count, word) => count + " " + word + (count === 1 ? "" : "s");
   const parts = [addedIds.length ? "Imported " + plural(addedIds.length, "map") : "No new maps"];
   if (alreadyStoredIds.length) parts.push(alreadyStoredIds.length + " already in this browser");
   if (skipped.length) parts.push(skipped.length + " skipped: " + skipped[0]);
-  if (addedIds.length) parts.push("no photos in a .rl file");
+  if (withoutPhotoCount) parts.push(withoutPhotoCount + " without a photo in the file");
   return parts.join(" · ");
 }
 

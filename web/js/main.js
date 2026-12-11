@@ -1493,8 +1493,6 @@ function wireCalibration() {
  */
 const SERVER_ONLY_ELEMENT_IDS = [
   "btn-sync-relatedb",
-  "btn-cypher-toggle",
-  "cypher-drawer",
   "btn-refresh-vlm-pois",
   "btn-create-poi",
   "btn-refresh-paths",
