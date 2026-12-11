@@ -3,7 +3,8 @@ name: Deploy (APK + web container)
 # On every push to master, and on demand: test, build the Android APK (with the embedded
 # TrailGraph server for arm64) and the web-version container, then push the container to the
 # repository's GitHub Container Registry (ghcr.io/<owner>/<repo>).
-# On a version tag (v1.2.3) the same build also publishes a GitHub Release with the APK.
+# On a version tag (v1.2.3) it also builds the PDF guide (build-guide.yml) and publishes a
+# GitHub Release with the APK and trailgraph-guide.pdf as downloadable files.
 #
 # Optional repository variables (Settings → Secrets and variables → Actions → Variables),
 # baked into the APK at build time (see BUILD_APK.md → Endpoint Configuration):
@@ -156,10 +157,16 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  guide:
+    name: PDF guide
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    uses: ./.github/workflows/build-guide.yml
+
   release:
     name: GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [apk, container]
+    needs: [apk, container, guide]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,13 +175,18 @@ jobs:
         with:
           name: trailgraph-apk
 
-      - name: Publish the release with the APK
+      - uses: actions/download-artifact@v4
+        with:
+          name: trailgraph-guide-pdf
+
+      - name: Publish the release with the APK and the PDF guide
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE: ghcr.io/${{ github.repository }}
         run: |
+          ls -l trailgraph-*.apk trailgraph-guide.pdf
           image="${IMAGE,,}:${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" trailgraph-*.apk \
+          gh release create "$GITHUB_REF_NAME" trailgraph-*.apk trailgraph-guide.pdf \
             --repo "$GITHUB_REPOSITORY" \
             --title "TrailGraph $GITHUB_REF_NAME" \
             --generate-notes \
