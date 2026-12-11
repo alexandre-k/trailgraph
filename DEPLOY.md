@@ -14,7 +14,7 @@ The image runs as the unprivileged user `trailgraph` (uid/gid `10001`), never as
 docker run --rm -u 0 -v trailgraph-data:/data --entrypoint chown ghcr.io/alexandre-k/trailgraph:master -R 10001:10001 /data
 ```
 
-Pushing a version tag also tags the image with the version and `latest` and publishes a **GitHub Release** with the APK attached:
+Pushing a version tag also tags the image with the version and `latest`, builds the PDF guide (`.github/workflows/build-guide.yml`, called from `deploy.yml`) and publishes a **GitHub Release** with two downloadable files: the APK (`trailgraph-<tag>-<sha>.apk`) and `trailgraph-guide.pdf`. The release is published only when the tests, the APK, the container and the PDF all build:
 
 ```bash
 git tag v0.2.0 && git push origin v0.2.0

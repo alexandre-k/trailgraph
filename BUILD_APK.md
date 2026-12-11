@@ -11,7 +11,7 @@
   - `npm run build:apk` checks the JDK first (`JAVA_HOME`'s `release` file, else `java -version`) and stops with a clear message below Java 21.
   - The native `GnssStatus` plugin lives in `android/app/src/main/java/app/trailgraph/`; `android/` is tracked in git, so a fresh clone builds after `npm install && npx cap sync android`.
 
-CI builds the same APK on every push to `master` and attaches it to the GitHub Release of each `v*` tag (`.github/workflows/deploy.yml`, see `DEPLOY.md`).
+CI builds the same APK on every push to `master` and attaches it, with the PDF guide `trailgraph-guide.pdf`, to the GitHub Release of each `v*` tag (`.github/workflows/deploy.yml`, see `DEPLOY.md`).
 
 ## 1. Web Validation & Production Bundle (`dist/`)
 ```bash

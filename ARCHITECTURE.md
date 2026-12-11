@@ -449,4 +449,4 @@ Verified by `tests/osm_merge.rs` (Gyoda scan, a mock OSM API on 127.0.0.1): seed
 - Figures: `docs/assets/*.png`, drawn reproducibly by `python3 docs/assets/generate_figures.py` (NumPy + Matplotlib, seeded).
 - PDF: `pandoc docs/TRAILGRAPH_GUIDE.md -o trailgraph-guide.pdf \
   --pdf-engine=lualatex --resource-path=docs \
-  --lua-filter=docs/callout-boxes.lua --highlight-style=tango`.
+  --lua-filter=docs/callout-boxes.lua --highlight-style=tango`. CI: `.github/workflows/build-guide.yml` builds it on docs changes to `master` (artifact `trailgraph-guide-pdf`) and, called from `deploy.yml` on a `v*` tag, for the GitHub Release, which carries `trailgraph-guide.pdf` next to the APK.
