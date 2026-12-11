@@ -55,8 +55,10 @@ pub const RL_EXPORT_PATH: &str = "/api/rl-export";
 /// Graphs and photos (base64): a whole History with its photos. Kept under the 100 MB a
 /// Cloudflare proxy lets through.
 const RL_EXPORT_BODY_LIMIT_BYTES: usize = 96 * 1024 * 1024;
-/// `.rl` files built or read at the same time; more requests wait their turn.
-const RL_EXPORT_CONCURRENCY: usize = 2;
+/// `.rl` files built, read or queried at the same time; more requests wait their turn. One at a
+/// time: a RelateDB holds its whole graph in memory, about 20 times the `.rl` file's size, and
+/// the public site runs in a small container.
+const RL_EXPORT_CONCURRENCY: usize = 1;
 /// Path the page posts the open map and a Cypher query to.
 pub const RL_CYPHER_PATH: &str = "/api/rl-cypher";
 /// One map's graph and pins (no photo), as JSON.
@@ -269,30 +271,26 @@ async fn rl_import_handler(State(state): State<BrowserSiteState>, body: Bytes) -
     let scratch_root = std::env::temp_dir().join("trailgraph-browser-import");
     let read_result = tokio::task::spawn_blocking(move || {
         let uploaded_database = crate::graph::open_uploaded_database(&body, &scratch_root)?;
-        crate::graph::database_maps_to_browser_maps(&uploaded_database)
+        // The database now holds everything: let the upload go before reading it.
+        drop(body);
+        let import = crate::graph::database_maps_to_browser_maps(&uploaded_database)?;
+        drop(uploaded_database);
+        Ok::<_, String>((import.reply_json(), import))
     })
     .await;
-    let import = match read_result {
-        Ok(Ok(import)) => import,
+    let (reply_json, import) = match read_result {
+        Ok(Ok(read)) => read,
         Ok(Err(message)) => return error_response(StatusCode::BAD_REQUEST, message),
         Err(join_error) => {
             eprintln!("[rl-import] task failed: {join_error}");
             return error_response(StatusCode::INTERNAL_SERVER_ERROR, "reading the database failed");
         }
     };
-    if import.maps.is_empty() {
+    if import.maps_json.is_empty() {
         let reason = import.skipped.first().map(|reason| format!(" ({reason})")).unwrap_or_default();
         return error_response(StatusCode::UNPROCESSABLE_ENTITY, format!("the file holds no maps to import{reason}"));
     }
-    let element_count: usize = import
-        .maps
-        .iter()
-        .map(|browser_map| {
-            let graph = &browser_map["graph"];
-            graph["nodes"].as_array().map_or(0, Vec::len) + graph["edges"].as_array().map_or(0, Vec::len)
-        })
-        .sum();
-    if import.maps.len() > crate::graph::MAX_BROWSER_MAPS || element_count > crate::graph::MAX_BROWSER_GRAPH_ELEMENTS {
+    if import.maps_json.len() > crate::graph::MAX_BROWSER_MAPS || import.element_count > crate::graph::MAX_BROWSER_GRAPH_ELEMENTS {
         return error_response(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(
@@ -305,7 +303,7 @@ async fn rl_import_handler(State(state): State<BrowserSiteState>, body: Bytes) -
     Response::builder()
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(json!({ "maps": import.maps, "skipped": import.skipped }).to_string()))
+        .body(Body::from(reply_json))
         .unwrap()
 }
 

@@ -17,13 +17,12 @@
 
 use super::browser_export::BROWSER_GRAPH_FORMAT_VERSION;
 use super::database_export::{path_text, unique_scratch_suffix, ScratchFiles};
-use super::map_images::{read_map_images, MapImage, MAP_IMAGE_ROLE_ORIGINAL, MAP_IMAGE_ROLE_PHOTO};
+use super::map_images::{read_map_image_base64, read_map_images, MapImage, MAP_IMAGE_ROLE_ORIGINAL, MAP_IMAGE_ROLE_PHOTO};
 use super::share::{export_map_bundle_entry, MapExport};
 use super::types_and_helpers::{
     decode_midpoint_list, haversine, query_to_row_maps, row_bool, row_f64, row_i64, row_string, str_param,
     to_error_string, AffineTransform, GraphResult,
 };
-use base64::Engine;
 use relate::{Connection, Database};
 use serde_json::{json, Value as JsonValue};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -89,8 +88,27 @@ pub fn read_database_map_exports(database: &Database) -> GraphResult<Vec<Databas
 /// What `database_maps_to_browser_maps` found: maps in the `POST /api/rl-export` request shape,
 /// and one reason per map that could not be converted.
 pub struct BrowserMapsImport {
-    pub maps: Vec<JsonValue>,
+    /// Each map as JSON text, in the order read.
+    pub maps_json: Vec<String>,
+    /// Nodes and edges of every map together.
+    pub element_count: usize,
     pub skipped: Vec<String>,
+}
+
+impl BrowserMapsImport {
+    /// `{ "maps": [...], "skipped": [...] }`, the reply of `POST /api/rl-import`.
+    pub fn reply_json(&self) -> String {
+        format!(
+            "{{\"maps\":[{}],\"skipped\":{}}}",
+            self.maps_json.join(","),
+            JsonValue::from(self.skipped.clone())
+        )
+    }
+
+    /// The maps as JSON values.
+    pub fn parsed_maps(&self) -> Vec<JsonValue> {
+        self.maps_json.iter().filter_map(|map_json| serde_json::from_str(map_json).ok()).collect()
+    }
 }
 
 /// Browser-site id of an imported map: `local-…` ids are kept, others get the prefix.
@@ -116,20 +134,22 @@ fn browser_node_id(stored_id: &str, source_map_id: &str) -> String {
 /// created_at_ms, image_width, image_height, anchor1_px, anchor1_gps, anchor2_px, anchor2_gps,
 /// graph, photo }`, with `graph` in the plain form of `serializeStandaloneGraph` and `photo`
 /// (`{ mime, base64 }`) only when the file carries the map's photo.
+///
+/// Each map is turned into JSON text as soon as it is read, and its photo is read on its own, so
+/// only one map's values are in memory at a time: the public site runs in a small container.
 pub fn database_maps_to_browser_maps(database: &Database) -> GraphResult<BrowserMapsImport> {
     let mut connection = database.connect().map_err(to_error_string)?;
-    let mut import = BrowserMapsImport { maps: Vec::new(), skipped: Vec::new() };
-    let mut images = read_map_images(database)?;
+    let mut import = BrowserMapsImport { maps_json: Vec::new(), element_count: 0, skipped: Vec::new() };
     for map_id in map_record_ids(&mut connection)? {
         match browser_map_from_database(&mut connection, &map_id) {
             Ok(mut browser_map) => {
-                if let Some(photo) = images.remove(&(map_id.clone(), MAP_IMAGE_ROLE_PHOTO.to_string())) {
-                    browser_map["photo"] = json!({
-                        "mime": photo.mime,
-                        "base64": base64::engine::general_purpose::STANDARD.encode(&photo.bytes),
-                    });
+                let graph = &browser_map["graph"];
+                import.element_count +=
+                    graph["nodes"].as_array().map_or(0, Vec::len) + graph["edges"].as_array().map_or(0, Vec::len);
+                if let Some((mime, encoded)) = read_map_image_base64(&mut connection, &map_id, MAP_IMAGE_ROLE_PHOTO)? {
+                    browser_map["photo"] = json!({ "mime": mime, "base64": encoded });
                 }
-                import.maps.push(browser_map);
+                import.maps_json.push(browser_map.to_string());
             }
             Err(reason) => import.skipped.push(format!("{map_id}: {reason}")),
         }
@@ -353,6 +373,7 @@ fn browser_map_from_database(connection: &mut Connection, source_map_id: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use crate::graph::browser_export::{browser_map_to_merged, build_database_file_from_browser_maps, BrowserMap};
     use crate::graph::share::import_map_bundle_entry;
 
@@ -409,8 +430,9 @@ mod tests {
 
         let import = database_maps_to_browser_maps(&database).unwrap();
         assert!(import.skipped.is_empty(), "{:?}", import.skipped);
-        assert_eq!(import.maps.len(), 1);
-        let browser_map = &import.maps[0];
+        let maps = import.parsed_maps();
+        assert_eq!(maps.len(), 1);
+        let browser_map = &maps[0];
         assert_eq!(browser_map["id"], "local-one");
         assert_eq!(browser_map["name"], "Gyoda park");
         assert_eq!(browser_map["created_at_ms"], 1_765_000_000_000i64);
@@ -458,7 +480,8 @@ mod tests {
         let database = database_from_browser_maps(&[with_photo, sample_browser_map("local-two")], &scratch_dir);
 
         let import = database_maps_to_browser_maps(&database).unwrap();
-        let photo_of = |id: &str| import.maps.iter().find(|browser_map| browser_map["id"] == id).unwrap()["photo"].clone();
+        let maps = import.parsed_maps();
+        let photo_of = |id: &str| maps.iter().find(|browser_map| browser_map["id"] == id).unwrap()["photo"].clone();
         let photo = photo_of("local-one");
         assert_eq!(photo["mime"], "image/webp");
         let decoded = base64::engine::general_purpose::STANDARD.decode(photo["base64"].as_str().unwrap()).unwrap();

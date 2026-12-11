@@ -23,6 +23,9 @@ RUN groupadd --system --gid "${APP_GID}" trailgraph \
 WORKDIR /app
 COPY --from=builder /app/target/release/trailgraph /app/trailgraph
 COPY --from=builder /app/web /app/web
+# Two malloc arenas: a .rl import or export then returns most of its memory to the system
+# instead of keeping one arena per worker thread at its peak.
+ENV MALLOC_ARENA_MAX=2
 ENV PORT=8080
 ENV DATA_DIR=/data
 EXPOSE 8080
