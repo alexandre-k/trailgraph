@@ -802,3 +802,69 @@ async fn temporary_destination_route_leaves_the_stored_map_untouched() {
         assert_eq!(rejected.status(), 400, "{bad_query}");
     }
 }
+
+/// `POST /api/database/import` merges every map of a `.rl` file (here the demo file with a
+/// park and a ski map) with the merge-only rules of `.trailgraph.json` bundles: a second import
+/// of the same file adds nothing, and a file that is not a RelateDB is refused.
+#[tokio::test]
+async fn an_uploaded_rl_file_merges_its_maps_once() {
+    let (base_url, _guard) = spawn_test_server().await;
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
+    let database_bytes = fs::read("demo/trailgraph-20261211-0902.rl").expect("demo database");
+
+    let first = client
+        .post(format!("{base_url}/api/database/import"))
+        .header("Content-Type", "application/octet-stream")
+        .body(database_bytes.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), 200);
+    let first: JsonValue = first.json().await.unwrap();
+    assert_eq!(first["totals"]["maps_added"], 2, "{first}");
+    assert_eq!(first["totals"]["pois_added"], 23 + 184, "{first}");
+    assert!(first["errors"].as_array().unwrap().is_empty(), "{first}");
+    assert_eq!(first["notes"].as_array().unwrap().len(), 1, "no photos on this server: {first}");
+
+    let maps: JsonValue = client.get(format!("{base_url}/api/maps")).send().await.unwrap().json().await.unwrap();
+    let map_ids: Vec<&str> = maps["maps"]
+        .as_array()
+        .or_else(|| maps.as_array())
+        .unwrap()
+        .iter()
+        .filter_map(|map| map["id"].as_str())
+        .collect();
+    assert!(map_ids.contains(&"map-1796904194-2") && map_ids.contains(&"map-1796945781-2"), "{maps}");
+    let route: JsonValue = client
+        .get(format!("{base_url}/api/route?scenario=map-1796904194-2&lat=35.7217&lon=139.9776&to=map-1796904194-2-poi_2"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(route["total_m"].as_f64().is_some_and(|meters| meters > 100.0), "{route}");
+
+    let second: JsonValue = client
+        .post(format!("{base_url}/api/database/import"))
+        .body(database_bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(second["totals"]["maps_merged"], 2, "{second}");
+    assert_eq!(second["totals"]["pois_added"], 0, "{second}");
+    assert_eq!(second["totals"]["relationships_added"], 0, "{second}");
+
+    let refused = client
+        .post(format!("{base_url}/api/database/import"))
+        .body(b"{\"format\": \"trailgraph.share\", \"maps\": []}".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+    let refused: JsonValue = refused.json().await.unwrap();
+    assert!(refused["error"].as_str().unwrap().starts_with("not a RelateDB .rl file"), "{refused}");
+}

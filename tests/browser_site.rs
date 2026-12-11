@@ -164,3 +164,88 @@ async fn builds_a_private_rl_file_from_the_visitors_maps() {
         .unwrap();
     assert_eq!(refused.status(), 422);
 }
+
+/// `POST /api/rl-import` gives back the maps of a `.rl` file as browser maps: a file the site
+/// built comes back with the same ids and graph, a server's database gets `local-` ids, and a
+/// file that is not a RelateDB is refused.
+#[tokio::test]
+async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
+    let (site_url, _) = spawn_site().await;
+    let client = trailgraph::http_client::default_client().unwrap();
+    let browser_map = json!({
+        "id": "local-test-1",
+        "name": "Test park",
+        "map_type": "park",
+        "vlm_status": "on-device",
+        "created_at_ms": 1_765_000_000_000i64,
+        "image_width": 1000.0,
+        "image_height": 800.0,
+        "anchor1_px": [0.0, 400.0],
+        "anchor1_gps": [35.72, 139.99],
+        "anchor2_px": [1000.0, 400.0],
+        "anchor2_gps": [35.72, 140.001],
+        "graph": {
+            "version": 1,
+            "nodes": [
+                {"id": "sa-j0", "label": "Junction", "lat": 35.72, "lon": 139.99},
+                {"id": "sa-j1", "label": "Junction", "lat": 35.72, "lon": 140.0}
+            ],
+            "edges": [
+                {"id": "sa-e0", "from": "sa-j0", "to": "sa-j1", "type": "PATH", "kind": "walkway", "grade": "easy", "stepFree": true, "polyline": [[35.72, 139.99], [35.72, 140.0]], "lengthM": 904.0}
+            ]
+        }
+    });
+    let exported = client
+        .post(format!("{site_url}/api/rl-export"))
+        .json(&json!({ "maps": [browser_map] }))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let reply = client
+        .post(format!("{site_url}/api/rl-import"))
+        .header("Content-Type", "application/octet-stream")
+        .body(exported.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 200);
+    let imported: JsonValue = reply.json().await.unwrap();
+    let maps = imported["maps"].as_array().unwrap();
+    assert_eq!(maps.len(), 1);
+    assert_eq!(maps[0]["id"], "local-test-1");
+    assert_eq!(maps[0]["name"], "Test park");
+    assert_eq!(maps[0]["graph"]["nodes"].as_array().unwrap().len(), 2);
+    let edges = maps[0]["graph"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1, "{edges:?}");
+    assert_eq!((edges[0]["id"].as_str(), edges[0]["from"].as_str()), (Some("sa-e0"), Some("sa-j0")));
+
+    // A server's database (the demo file): every map, under a browser id.
+    let demo_bytes = std::fs::read("demo/trailgraph-20261211-0902.rl").expect("demo database");
+    let demo: JsonValue = client
+        .post(format!("{site_url}/api/rl-import"))
+        .body(demo_bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let demo_ids: Vec<&str> = demo["maps"].as_array().unwrap().iter().filter_map(|map| map["id"].as_str()).collect();
+    assert_eq!(demo_ids, ["local-map-1796904194-2", "local-map-1796945781-2"], "{}", demo["skipped"]);
+    let ski_graph = &demo["maps"][1]["graph"];
+    let ski_pois = ski_graph["nodes"].as_array().unwrap().iter().filter(|node| node["label"] == "POI").count();
+    assert_eq!(ski_pois, 184);
+    let lifts = ski_graph["edges"].as_array().unwrap().iter().filter(|edge| edge["kind"] == "lift").count();
+    assert_eq!(lifts, 64, "one-way lifts are kept as they are");
+
+    let refused = client
+        .post(format!("{site_url}/api/rl-import"))
+        .body(b"not a database".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400);
+}

@@ -15,18 +15,21 @@
  * Share plugin hands it on; browsers share or download it as a file.
  *
  * Import reads a file or pasted JSON and posts it to `POST /api/maps/import`, which merges
- * into RelateDB and never replaces local data.
+ * into RelateDB and never replaces local data. A chosen `.rl` file (`isDatabaseFile`) is posted
+ * as is to `POST /api/database/import`, which merges its maps the same way.
  */
 
 import { $, appState, setStatusLine, showToast } from "./state.js";
-import { getJson, postJson } from "./graph-api.js";
+import { getJson, postBinary, postJson } from "./graph-api.js";
 import { resolveBackendRequestUrl } from "./endpoint-config.js";
 import { getBackendBaseUrl, usesEmbeddedBackend } from "./endpoints.js";
 import { waitForEmbeddedBackend } from "./embedded-backend.js";
 import {
   combineShareBundles,
+  describeImportOutcome,
   describeImportResult,
   formatByteSize,
+  isDatabaseFile,
   importedMapIds,
   parseShareBundleText,
   prepareClipboardPayload,
@@ -39,6 +42,8 @@ import {
   ANDROID_CLIPBOARD_MAX_BYTES,
   DATABASE_EXPORT_PATH,
   DATABASE_FILE_MIME_TYPE,
+  DATABASE_IMPORT_PATH,
+  FILE_SNIFF_BYTE_COUNT,
   SHARE_FILE_MIME_TYPE,
 } from "./share-bundle.js";
 import { canReadClipboard, isNativeApp, readClipboardText, writeClipboardText } from "./clipboard.js";
@@ -451,29 +456,51 @@ async function importBundleText(text, sourceLabel) {
   );
   try {
     const response = await postJson("/api/maps/import", bundle, IMPORT_TIMEOUT_MS);
-    if (!response) {
-      setImportMessage("Server unreachable — nothing was imported");
-      return;
+    if (reportImportResponse(response)) {
+      const textArea = $("share-import-text");
+      if (textArea) textArea.value = "";
     }
-    if (!response.ok) {
-      setImportMessage((response.json && response.json.error) || "Import failed (" + response.status + ")");
-      return;
-    }
-    const resultText = describeImportResult(response.json);
-    const errors = (response.json && response.json.errors) || [];
-    setImportMessage(resultText + (errors.length ? " · " + errors.length + " skipped: " + errors[0] : ""));
-    showToast(resultText);
-    setStatusLine(resultText);
-    const textArea = $("share-import-text");
-    if (textArea) textArea.value = "";
-    window.dispatchEvent(
-      new CustomEvent(MAPS_IMPORTED_EVENT, {
-        detail: { mapIds: importedMapIds(response.json), importResult: response.json },
-      }),
-    );
   } finally {
     shareState.isImporting = false;
   }
+}
+
+/** Merge the maps of a whole-database `.rl` file (`POST /api/database/import`). */
+async function importDatabaseFile(file) {
+  if (shareState.isImporting) return;
+  const fileName = file.name || "the database file";
+  shareState.isImporting = true;
+  setImportMessage("Merging the maps of " + fileName + " (" + formatByteSize(file.size) + ")…");
+  try {
+    reportImportResponse(await postBinary(DATABASE_IMPORT_PATH, file, IMPORT_TIMEOUT_MS));
+  } finally {
+    shareState.isImporting = false;
+  }
+}
+
+/**
+ * Show an import reply (`POST /api/maps/import` or `/api/database/import`) and, when it worked,
+ * tell the page which maps arrived (`MAPS_IMPORTED_EVENT`). Returns whether it worked.
+ */
+function reportImportResponse(response) {
+  if (!response) {
+    setImportMessage("Server unreachable — nothing was imported");
+    return false;
+  }
+  if (!response.ok) {
+    setImportMessage((response.json && response.json.error) || "Import failed (" + response.status + ")");
+    return false;
+  }
+  const resultText = describeImportResult(response.json);
+  setImportMessage(describeImportOutcome(response.json));
+  showToast(resultText);
+  setStatusLine(resultText);
+  window.dispatchEvent(
+    new CustomEvent(MAPS_IMPORTED_EVENT, {
+      detail: { mapIds: importedMapIds(response.json), importResult: response.json },
+    }),
+  );
+  return true;
 }
 
 async function pasteAndImport() {
@@ -601,7 +628,12 @@ export function initShareSheet() {
       event.target.value = "";
       if (!file) return;
       try {
-        await importBundleText(await file.text(), file.name || "the file");
+        const leadingBytes = new Uint8Array(await file.slice(0, FILE_SNIFF_BYTE_COUNT).arrayBuffer());
+        if (isDatabaseFile(file.name, leadingBytes)) {
+          await importDatabaseFile(file);
+        } else {
+          await importBundleText(await file.text(), file.name || "the file");
+        }
       } catch {
         setImportMessage("Could not read " + (file.name || "the file"));
       }

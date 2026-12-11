@@ -167,6 +167,14 @@ Deployment (Docker, Fly.io, GHCR) is in `DEPLOY.md`, the Android APK in `BUILD_A
 
 The two demo files in `demo/` can be queried with the `relate` CLI (v1.5) without starting TrailGraph. Each query below is one shell command that pipes the Cypher into `relate query`, so you can paste and run them one at a time; the real output follows each one.
 
+To explore the same maps in the app, import a file: **History → Import & Merge → Choose File** (or **History → Import .rl** on the browser-storage site), or from the command line:
+
+```bash
+curl -X POST localhost:3000/api/database/import --data-binary @demo/trailgraph-20261211-0902.rl
+```
+
+Imports merge into your own maps and never replace them, so importing a file twice adds nothing. A `.rl` file carries no map photos, so imported maps show on the satellite view.
+
 ### Query the park map
 
 [`demo/trailgraph-20261210-2143.rl`](demo/trailgraph-20261210-2143.rl) is the graph from the screenshots: a scanned neighborhood map of Natsumi, Funabashi (map id `map-1796904194-2`) with 338 junctions, 23 POIs, 936 `:PATH_TO` edges (each segment stored in both directions), 23 `:SNAPPED_TO` and 130 `:NEAR` links. The queries open it read-only (`--read-only`), so the file is never changed.

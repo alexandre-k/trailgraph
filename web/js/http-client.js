@@ -10,6 +10,10 @@
  * `sendHttpRequest` resolves `{ ok, status, json, text, latencyMs, transport, url }` for any HTTP
  * reply (including 4xx/5xx) and rejects with an `HttpTransportError` (`kind`, `message`, `url`)
  * when no reply arrived: timeout, refused connection, cleartext blocked, TLS failure.
+ *
+ * A binary body (`binaryBody`, a Blob such as a `.rl` file) goes to `fetch` as is; through
+ * `CapacitorHttp` it crosses the bridge as base64 with `dataType: "file"`, which the plugin
+ * decodes back to bytes (Android 8+; older versions send an empty body, which the server refuses).
  */
 
 import { classifyTransportFailure, shouldUseNativeHttp } from "./endpoint-config.js";
@@ -47,7 +51,20 @@ function parseJsonText(text) {
   }
 }
 
-async function sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs, headers }) {
+/** Base64 (no `data:` prefix) of a Blob's bytes. */
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || "");
+      resolve(dataUrl.slice(dataUrl.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error || new Error("cannot read the file"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function sendThroughNativeHttp(plugin, { url, method, jsonBody, binaryBody, contentType, timeoutMs, headers }) {
   const request = {
     url,
     method,
@@ -60,6 +77,10 @@ async function sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs,
     request.headers["Content-Type"] = "application/json";
     // A pre-serialized string is written to the socket as-is (large base64 images included).
     request.data = JSON.stringify(jsonBody);
+  } else if (binaryBody !== undefined) {
+    request.headers["Content-Type"] = contentType;
+    request.data = await blobToBase64(binaryBody);
+    request.dataType = "file";
   }
   let bridgeTimer = null;
   const bridgeTimeout = new Promise((_resolve, reject) => {
@@ -80,16 +101,23 @@ async function sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs,
   }
 }
 
-async function sendThroughFetch({ url, method, jsonBody, timeoutMs, headers }) {
+async function sendThroughFetch({ url, method, jsonBody, binaryBody, contentType, timeoutMs, headers }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const requestHeaders = { ...headers };
-  if (jsonBody !== undefined) requestHeaders["Content-Type"] = "application/json";
+  let body;
+  if (jsonBody !== undefined) {
+    requestHeaders["Content-Type"] = "application/json";
+    body = JSON.stringify(jsonBody);
+  } else if (binaryBody !== undefined) {
+    requestHeaders["Content-Type"] = contentType;
+    body = binaryBody;
+  }
   try {
     const response = await fetch(url, {
       method,
       headers: Object.keys(requestHeaders).length ? requestHeaders : undefined,
-      body: jsonBody !== undefined ? JSON.stringify(jsonBody) : undefined,
+      body,
       signal: controller.signal,
     });
     const text = await response.text().catch(() => "");
@@ -103,10 +131,19 @@ async function sendThroughFetch({ url, method, jsonBody, timeoutMs, headers }) {
 }
 
 /**
- * Send one request. `jsonBody` (any JSON value) makes it a JSON request; `timeoutMs` bounds the
- * whole wait (connect + server work + response); `headers` adds request headers.
+ * Send one request. `jsonBody` (any JSON value) makes it a JSON request, `binaryBody` (a Blob)
+ * a binary one sent as `contentType`; `timeoutMs` bounds the whole wait (connect + server work +
+ * response); `headers` adds request headers.
  */
-export async function sendHttpRequest({ url, method = "GET", jsonBody, timeoutMs = 30000, headers = {} }) {
+export async function sendHttpRequest({
+  url,
+  method = "GET",
+  jsonBody,
+  binaryBody,
+  contentType = "application/octet-stream",
+  timeoutMs = 30000,
+  headers = {},
+}) {
   const useNative = shouldUseNativeHttp(url, {
     isNativeApp: isNativeApp(),
     pageOrigin: window.location.origin,
@@ -121,9 +158,10 @@ export async function sendHttpRequest({ url, method = "GET", jsonBody, timeoutMs
   }
   const startedAt = performance.now();
   try {
+    const requestOptions = { url, method, jsonBody, binaryBody, contentType, timeoutMs, headers };
     const reply = plugin
-      ? await sendThroughNativeHttp(plugin, { url, method, jsonBody, timeoutMs, headers })
-      : await sendThroughFetch({ url, method, jsonBody, timeoutMs, headers });
+      ? await sendThroughNativeHttp(plugin, requestOptions)
+      : await sendThroughFetch(requestOptions);
     return {
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,

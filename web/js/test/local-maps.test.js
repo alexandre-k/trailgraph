@@ -2,8 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildBrowserDatabaseExport,
+  buildImportedLocalMapRecords,
   buildLocalMapRecords,
   createLocalMapId,
+  describeLocalMapImport,
+  planLocalMapImport,
   isLocalMapId,
   localMapToHistoryItem,
   sortLocalMapSummaries,
@@ -114,5 +117,64 @@ describe("trailgraph.rl export request", () => {
       ],
     });
     assert.ok(!JSON.stringify(request).includes("image/jpeg"));
+  });
+});
+
+describe("Importing a .rl file into the browser", () => {
+  const importedMap = (id) => ({
+    id,
+    source_map_id: id.replace(/^local-/, ""),
+    name: "Niseko",
+    map_type: "ski",
+    vlm_status: "live",
+    created_at_ms: 1_796_945_050_000,
+    image_width: 1734,
+    image_height: 1920,
+    anchor1_px: [0, 0],
+    anchor1_gps: [42.9, 140.6],
+    anchor2_px: [1734, 1920],
+    anchor2_gps: [42.83, 140.74],
+    graph: PLAIN_GRAPH,
+  });
+
+  it("stores only maps this browser does not have yet", () => {
+    const plan = planLocalMapImport(
+      [importedMap("local-map-1"), importedMap("local-map-2"), importedMap("local-map-2"), { id: "map-3", graph: PLAIN_GRAPH }, null],
+      new Set(["local-map-1"]),
+    );
+    assert.deepEqual(plan.toStore.map((browserMap) => browserMap.id), ["local-map-2"]);
+    assert.deepEqual(plan.alreadyStoredIds, ["local-map-1", "local-map-2"]);
+  });
+
+  it("keeps the imported map's calibration, counts and date, without a photo", () => {
+    const { summary, payload } = buildImportedLocalMapRecords(importedMap("local-map-1"), SUMMARY);
+    assert.equal(summary.id, "local-map-1");
+    assert.equal(summary.title, "Niseko");
+    assert.equal(summary.mapType, "ski");
+    assert.equal(summary.createdAtMs, 1_796_945_050_000);
+    assert.equal(summary.nodeCount, 3);
+    assert.ok(Math.abs(summary.center[0] - 42.865) < 1e-9 && Math.abs(summary.center[1] - 140.67) < 1e-9, String(summary.center));
+    assert.equal(payload.photo, null);
+    assert.equal(payload.report, null);
+    assert.deepEqual(payload.overlay, {
+      anchor1Pixel: [0, 0],
+      anchor1Gps: [42.9, 140.6],
+      anchor2Pixel: [1734, 1920],
+      anchor2Gps: [42.83, 140.74],
+      imageWidth: 1734,
+      imageHeight: 1920,
+    });
+    assert.equal(payload.graph, PLAIN_GRAPH);
+  });
+
+  it("describes what the import did", () => {
+    assert.equal(
+      describeLocalMapImport({ addedIds: ["a", "b"], alreadyStoredIds: ["c"], skipped: [] }),
+      "Imported 2 maps · 1 already in this browser · no photos in a .rl file",
+    );
+    assert.equal(
+      describeLocalMapImport({ addedIds: [], alreadyStoredIds: ["c"], skipped: ["map-9: no calibration"] }),
+      "No new maps · 1 already in this browser · 1 skipped: map-9: no calibration",
+    );
   });
 });

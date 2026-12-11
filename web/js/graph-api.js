@@ -80,7 +80,7 @@ function reportBackendReachability(failure) {
  * when `timeoutMs` elapsed (the server may still be working), and `null` when there is no
  * backend to talk to or it cannot be reached (`getLastBackendFailure()` says why).
  */
-async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 30000, headers } = {}) {
+async function requestBackendJson(path, { method = "GET", jsonBody, binaryBody, contentType, timeoutMs = 30000, headers } = {}) {
   const target = resolveBackendRequestUrl(path, {
     backendBaseUrl: getBackendBaseUrl(),
     isNativeApp: isNativeApp(),
@@ -98,7 +98,7 @@ async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 
     return null;
   }
   try {
-    const reply = await sendHttpRequest({ url: target.url, method, jsonBody, timeoutMs, headers });
+    const reply = await sendHttpRequest({ url: target.url, method, jsonBody, binaryBody, contentType, timeoutMs, headers });
     reportBackendReachability(null);
     return { ok: reply.ok, status: reply.status, json: reply.json || {}, text: reply.text || "" };
   } catch (transportError) {
@@ -130,6 +130,11 @@ async function requestBackendJson(path, { method = "GET", jsonBody, timeoutMs = 
 /** POST JSON to the backend; see `requestBackendJson` for the result shape. */
 export async function postJson(path, body, timeoutMs = 30000) {
   return requestBackendJson(path, { method: "POST", jsonBody: body, timeoutMs });
+}
+
+/** POST a file's bytes (a Blob) to the backend; resolves like `postJson`. */
+export async function postBinary(path, blob, timeoutMs = 30000, contentType = "application/octet-stream") {
+  return requestBackendJson(path, { method: "POST", binaryBody: blob, contentType, timeoutMs });
 }
 
 export async function getJson(path, timeoutMs = 60000) {

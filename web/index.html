@@ -423,10 +423,17 @@
           </button>
         </div>
         <div id="browser-db-row" class="hidden flex-col gap-1 shrink-0">
-          <button id="btn-download-rl" type="button" title="Download every map in this browser as one RelateDB file" class="ios-glass-btn w-full min-h-10 px-3 py-2 font-label text-label-sm">
-            <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">database</span>
-            Download trailgraph.rl
-          </button>
+          <div class="grid grid-cols-2 gap-2">
+            <button id="btn-download-rl" type="button" title="Download every map in this browser as one RelateDB file" class="ios-glass-btn min-h-10 px-3 py-2 font-label text-label-sm">
+              <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">database</span>
+              Download .rl
+            </button>
+            <label title="Add the maps of a trailgraph.rl file to this browser" class="ios-glass-btn min-h-10 px-3 py-2 font-label text-label-sm cursor-pointer">
+              <span class="material-symbols-outlined text-[16px] text-accent-teal" aria-hidden="true">upload_file</span>
+              Import .rl
+              <input id="browser-rl-import-file" type="file" accept=".rl,application/octet-stream" class="sr-only" />
+            </label>
+          </div>
           <p id="browser-db-message" class="font-mono text-mono-sm ios-metric text-ink-muted px-1 min-h-[1.2em]">Your maps are stored only in this browser.</p>
         </div>
         <button id="btn-open-osm-review" type="button" title="Compare the open map with OpenStreetMap" class="ios-glass-btn w-full min-h-10 px-3 py-2 font-label text-label-sm shrink-0">
@@ -604,13 +611,13 @@
         <section id="share-import-panel" class="hidden flex-col gap-3" role="tabpanel" aria-labelledby="share-tab-import">
           <div class="ios-glass-card p-3 flex items-start gap-2.5">
             <span class="material-symbols-outlined text-[18px] text-gps-emerald mt-0.5" aria-hidden="true">merge</span>
-            <p class="font-body text-body-sm text-ink-secondary">Imports <span class="text-ink-primary">merge</span> into your maps: nothing local is replaced or deleted. A map you already have gains only what it is missing; a different map with the same id is added alongside.</p>
+            <p class="font-body text-body-sm text-ink-secondary">Imports <span class="text-ink-primary">merge</span> into your maps: nothing local is replaced or deleted. A map you already have gains only what it is missing; a different map with the same id is added alongside. Choose File takes a <span class="text-ink-primary">.trailgraph.json</span> bundle or a whole-database <span class="text-ink-primary">.rl</span> file (a .rl has no photos).</p>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <label class="ios-glass-btn min-h-11 px-3 py-2.5 font-label text-label-sm cursor-pointer">
               <span class="material-symbols-outlined text-[18px] text-accent-teal" aria-hidden="true">upload_file</span>
               Choose File
-              <input id="share-import-file" type="file" accept=".json,.trailgraph.json,.txt,application/json,text/plain" class="sr-only" />
+              <input id="share-import-file" type="file" accept=".json,.trailgraph.json,.txt,.rl,application/json,text/plain,application/octet-stream" class="sr-only" />
             </label>
             <button id="btn-share-paste" type="button" class="ios-glass-btn min-h-11 px-3 py-2.5 font-label text-label-sm">
               <span class="material-symbols-outlined text-[18px] text-accent-cyan" aria-hidden="true">content_paste</span>

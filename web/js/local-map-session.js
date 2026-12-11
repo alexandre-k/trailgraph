@@ -16,7 +16,10 @@ import {
   createLocalMapId,
   deleteLocalMaps,
   RL_EXPORT_PATH,
+  RL_IMPORT_PATH,
   buildBrowserDatabaseExport,
+  buildImportedLocalMapRecords,
+  planLocalMapImport,
   listLocalMaps,
   loadAllLocalMaps,
   loadLocalMap,
@@ -149,17 +152,7 @@ export async function downloadBrowserDatabase() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(buildBrowserDatabaseExport(storedMaps)),
   });
-  if (!response.ok) {
-    const replyText = await response.text().catch(() => "");
-    let message = replyText.slice(0, 200);
-    try {
-      const replyJson = JSON.parse(replyText);
-      message = (replyJson.error && (replyJson.error.message || replyJson.error)) || message;
-    } catch {
-      // Not JSON: keep the text.
-    }
-    throw new Error("export failed (HTTP " + response.status + (message ? ": " + message : "") + ")");
-  }
+  if (!response.ok) throw new Error(await describeSiteRefusal("export", response));
   const databaseBlob = await response.blob();
   const downloadUrl = URL.createObjectURL(databaseBlob);
   const link = document.createElement("a");
@@ -170,4 +163,41 @@ export async function downloadBrowserDatabase() {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(downloadUrl), 60_000);
   return { mapCount: storedMaps.length, byteCount: databaseBlob.size };
+}
+
+/** `"<action> failed (HTTP 422: reason)"` from a refused site reply (`{ error: { message } }`). */
+async function describeSiteRefusal(action, response) {
+  const replyText = await response.text().catch(() => "");
+  let message = replyText.slice(0, 200);
+  try {
+    const replyJson = JSON.parse(replyText);
+    message = (replyJson.error && (replyJson.error.message || replyJson.error)) || message;
+  } catch {
+    // Not JSON: keep the text.
+  }
+  return action + " failed (HTTP " + response.status + (message ? ": " + message : "") + ")";
+}
+
+/**
+ * Add the maps of a `.rl` file (a `File`) to this browser. The site reads it in memory and sends
+ * back its maps (`POST /api/rl-import`, nothing is kept); maps already stored here are left as
+ * they are, so importing the same file twice adds nothing. Resolves `{ addedIds,
+ * alreadyStoredIds, skipped }`; rejects with the reason when the site refuses the file.
+ */
+export async function importBrowserDatabaseFile(file) {
+  const response = await fetch(RL_IMPORT_PATH, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+  if (!response.ok) throw new Error(await describeSiteRefusal("import", response));
+  const reply = await response.json();
+  const storedIds = new Set((await listLocalMaps()).map((summary) => summary.id));
+  const { toStore, alreadyStoredIds } = planLocalMapImport(reply.maps, storedIds);
+  for (const browserMap of toStore) {
+    const summary = summarizeStandaloneGraph(restoreStandaloneGraph(browserMap.graph));
+    await saveLocalMap(buildImportedLocalMapRecords(browserMap, summary));
+  }
+  if (toStore.length) requestPersistentStorage();
+  return { addedIds: toStore.map((browserMap) => browserMap.id), alreadyStoredIds, skipped: reply.skipped || [] };
 }

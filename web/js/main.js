@@ -144,9 +144,11 @@ import {
   clearLocalHistory,
   deleteLocalHistoryMaps,
   downloadBrowserDatabase,
+  importBrowserDatabaseFile,
   openLocalMap,
   refreshLocalHistory,
 } from "./local-map-session.js";
+import { describeLocalMapImport } from "./local-maps.js";
 
 function wireLayerToggle() {
   const btnMap = $("btn-mode-map");
@@ -1540,6 +1542,28 @@ function applyBrowserStorageMode() {
         if (message) message.textContent = exportError.message;
       } finally {
         downloadDatabaseButton.disabled = false;
+      }
+    };
+  }
+  const importDatabaseInput = $("browser-rl-import-file");
+  if (importDatabaseInput) {
+    importDatabaseInput.onchange = async (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      if (!file) return;
+      const message = $("browser-db-message");
+      importDatabaseInput.disabled = true;
+      if (message) message.textContent = "Reading the maps of " + (file.name || "the file") + "…";
+      try {
+        const importResult = await importBrowserDatabaseFile(file);
+        const resultText = describeLocalMapImport(importResult);
+        if (message) message.textContent = resultText;
+        showToast(resultText);
+        window.dispatchEvent(new CustomEvent(MAPS_IMPORTED_EVENT, { detail: { mapIds: importResult.addedIds } }));
+      } catch (importError) {
+        if (message) message.textContent = importError.message;
+      } finally {
+        importDatabaseInput.disabled = false;
       }
     };
   }

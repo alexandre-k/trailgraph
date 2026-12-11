@@ -14,9 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static EXPORT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-/// Removes the scratch files of one export, whatever way the export ends.
-struct ScratchFiles {
-    paths: Vec<PathBuf>,
+/// Removes the scratch files of one export or import, whatever way it ends.
+pub(super) struct ScratchFiles {
+    pub(super) paths: Vec<PathBuf>,
 }
 
 impl Drop for ScratchFiles {
@@ -31,7 +31,20 @@ impl Drop for ScratchFiles {
     }
 }
 
-fn path_text(path: &Path) -> GraphResult<&str> {
+/// `{process}-{nanoseconds}-{sequence}`: a file name part no other export or import uses.
+pub(super) fn unique_scratch_suffix() -> String {
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0),
+        EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    )
+}
+
+pub(super) fn path_text(path: &Path) -> GraphResult<&str> {
     path.to_str()
         .ok_or_else(|| format!("database path is not valid UTF-8: {}", path.display()))
 }
@@ -47,15 +60,7 @@ pub fn export_database_bundle(
     std::fs::create_dir_all(scratch_dir)
         .map_err(|error| format!("create export scratch dir: {error}"))?;
 
-    let unique_suffix = format!(
-        "{}-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0),
-        EXPORT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
-    );
+    let unique_suffix = unique_scratch_suffix();
     let copied_bundle = scratch_dir.join(format!("export-copy-{unique_suffix}.rl"));
     let clean_bundle = scratch_dir.join(format!("export-{unique_suffix}.rl"));
     let _scratch_files = ScratchFiles {

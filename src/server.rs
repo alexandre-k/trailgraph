@@ -8,6 +8,7 @@
 //! - `GET  /api/maps/{id}/export`  — `.trailgraph.json` share bundle (`?image=false` for a light copy)
 //! - `POST /api/maps/import`       — merge share-bundle maps into RelateDB (never replaces local data)
 //! - `GET  /api/database/export`   — consistent copy of the whole `trailgraph.rl` RelateDB bundle
+//! - `POST /api/database/import`   — merge the maps of an uploaded `.rl` file (never replaces local data)
 //! - `POST /api/maps/{id}/pois/refresh` — re-extract VLM POIs, project & snap onto RelateDB edges
 //! - `POST /api/maps/{id}/cypher`  — execute parameterized OpenCypher queries against map
 //! - `POST /api/scan-map`          — compatible map scan endpoint delegating to unified pipeline
@@ -38,7 +39,7 @@ use relate::Database;
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -61,6 +62,7 @@ pub struct AppState {
 /// The RelateDB bundle inside the data dir, and where its exports are assembled.
 const DATABASE_FILE_NAME: &str = "trailgraph.rl";
 const DATABASE_EXPORT_SCRATCH_DIR: &str = "export-scratch";
+const DATABASE_IMPORT_SCRATCH_DIR: &str = "import-scratch";
 
 /// Largest upload (multipart or JSON with a base64 photo) a scan accepts.
 const UPLOAD_BODY_LIMIT_BYTES: usize = 40 * 1024 * 1024;
@@ -137,6 +139,10 @@ pub fn build_router(app_state: AppState) -> Router {
         )
         .route("/api/maps/{id}/export", get(export_map_handler))
         .route("/api/database/export", get(export_database_handler))
+        .route(
+            "/api/database/import",
+            post(import_database_handler).layer(DefaultBodyLimit::max(IMPORT_BODY_LIMIT_BYTES)),
+        )
         .route("/api/maps/{id}/image", get(get_map_image_handler))
         .route("/api/maps/{id}/original-image", get(get_map_original_image_handler))
         .route("/api/maps/{id}/pois/refresh", post(refresh_map_pois_handler))
@@ -678,16 +684,87 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
         return error_response(StatusCode::BAD_REQUEST, "bundle contains no maps");
     }
 
+    let pending_imports = entries
+        .into_iter()
+        .map(|entry| {
+            let image_bytes = decode_bundle_image(&entry);
+            let original_image_bytes = entry
+                .get("original_image")
+                .and_then(|image| image.get("base64"))
+                .and_then(JsonValue::as_str)
+                .and_then(|encoded| decode_base64_payload(encoded).ok())
+                .filter(|bytes| !bytes.is_empty());
+            PendingMapImport { entry, image_bytes, original_image_bytes }
+        })
+        .collect();
+    merge_map_imports(&app_state, pending_imports, Vec::new()).await
+}
+
+/// `POST /api/database/import`: merge every map of an uploaded `.rl` file (the raw bytes, as
+/// `GET /api/database/export` produces them) into RelateDB, with the same merge-only rules as
+/// `POST /api/maps/import`. A `.rl` holds no images: those still in `maps/` (e.g. when a backup
+/// of this server is restored) are attached again.
+async fn import_database_handler(State(app_state): State<AppState>, body: Bytes) -> Response {
+    let scratch_dir = app_state.data_dir.join(DATABASE_IMPORT_SCRATCH_DIR);
+    let read_result = tokio::task::spawn_blocking(move || {
+        let uploaded_database = graph::open_uploaded_database(&body, &scratch_dir)?;
+        graph::read_database_map_exports(&uploaded_database)
+    })
+    .await;
+    let map_exports = match read_result {
+        Ok(Ok(map_exports)) => map_exports,
+        Ok(Err(message)) => return error_response(StatusCode::BAD_REQUEST, message),
+        Err(join_error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("database import task: {join_error}"),
+            )
+        }
+    };
+    if map_exports.is_empty() {
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, "the file holds no maps");
+    }
+
+    let mut pending_imports = Vec::new();
+    for map_export in map_exports {
+        let image_bytes = read_stored_image(&app_state, map_export.image_path.as_deref()).await;
+        let original_image_bytes = read_stored_image(&app_state, map_export.original_image_path.as_deref()).await;
+        pending_imports.push(PendingMapImport { entry: map_export.entry, image_bytes, original_image_bytes });
+    }
+    let notes = if pending_imports.iter().any(|pending| pending.image_bytes.is_none()) {
+        vec!["a .rl file carries no map photos: maps without one on this server show without their photo".to_string()]
+    } else {
+        Vec::new()
+    };
+    merge_map_imports(&app_state, pending_imports, notes).await
+}
+
+/// Bytes of an image under `$DATA_DIR` (a `maps/…` path from a `:MapRecord`), if it is there.
+async fn read_stored_image(app_state: &AppState, relative_path: Option<&str>) -> Option<Vec<u8>> {
+    let relative_path = relative_path.filter(|path| !path.contains("..") && !Path::new(path).is_absolute())?;
+    tokio::fs::read(app_state.data_dir.join(relative_path))
+        .await
+        .ok()
+        .filter(|bytes| !bytes.is_empty())
+}
+
+/// One map to merge: its share-bundle entry and the images that go with it.
+struct PendingMapImport {
+    entry: JsonValue,
+    image_bytes: Option<Vec<u8>>,
+    original_image_bytes: Option<Vec<u8>>,
+}
+
+/// Merge `pending_imports` into RelateDB one by one, write their images where none exist, and
+/// answer `{imported, totals, errors, notes}` (`422` when nothing could be imported).
+async fn merge_map_imports(
+    app_state: &AppState,
+    pending_imports: Vec<PendingMapImport>,
+    notes: Vec<String>,
+) -> Response {
     let mut imported = Vec::new();
     let mut failures = Vec::new();
-    for entry in entries {
-        let image_bytes = decode_bundle_image(&entry);
-        let original_image_bytes = entry
-            .get("original_image")
-            .and_then(|image| image.get("base64"))
-            .and_then(JsonValue::as_str)
-            .and_then(|encoded| decode_base64_payload(encoded).ok())
-            .filter(|bytes| !bytes.is_empty());
+    for PendingMapImport { entry, image_bytes, original_image_bytes } in pending_imports {
         let image_extension = image_bytes.as_deref().map(|bytes| crate::stored_image_format(bytes).0);
         let database = app_state.database.clone();
         let import_result =
@@ -745,6 +822,7 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
         "imported": imported,
         "totals": totals,
         "errors": failures,
+        "notes": notes,
     }))
     .into_response()
 }

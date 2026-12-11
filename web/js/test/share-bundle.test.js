@@ -4,8 +4,10 @@ import {
   buildDatabaseFileName,
   buildShareFileName,
   combineShareBundles,
+  describeImportOutcome,
   describeImportResult,
   importedMapIds,
+  isDatabaseFile,
   parseShareBundleText,
   buildShareFileCandidates,
   pickShareableFile,
@@ -120,5 +122,37 @@ describe("database export", () => {
   it("names the file with the local date and time", () => {
     assert.equal(buildDatabaseFileName(new Date(2026, 11, 8, 9, 5)), "trailgraph-20261208-0905.rl");
     assert.equal(buildDatabaseFileName(new Date(2026, 0, 31, 23, 59)), "trailgraph-20260131-2359.rl");
+  });
+});
+
+describe("Whole-database .rl import", () => {
+  const bytesOf = (text) => new TextEncoder().encode(text);
+
+  it("sends .rl files and binary files to the database import, JSON to the bundle import", () => {
+    const relateHeader = new Uint8Array([0x4d, 0x44, 0x42, 0x43, 0x4c, 0x42, 0x30, 0x31, 0x01, 0x00]);
+    assert.equal(isDatabaseFile("trailgraph-20261211-0902.rl", relateHeader), true);
+    assert.equal(isDatabaseFile("BACKUP.RL", bytesOf("{")), true, "the name decides first");
+    assert.equal(isDatabaseFile("download", relateHeader), true, "a renamed .rl is still a database");
+    assert.equal(isDatabaseFile("map.trailgraph.json", bytesOf('{"format":"trailgraph.share"}')), false);
+    assert.equal(isDatabaseFile("map.trailgraph.json.txt", bytesOf('\uFEFF \n {"maps":[]}')), false);
+    assert.equal(isDatabaseFile("maps.json", bytesOf("[{}]")), false);
+    assert.equal(isDatabaseFile("empty.json", bytesOf("  \n")), false, "blank files get the JSON error");
+    assert.equal(isDatabaseFile("", new Uint8Array(0)), false);
+  });
+
+  it("describes skipped maps and notes after the totals", () => {
+    const response = {
+      totals: { maps_added: 2, pois_added: 207, junctions_added: 2070, relationships_added: 5727 },
+      errors: [],
+      notes: ["a .rl file carries no map photos"],
+    };
+    assert.equal(
+      describeImportOutcome(response),
+      "Imported 2 new maps · 207 POIs · 7797 path elements · a .rl file carries no map photos",
+    );
+    assert.equal(
+      describeImportOutcome({ totals: { maps_merged: 1 }, errors: ["map x has no calibration transform"] }),
+      "Imported 1 map merged · 0 POIs · 0 path elements · 1 skipped: map x has no calibration transform",
+    );
   });
 });

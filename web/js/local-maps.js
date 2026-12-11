@@ -116,6 +116,65 @@ export function buildBrowserDatabaseExport(storedMaps) {
   };
 }
 
+/** Path of the browser-storage site's `.rl` reader (`src/server/browser_site.rs`). */
+export const RL_IMPORT_PATH = "/api/rl-import";
+
+/**
+ * Split the maps of `POST /api/rl-import` into those to store and the ids already stored here
+ * (`storedIds`, a Set): an import never replaces a map, so importing a file twice adds nothing.
+ */
+export function planLocalMapImport(browserMaps, storedIds) {
+  const toStore = [];
+  const alreadyStoredIds = [];
+  const seenIds = new Set();
+  for (const browserMap of browserMaps || []) {
+    if (!browserMap || !isLocalMapId(browserMap.id) || !browserMap.graph) continue;
+    if (storedIds.has(browserMap.id) || seenIds.has(browserMap.id)) {
+      alreadyStoredIds.push(browserMap.id);
+      continue;
+    }
+    seenIds.add(browserMap.id);
+    toStore.push(browserMap);
+  }
+  return { toStore, alreadyStoredIds };
+}
+
+/**
+ * Stored records of one map from `POST /api/rl-import`. A `.rl` file holds no photo, so the map
+ * opens on the satellite view; `summary` is `summarizeStandaloneGraph` of its restored graph.
+ */
+export function buildImportedLocalMapRecords(browserMap, summary) {
+  return buildLocalMapRecords({
+    id: browserMap.id,
+    title: browserMap.name,
+    createdAtMs: Number.isFinite(browserMap.created_at_ms) && browserMap.created_at_ms > 0 ? browserMap.created_at_ms : Date.now(),
+    mapType: browserMap.map_type || "auto",
+    vlmStatus: browserMap.vlm_status || "on-device",
+    plainGraph: browserMap.graph,
+    report: null,
+    summary,
+    scan: {
+      displayAnchor1Pixel: browserMap.anchor1_px,
+      anchor1Gps: browserMap.anchor1_gps,
+      displayAnchor2Pixel: browserMap.anchor2_px,
+      anchor2Gps: browserMap.anchor2_gps,
+      displayImageWidth: browserMap.image_width,
+      displayImageHeight: browserMap.image_height,
+    },
+    photo: null,
+  });
+}
+
+/** Status text of a browser import: `{ addedIds, alreadyStoredIds, skipped }`. */
+export function describeLocalMapImport({ addedIds = [], alreadyStoredIds = [], skipped = [] }) {
+  const plural = (count, word) => count + " " + word + (count === 1 ? "" : "s");
+  const parts = [addedIds.length ? "Imported " + plural(addedIds.length, "map") : "No new maps"];
+  if (alreadyStoredIds.length) parts.push(alreadyStoredIds.length + " already in this browser");
+  if (skipped.length) parts.push(skipped.length + " skipped: " + skipped[0]);
+  if (addedIds.length) parts.push("no photos in a .rl file");
+  return parts.join(" · ");
+}
+
 let openDatabasePromise = null;
 
 function requestToPromise(request) {

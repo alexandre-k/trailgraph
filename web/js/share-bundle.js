@@ -216,6 +216,29 @@ export function buildShareFileName(bundle, date = new Date()) {
 /** MIME type and endpoint of the whole-database export (`GET /api/database/export`). */
 export const DATABASE_FILE_MIME_TYPE = "application/octet-stream";
 export const DATABASE_EXPORT_PATH = "/api/database/export";
+/** Endpoint that merges the maps of an uploaded `.rl` file (`POST /api/database/import`). */
+export const DATABASE_IMPORT_PATH = "/api/database/import";
+/** How many leading bytes of a chosen file `isDatabaseFile` looks at. */
+export const FILE_SNIFF_BYTE_COUNT = 64;
+
+const UTF8_BYTE_ORDER_MARK = [0xef, 0xbb, 0xbf];
+const JSON_WHITESPACE_BYTES = new Set([0x20, 0x09, 0x0a, 0x0d]);
+const JSON_OPENING_BYTES = new Set([0x7b, 0x5b]); // `{` and `[`
+
+/**
+ * True when a chosen file is a RelateDB `.rl` database rather than a `.trailgraph.json` bundle:
+ * its name ends in `.rl`, or it does not start like JSON text (a phone's file picker or a
+ * messaging app may rename the file). `leadingBytes` is a `Uint8Array` of its first bytes.
+ */
+export function isDatabaseFile(fileName, leadingBytes) {
+  if (/\.rl$/i.test(String(fileName || "").trim())) return true;
+  const bytes = leadingBytes || new Uint8Array(0);
+  let index = UTF8_BYTE_ORDER_MARK.every((byte, offset) => bytes[offset] === byte) ? UTF8_BYTE_ORDER_MARK.length : 0;
+  while (index < bytes.length && JSON_WHITESPACE_BYTES.has(bytes[index])) index += 1;
+  // An empty or blank file goes to the JSON import, which explains that it is empty.
+  if (index >= bytes.length) return false;
+  return !JSON_OPENING_BYTES.has(bytes[index]);
+}
 
 /** `trailgraph-20261208-1530.rl`: the whole RelateDB bundle, stamped with local date and time. */
 export function buildDatabaseFileName(date = new Date()) {
@@ -244,6 +267,16 @@ export function describeImportResult(importResponse) {
   parts.push(plural(pathCount, "path element"));
   let text = "Imported " + parts.join(" · ");
   if (totals.nodes_kept) text += " · " + totals.nodes_kept + " local kept";
+  return text;
+}
+
+/** Status line for an import response: the result, the first skipped map and any note. */
+export function describeImportOutcome(importResponse) {
+  const errors = (importResponse && importResponse.errors) || [];
+  const notes = (importResponse && importResponse.notes) || [];
+  let text = describeImportResult(importResponse);
+  if (errors.length) text += " · " + errors.length + " skipped: " + errors[0];
+  if (notes.length) text += " · " + notes[0];
   return text;
 }
 

@@ -17,6 +17,10 @@
 //!   a private temporary directory and deleted once its bytes are sent
 //!   (`graph::build_database_file_from_browser_maps`): each visitor gets their own file and
 //!   the server keeps nothing.
+//! - `POST /api/rl-import`: the raw bytes of a `.rl` file → `{ "maps": [...], "skipped": [...] }`,
+//!   every map in the request shape of `/api/rl-export` (graph, pins, size; no photos), for the
+//!   page to keep in IndexedDB. The upload is loaded into memory and its scratch file deleted at
+//!   once (`graph::open_uploaded_database`, `graph::database_maps_to_browser_maps`).
 //!
 //! Nothing else under `/api/` exists here: no Cypher, no shared map list, no credit top-up.
 
@@ -45,8 +49,12 @@ const VLM_PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const RL_EXPORT_PATH: &str = "/api/rl-export";
 /// Graphs only (no photos): a whole History is a few MB of JSON.
 const RL_EXPORT_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
-/// `.rl` files built at the same time; more requests wait their turn.
+/// `.rl` files built or read at the same time; more requests wait their turn.
 const RL_EXPORT_CONCURRENCY: usize = 2;
+/// Path the page posts a `.rl` file to, to get its maps back as browser maps.
+pub const RL_IMPORT_PATH: &str = "/api/rl-import";
+/// A whole History as a `.rl` file (a few MB), with room for a server's database.
+const RL_IMPORT_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Settings of the browser-storage site, from the environment (`BrowserSiteConfig::from_env`).
 #[derive(Clone, Debug)]
@@ -132,6 +140,10 @@ pub fn build_browser_router(config: BrowserSiteConfig) -> Result<Router, String>
             RL_EXPORT_PATH,
             post(rl_export_handler).layer(DefaultBodyLimit::max(RL_EXPORT_BODY_LIMIT_BYTES)),
         )
+        .route(
+            RL_IMPORT_PATH,
+            post(rl_import_handler).layer(DefaultBodyLimit::max(RL_IMPORT_BODY_LIMIT_BYTES)),
+        )
         .route("/api/{*rest}", axum::routing::any(api_not_available_handler))
         .fallback(static_handler)
         .layer(middleware::from_fn(cors_middleware))
@@ -195,6 +207,54 @@ async fn rl_export_handler(State(state): State<BrowserSiteState>, body: Bytes) -
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "building the database failed")
         }
     }
+}
+
+/// Read the maps of an uploaded `.rl` file for the page; nothing is kept once they are sent.
+async fn rl_import_handler(State(state): State<BrowserSiteState>, body: Bytes) -> Response {
+    let Ok(_slot) = state.rl_export_slots.acquire().await else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "import is shutting down");
+    };
+    let scratch_root = std::env::temp_dir().join("trailgraph-browser-import");
+    let read_result = tokio::task::spawn_blocking(move || {
+        let uploaded_database = crate::graph::open_uploaded_database(&body, &scratch_root)?;
+        crate::graph::database_maps_to_browser_maps(&uploaded_database)
+    })
+    .await;
+    let import = match read_result {
+        Ok(Ok(import)) => import,
+        Ok(Err(message)) => return error_response(StatusCode::BAD_REQUEST, message),
+        Err(join_error) => {
+            eprintln!("[rl-import] task failed: {join_error}");
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "reading the database failed");
+        }
+    };
+    if import.maps.is_empty() {
+        let reason = import.skipped.first().map(|reason| format!(" ({reason})")).unwrap_or_default();
+        return error_response(StatusCode::UNPROCESSABLE_ENTITY, format!("the file holds no maps to import{reason}"));
+    }
+    let element_count: usize = import
+        .maps
+        .iter()
+        .map(|browser_map| {
+            let graph = &browser_map["graph"];
+            graph["nodes"].as_array().map_or(0, Vec::len) + graph["edges"].as_array().map_or(0, Vec::len)
+        })
+        .sum();
+    if import.maps.len() > crate::graph::MAX_BROWSER_MAPS || element_count > crate::graph::MAX_BROWSER_GRAPH_ELEMENTS {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "the file is too large for a browser (at most {} maps and {} nodes and edges)",
+                crate::graph::MAX_BROWSER_MAPS,
+                crate::graph::MAX_BROWSER_GRAPH_ELEMENTS
+            ),
+        );
+    }
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(json!({ "maps": import.maps, "skipped": import.skipped }).to_string()))
+        .unwrap()
 }
 
 /// The bearer credential of a request, if it has a non-empty one.

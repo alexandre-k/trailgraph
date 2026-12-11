@@ -5,6 +5,7 @@
 
 mod browser_export;
 mod database_export;
+mod database_import;
 mod osm_store;
 mod path_filter;
 mod poi_snap;
@@ -47,6 +48,9 @@ pub use browser_export::{
     MAX_BROWSER_GRAPH_ELEMENTS, MAX_BROWSER_MAPS,
 };
 pub use database_export::export_database_bundle;
+pub use database_import::{
+    database_maps_to_browser_maps, open_uploaded_database, read_database_map_exports, BrowserMapsImport,
+};
 pub use path_filter::{canonical_difficulty, PathFilter};
 pub use share::{
     export_map_bundle_entry, import_map_bundle_entry, ImportedMapSummary, MapExport, SHARE_BUNDLE_FORMAT,
