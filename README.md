@@ -17,10 +17,12 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
   - [Tests](#tests)
 - [Where the data lives](#where-the-data-lives)
 - [Sample Cypher queries](#sample-cypher-queries)
-  - [Query the park map](#query-the-park-map)
   - [List the maps in a file](#list-the-maps-in-a-file)
+  - [Query the park map](#query-the-park-map)
+  - [Query the town map](#query-the-town-map)
   - [Query the ski map](#query-the-ski-map)
   - [See where the data came from](#see-where-the-data-came-from)
+  - [Fun queries](#fun-queries)
   - [Draw the results in the terminal](#draw-the-results-in-the-terminal)
   - [Show a map's photo in the terminal](#show-a-maps-photo-in-the-terminal)
 - [License](#license)
@@ -169,207 +171,231 @@ Deployment (Docker, Fly.io, GHCR) is in `DEPLOY.md`, the Android APK in `BUILD_A
 
 ## Sample Cypher queries
 
-The two demo files in `demo/` can be queried with the `relate` CLI (v1.5) without starting TrailGraph. Each query below is one shell command that pipes the Cypher into `relate query`, so you can paste and run them one at a time; the real output follows each one.
+[`demo/trailgraph-20261211-1333.rl`](demo/trailgraph-20261211-1333.rl) holds three scanned maps in one RelateDB file, and every query below runs on it with the `relate` CLI (v1.5) without starting TrailGraph. Each query is one shell command that pipes the Cypher into `relate query`, so you can paste and run them one at a time; the real output follows each one. The queries open the file read-only (`--read-only`), so it is never changed.
 
-To explore the same maps in the app, import a file: **History → Import & Merge → Choose File** (or **History → Import .rl** on the browser-storage site), or from the command line:
+To explore the same maps in the app, import the file: **History → Import & Merge → Choose File** (or **History → Import .rl** on the browser-storage site), or from the command line:
 
 ```bash
-curl -X POST localhost:3000/api/database/import --data-binary @demo/trailgraph-20261211-0902.rl
+curl -X POST localhost:3000/api/database/import --data-binary @demo/trailgraph-20261211-1333.rl
 ```
 
 Imports merge into your own maps and never replace them, so importing a file twice adds nothing. A `.rl` file carries each map's photo, so imported maps open on their photo; a file from an older version has none, and those maps show on the satellite view.
 
-### Query the park map
-
-[`demo/trailgraph-20261210-2143.rl`](demo/trailgraph-20261210-2143.rl) is the graph from the screenshots: a scanned neighborhood map of Natsumi, Funabashi (map id `map-1796904194-2`) with 338 junctions, 23 POIs, 936 `:PATH_TO` edges (each segment stored in both directions), 23 `:SNAPPED_TO` and 130 `:NEAR` links. The queries open it read-only (`--read-only`), so the file is never changed.
-
-What is on the map, grouped by category:
-
-```bash
-echo "MATCH (poi:POI) WHERE poi.category <> 'pin'
-RETURN poi.category AS category, count(*) AS pois, collect(poi.name) AS names
-ORDER BY pois DESC" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl
-```
-
-```jsonl
-{"category":"bus_stop","pois":6,"names":["夏見台団地","夏見台","七軒家","夏見","夏見台団地","塚田"]}
-{"category":"store","pois":4,"names":["ニシナマサキ ストア","ベルク","DCM","マツモトキヨシ"]}
-{"category":"shrine","pois":2,"names":["夏見日枝神社","塚田稲荷神社"]}
-...
-```
-
-How many meters of each kind of path were traced:
-
-```bash
-echo "MATCH ()-[segment:PATH_TO]->()
-RETURN segment.path_type AS path_type, count(*) AS edges, round(sum(segment.distance_m)) AS total_m
-ORDER BY total_m DESC" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl
-```
-
-```jsonl
-{"path_type":"road","edges":558,"total_m":46620.0}
-{"path_type":"hiking_trail","edges":332,"total_m":19108.0}
-{"path_type":"walkway","edges":46,"total_m":2200.0}
-```
-
-The five closest places to a GPS position, as the crow flies:
-
-```bash
-echo "MATCH (poi:POI) WHERE poi.category <> 'pin'
-RETURN poi.name AS poi, poi.category AS category,
-       round(point.distance(point({latitude: poi.lat, longitude: poi.lon}),
-                            point({latitude: 35.7160, longitude: 139.9850}))) AS meters
-ORDER BY meters LIMIT 5" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl
-```
-
-```jsonl
-{"poi":"マツモトキヨシ","category":"store","meters":290.0}
-{"poi":"船橋総合病院","category":"hospital","meters":355.0}
-{"poi":"船橋中学校","category":"school","meters":408.0}
-...
-```
-
-A walk from the shrine to the hot spring bath over the graph (`shortestPath` finds the fewest segments; the app's router weighs them by distance):
-
-```bash
-echo "MATCH (shrine:POI {name: '夏見日枝神社'}), (bath:POI {name: '湯楽の里'})
-MATCH walk = shortestPath((shrine)-[:SNAPPED_TO|PATH_TO*..80]-(bath))
-RETURN length(walk) AS segments,
-       round(reduce(total = 0.0, segment IN relationships(walk) | total + segment.distance_m)) AS meters" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl
-```
-
-```jsonl
-{"segments":9,"meters":328.0}
-```
-
-Which places can only be reached over a segment that is not step-free (stairs, unpaved trail):
-
-```bash
-echo "MATCH (poi:POI)-[:SNAPPED_TO]->(:Junction)-[segment:PATH_TO]->()
-WHERE segment.step_free = false AND poi.category <> 'pin'
-RETURN DISTINCT poi.name AS poi, poi.category AS category" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl
-```
-
-```jsonl
-{"poi":"ベルク","category":"store"}
-{"poi":"塚田南小学校","category":"school"}
-{"poi":"湯楽の里","category":"bath"}
-{"poi":"夏見台","category":"bus_stop"}
-```
-
-What else sits within three path segments of each shrine:
-
-```bash
-echo "MATCH (shrine:POI {category: 'shrine'})-[:SNAPPED_TO]->(:Junction)
-      -[:PATH_TO*1..3]->(:Junction)<-[:SNAPPED_TO]-(nearby:POI)
-WHERE nearby <> shrine AND nearby.category <> 'pin'
-RETURN shrine.name AS shrine, collect(DISTINCT nearby.name) AS nearby" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl
-```
-
-```jsonl
-{"shrine":"塚田稲荷神社","nearby":["マツモトキヨシ","船橋総合病院"]}
-```
-
-The distance-weighted router, `CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)`, is registered by the TrailGraph server, so it runs in the app's Cypher drawer but not in the standalone `relate` CLI.
-
 ### List the maps in a file
 
-One `.rl` file can hold many maps. [`demo/trailgraph-20261211-0902.rl`](demo/trailgraph-20261211-0902.rl) has the park map above plus a ski map of Niseko, Hokkaido. Each scanned map has one `:MapRecord`; the queries from here on use this file:
+One `.rl` file can hold many maps. Each scanned map has one `:MapRecord`:
 
 ```bash
 echo "MATCH (map:MapRecord)
 RETURN map.id AS map_id, map.map_type AS type, map.node_count AS junctions, map.edge_count AS edges,
        map.poi_count AS pois, round(map.center_lat, 4) AS lat, round(map.center_lon, 4) AS lon,
        datetime({epochSeconds: map.created_at}) AS scanned
-ORDER BY scanned" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+ORDER BY scanned" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"map_id":"map-1796904194-2","type":"park","junctions":338,"edges":445,"pois":23,"lat":35.7156,"lon":139.9841,"scanned":"2026-12-10T12:05:53Z"}
-{"map_id":"map-1796945781-2","type":"ski","junctions":1732,"edges":4216,"pois":184,"lat":42.8689,"lon":140.6743,"scanned":"2026-12-10T23:44:10Z"}
+{"map_id":"map-1796959911-2","type":"park","junctions":254,"edges":652,"pois":61,"lat":35.7199,"lon":139.9719,"scanned":"2026-12-11T03:35:17Z"}
+{"map_id":"map-1796960290-2","type":"ski","junctions":1597,"edges":3900,"pois":182,"lat":42.8689,"lon":140.674,"scanned":"2026-12-11T03:45:21Z"}
+{"map_id":"map-1796963138-2","type":"town","junctions":1872,"edges":5348,"pois":181,"lat":35.7164,"lon":139.9848,"scanned":"2026-12-11T04:29:04Z"}
 ```
+
+- `map-1796959911-2`: the signboard of Gyoda Park (行田公園), Funabashi.
+- `map-1796960290-2`: a ski map of Niseko, Hokkaido.
+- `map-1796963138-2`: a town map of Natsumi and Gyoda, Funabashi, the neighborhood around the park.
+
+All three carry `:PATH_TO` edges (each segment stored in both directions), `:SNAPPED_TO` links from POIs onto the graph and `:NEAR` links; the ski map adds `:SKI_RUN` and `:LIFT_TO`.
+
+### Query the park map
+
+What is on Gyoda Park's signboard, grouped by category:
+
+```bash
+echo "MATCH (poi:POI {map_id: 'map-1796959911-2'}) WHERE poi.category <> 'pin'
+RETURN poi.category AS category, count(*) AS pois, collect(poi.name) AS names
+ORDER BY pois DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"category":"landmark","pois":28,"names":["東入口","駐車場","東区域","西入口","レストランコーナー","南入口","管理事務所","柱位置","展望台","歩道橋","四阿","C","北入口","駐車場","材料置場","船橋無線搭記念碑","行田天満宮","庚申塔","廿三夜","腹筋ベンチ","行田公園(1)","行田公園(2)","UR賃貸住宅 行田","北消防署行田分署","船橋行田郵便局","船橋警察署行田交番","つゆざき歯科","JAちば東葛"]}
+{"category":"park","pois":9,"names":["送生広場","日本庭園","西メイン広場","東メイン広場","芝生広場","催物広場","バク広場","行田子供の広場","行田3丁目公園"]}
+{"category":"bus_stop","pois":5,"names":["税務大学校入口","JAちば東葛","行田団地","行田団地","JAちば東葛"]}
+...
+```
+
+How many meters of each kind of path were traced:
+
+```bash
+echo "MATCH ()-[segment:PATH_TO {map_id: 'map-1796959911-2'}]->()
+RETURN segment.path_type AS path_type, count(*) AS edges, round(sum(segment.distance_m)) AS total_m
+ORDER BY total_m DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"path_type":"road","edges":374,"total_m":15273.0}
+{"path_type":"walkway","edges":206,"total_m":7606.0}
+{"path_type":"hiking_trail","edges":194,"total_m":4158.0}
+```
+
+The five closest places to a GPS position in the middle of the park, as the crow flies:
+
+```bash
+echo "MATCH (poi:POI {map_id: 'map-1796959911-2'}) WHERE poi.category <> 'pin'
+RETURN poi.name AS poi, poi.category AS category,
+       round(point.distance(point({latitude: poi.lat, longitude: poi.lon}),
+                            point({latitude: 35.7199, longitude: 139.9719}))) AS meters
+ORDER BY meters LIMIT 5" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"poi":"東メイン広場","category":"park","meters":15.0}
+{"poi":"WC便所","category":"bath","meters":42.0}
+{"poi":"行田無線塔(船橋海軍無線電信所跡)","category":"information","meters":46.0}
+{"poi":"県立行田公園　案内図","category":"information","meters":48.0}
+{"poi":"歩道橋","category":"landmark","meters":52.0}
+```
+
+How each park gate is reached: segments that are step-free (road, walkway) and segments that are not (stairs, unpaved trail):
+
+```bash
+echo "MATCH (gate:POI {map_id: 'map-1796959911-2', category: 'landmark'})-[:SNAPPED_TO]->(:Junction)-[segment:PATH_TO]->()
+WHERE gate.name ENDS WITH '入口'
+WITH gate, collect(segment.step_free) AS step_free
+RETURN gate.name AS gate,
+       size([flag IN step_free WHERE flag = true]) AS step_free_ways,
+       size([flag IN step_free WHERE flag = false]) AS trail_ways
+ORDER BY gate" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"gate":"北入口","step_free_ways":1,"trail_ways":2}
+{"gate":"南入口","step_free_ways":1,"trail_ways":2}
+{"gate":"東入口","step_free_ways":2,"trail_ways":2}
+{"gate":"西入口","step_free_ways":3,"trail_ways":0}
+```
+
+Only the west gate (西入口) is entered on step-free ground alone.
+
+### Query the town map
+
+The town map (`map-1796963138-2`) is the neighborhood from the screenshots. A walk from Natsumi's Hie shrine to the Yuraku-no-Sato hot spring bath over the graph (`shortestPath` finds the fewest segments; the app's router weighs them by distance):
+
+```bash
+echo "MATCH (shrine:POI {name: '夏見日枝神社'}), (bath:POI {name: '湯楽の里'})
+MATCH walk = shortestPath((shrine)-[:SNAPPED_TO|PATH_TO*..80]-(bath))
+RETURN length(walk) AS segments,
+       round(reduce(total = 0.0, segment IN relationships(walk) | total + segment.distance_m)) AS meters" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"segments":37,"meters":2008.0}
+```
+
+What else sits within three path segments of each shrine, temple or church:
+
+```bash
+echo "MATCH (shrine:POI {map_id: 'map-1796963138-2', category: 'shrine'})-[:SNAPPED_TO]->(:Junction)
+      -[:PATH_TO*1..3]->(:Junction)<-[:SNAPPED_TO]-(nearby:POI)
+WHERE nearby <> shrine AND NOT nearby.category IN ['pin', 'parking']
+RETURN shrine.name AS shrine, collect(DISTINCT nearby.name) AS nearby" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"shrine":"新船橋キリスト教会","nearby":["北本町西公園"]}
+{"shrine":"山手キリスト教会","nearby":["船橋温泉;湯楽の里"]}
+{"shrine":"エホバの証人の王国会館","nearby":["朝比奈内科クリニック"]}
+{"shrine":"日枝神社","nearby":["夏見台東公園"]}
+{"shrine":"八幡神社","nearby":["印内八幡公園"]}
+{"shrine":"諏訪神社 稲荷神社","nearby":["廿三夜","便所","庚申塔","華表建設記念碑","塚田南小学校"]}
+```
+
+The distance-weighted router, `CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)`, is registered by the TrailGraph server, so it runs in the app's Cypher drawer but not in the standalone `relate` CLI.
 
 ### Query the ski map
 
-The Niseko map (`map-1796945781-2`, in the same file) has `:SKI_RUN` edges graded beginner, intermediate or expert, and one-way `:LIFT_TO` edges going uphill. Runs and lifts have no names or elevation, so the queries below use grades, lift direction and the POIs attached to the graph.
+The Niseko map (`map-1796960290-2`) has `:SKI_RUN` edges graded beginner, intermediate or expert, and one-way `:LIFT_TO` edges going uphill. Runs and lifts have no names or elevation, so the queries below use grades, lift direction and the POIs attached to the graph.
 
 Kilometers of run per grade (each run segment is stored in both directions, hence the halving):
 
 ```bash
-echo "MATCH ()-[run:SKI_RUN {map_id: 'map-1796945781-2'}]->()
+echo "MATCH ()-[run:SKI_RUN {map_id: 'map-1796960290-2'}]->()
 RETURN run.difficulty AS difficulty, count(*) / 2 AS segments, round(sum(run.distance_m) / 2000.0, 1) AS km
-ORDER BY km DESC" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+ORDER BY km DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"difficulty":"beginner","segments":481,"km":77.9}
-{"difficulty":"expert","segments":339,"km":66.0}
-{"difficulty":"intermediate","segments":277,"km":45.8}
+{"difficulty":"beginner","segments":478,"km":77.6}
+{"difficulty":"expert","segments":348,"km":61.8}
+{"difficulty":"intermediate","segments":253,"km":43.2}
 ```
 
 The longest lift rides and the station where you board them:
 
 ```bash
-echo "MATCH (station:POI {map_id: 'map-1796945781-2'})-[:SNAPPED_TO]->(:Junction)-[lift:LIFT_TO]->(:Junction)
+echo "MATCH (station:POI {map_id: 'map-1796960290-2'})-[:SNAPPED_TO]->(:Junction)-[lift:LIFT_TO]->(:Junction)
 RETURN station.name AS boarding_station, round(lift.distance_m) AS ride_m
-ORDER BY ride_m DESC LIMIT 5" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+ORDER BY ride_m DESC LIMIT 5" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"boarding_station":"Lift station","ride_m":1603.0}
-{"boarding_station":"Lift station","ride_m":1321.0}
-{"boarding_station":"Lift station","ride_m":1194.0}
+{"boarding_station":"Lift station","ride_m":1573.0}
+{"boarding_station":"Lift station","ride_m":1301.0}
+{"boarding_station":"Lift station","ride_m":1192.0}
 {"boarding_station":"Lift station","ride_m":1023.0}
-{"boarding_station":"ACE-2B","ride_m":908.0}
+{"boarding_station":"ACE-2B","ride_m":903.0}
 ```
 
-From the gondola summit to the nearest restaurant, toilet or first aid post, on runs only, with the grade of each run on the way. This lets you check what level a route needs before you set off:
+From the gondola's middle station to the nearest restaurant, toilet or first aid post, on runs only, with the grade of each run on the way. This lets you check what level a route needs before you set off:
 
 ```bash
-echo "MATCH (summit:POI {name: 'ゴンドラ山頂駅'}), (stop:POI {map_id: 'map-1796945781-2'})
+echo "MATCH (gondola:POI {name: 'ゴンドラ中間駅'}), (stop:POI {map_id: 'map-1796960290-2'})
 WHERE stop.category IN ['restaurant', 'toilet', 'first_aid']
-MATCH descent = shortestPath((summit)-[:SNAPPED_TO|SKI_RUN*..60]-(stop))
+MATCH descent = shortestPath((gondola)-[:SNAPPED_TO|SKI_RUN*..60]-(stop))
 RETURN stop.category AS category, length(descent) AS segments,
        round(reduce(total = 0.0, segment IN relationships(descent) | total + segment.distance_m)) AS meters,
        [segment IN relationships(descent) WHERE type(segment) = 'SKI_RUN' | segment.difficulty] AS runs
-ORDER BY meters LIMIT 3" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+ORDER BY meters LIMIT 3" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"category":"restaurant","segments":7,"meters":1758.0,"runs":["intermediate","expert","expert","expert","expert"]}
-{"category":"restaurant","segments":12,"meters":2229.0,"runs":["intermediate","expert","expert","intermediate","beginner","intermediate","expert","expert","expert","expert"]}
-{"category":"toilet","segments":19,"meters":2943.0,"runs":["intermediate","expert","expert","intermediate","intermediate","intermediate","intermediate","intermediate","intermediate","beginner","beginner","beginner","expert","expert","beginner","beginner","beginner"]}
+{"category":"restaurant","segments":5,"meters":357.0,"runs":["expert","expert","expert"]}
+{"category":"toilet","segments":8,"meters":689.0,"runs":["expert","expert","beginner","expert","expert","expert"]}
+{"category":"toilet","segments":11,"meters":1254.0,"runs":["expert","expert","beginner","expert","expert","beginner","beginner","beginner","expert"]}
 ```
 
-`shortestPath` finds the fewest segments, and the graph stores no elevation, so it does not check that a run is ridden downhill. Adding a difficulty filter to `shortestPath` (for example `WHERE none(... = 'expert')`) makes Relate 1.5 search for over two minutes on this map, so the app's router is the place for grade-aware routing.
+`shortestPath` finds the fewest segments, and the graph stores no elevation, so it does not check that a run is ridden downhill. Adding a difficulty filter to `shortestPath` (for example `WHERE none(... = 'expert')`) makes Relate 1.5 search for minutes on this map, so the app's router is the place for grade-aware routing.
 
 Where the ski patrol is, and the grade of the runs next to each post:
 
 ```bash
-echo "MATCH (patrol:POI {map_id: 'map-1796945781-2', category: 'first_aid'})-[:SNAPPED_TO]->(:Junction)-[run:SKI_RUN]->()
+echo "MATCH (patrol:POI {map_id: 'map-1796960290-2', category: 'first_aid'})-[:SNAPPED_TO]->(:Junction)-[run:SKI_RUN]->()
 RETURN patrol.id AS first_aid, round(patrol.lat, 4) AS lat, round(patrol.lon, 4) AS lon,
-       collect(DISTINCT run.difficulty) AS on_runs" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+       collect(DISTINCT run.difficulty) AS on_runs" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"first_aid":"map-1796945781-2-poi_6","lat":42.8778,"lon":140.6645,"on_runs":["beginner"]}
-{"first_aid":"map-1796945781-2-poi_21","lat":42.836,"lon":140.6342,"on_runs":["beginner"]}
-{"first_aid":"map-1796945781-2-poi_27","lat":42.8889,"lon":140.7015,"on_runs":["expert"]}
+{"first_aid":"map-1796960290-2-poi_6","lat":42.8777,"lon":140.6643,"on_runs":["beginner"]}
+{"first_aid":"map-1796960290-2-poi_21","lat":42.8355,"lon":140.6336,"on_runs":["beginner"]}
+{"first_aid":"map-1796960290-2-poi_26","lat":42.8885,"lon":140.7001,"on_runs":["expert"]}
 ```
 
 Ski-in, ski-out places to stay or soak (lodges and baths attached directly to a run):
 
 ```bash
-echo "MATCH (stay:POI {map_id: 'map-1796945781-2'})-[:SNAPPED_TO]->(:Junction)-[:SKI_RUN]->()
+echo "MATCH (stay:POI {map_id: 'map-1796960290-2'})-[:SNAPPED_TO]->(:Junction)-[:SKI_RUN]->()
 WHERE stay.category IN ['landmark', 'bath']
-RETURN DISTINCT stay.name AS ski_in_ski_out" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+RETURN DISTINCT stay.name AS ski_in_ski_out" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
 {"ski_in_ski_out":"いこいの湯宿　いろは"}
+{"ski_in_ski_out":"ニセコ羊蹄の宿 楽 水山"}
+{"ski_in_ski_out":"Jazz Club"}
 {"ski_in_ski_out":"Cotton farm"}
 {"ski_in_ski_out":"いこいの湯宿いろは"}
+{"ski_in_ski_out":"アンヌプリロッジ"}
+{"ski_in_ski_out":"ペンション　べラリー"}
 {"ski_in_ski_out":"ポムドテール"}
+{"ski_in_ski_out":"あとりえニセコ"}
 ```
 
 The inn いろは appears twice because OpenStreetMap has it as two features, a bath and a lodging, spelled with and without a full-width space.
@@ -380,19 +406,19 @@ TrailGraph combines three sources: paths traced from the photo by computer visio
 
 ```bash
 echo "MATCH ()-[segment]->()
-WHERE segment.map_id = 'map-1796945781-2' AND type(segment) IN ['PATH_TO', 'SKI_RUN', 'LIFT_TO']
+WHERE segment.map_id = 'map-1796960290-2' AND type(segment) IN ['PATH_TO', 'SKI_RUN', 'LIFT_TO']
 RETURN segment.source AS source, segment.extraction AS extraction,
        count(*) AS edges, round(sum(segment.distance_m) / 1000.0, 1) AS km
-ORDER BY edges DESC" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+ORDER BY edges DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"source":"osm","extraction":"osm","edges":2765,"km":517.9}
-{"source":"unified-cv-vlm","extraction":"traced","edges":1036,"km":180.4}
+{"source":"osm","extraction":"osm","edges":2491,"km":419.2}
+{"source":"unified-cv-vlm","extraction":"traced","edges":1024,"km":175.2}
 {"source":"reextract_manual","extraction":"poi_snap","edges":298,"km":3.5}
-{"source":"osm","extraction":"traced","edges":236,"km":19.3}
-{"source":"unified-cv-vlm","extraction":"bridged","edges":179,"km":19.0}
-{"source":"merge","extraction":"poi_snap","edges":68,"km":5.9}
+{"source":"osm","extraction":"traced","edges":218,"km":17.9}
+{"source":"unified-cv-vlm","extraction":"bridged","edges":167,"km":16.9}
+{"source":"merge","extraction":"poi_snap","edges":64,"km":5.6}
 {"source":"reextract_vlm","extraction":"poi_snap","edges":2,"km":0.2}
 ```
 
@@ -404,28 +430,156 @@ ORDER BY edges DESC" | relate query --database demo/trailgraph-20261211-0902.rl 
 POIs from OpenStreetMap carry `source: 'osm'`, and those from the scan have no `source`:
 
 ```bash
-echo "MATCH (poi:POI {map_id: 'map-1796945781-2'})
-RETURN coalesce(poi.source, 'map scan') AS source, count(*) AS pois" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+echo "MATCH (poi:POI {map_id: 'map-1796960290-2'})
+RETURN coalesce(poi.source, 'map scan') AS source, count(*) AS pois" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"source":"map scan","pois":34}
+{"source":"map scan","pois":32}
 {"source":"osm","pois":150}
 ```
 
-The raw OpenStreetMap features fetched for a map are kept as `:OsmSeed` nodes (with the OSM id, version and tags), so later merges can tell what changed:
+The raw OpenStreetMap features fetched for each map are kept as `:OsmSeed` nodes (with the OSM id, version and tags), so later merges can tell what changed:
 
 ```bash
 echo "MATCH (seed:OsmSeed)
 RETURN seed.osm_map_id AS map_id, seed.feature_class AS feature_class, count(*) AS osm_features
-ORDER BY osm_features DESC" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl
+ORDER BY osm_features DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"map_id":"map-1796945781-2","feature_class":"poi","osm_features":788}
-{"map_id":"map-1796945781-2","feature_class":"path","osm_features":611}
-{"map_id":"map-1796945781-2","feature_class":"ski_run","osm_features":206}
-{"map_id":"map-1796945781-2","feature_class":"lift","osm_features":31}
+{"map_id":"map-1796963138-2","feature_class":"path","osm_features":2168}
+{"map_id":"map-1796960290-2","feature_class":"poi","osm_features":789}
+{"map_id":"map-1796963138-2","feature_class":"poi","osm_features":645}
+{"map_id":"map-1796960290-2","feature_class":"path","osm_features":613}
+{"map_id":"map-1796959911-2","feature_class":"path","osm_features":258}
+{"map_id":"map-1796960290-2","feature_class":"ski_run","osm_features":207}
+{"map_id":"map-1796959911-2","feature_class":"poi","osm_features":156}
+{"map_id":"map-1796960290-2","feature_class":"lift","osm_features":32}
+```
+
+### Fun queries
+
+Questions nobody asks a trail map, which a graph answers in one query.
+
+**Two signboards, one place.** The park map and the town map were scanned from two different signboards, an hour apart. Landmarks that appear on both, and how far apart the two scans put them:
+
+```bash
+echo "MATCH (park:POI {map_id: 'map-1796959911-2'}), (town:POI {map_id: 'map-1796963138-2'})
+WHERE park.name = town.name AND NOT park.name IN ['Parking', 'Toilet']
+WITH park.name AS landmark,
+     min(point.distance(point({latitude: park.lat, longitude: park.lon}),
+                        point({latitude: town.lat, longitude: town.lon}))) AS gap
+WHERE gap < 100
+RETURN landmark, round(gap) AS meters_apart ORDER BY meters_apart" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"landmark":"船橋無線搭記念碑","meters_apart":0.0}
+{"landmark":"行田天満宮","meters_apart":0.0}
+{"landmark":"庚申塔","meters_apart":0.0}
+{"landmark":"廿三夜","meters_apart":0.0}
+{"landmark":"展望台","meters_apart":1.0}
+{"landmark":"日本庭園","meters_apart":13.0}
+```
+
+**The ghost of a radio station.** Gyoda Park sits where the Imperial Navy's Funabashi radio station stood, with its antennas on a big circle around a central tower, and the streets still follow it. Take the tower's POI from the park map, then find the town map's path segments that keep the same distance from it (the two ends no more than 15% of the segment apart), bucketed by radius:
+
+```bash
+echo "MATCH (tower:POI {name: '行田無線塔(船橋海軍無線電信所跡)'})
+MATCH (from:Junction {map_id: 'map-1796963138-2'})-[segment:PATH_TO]->(to:Junction)
+WITH segment,
+     point.distance(point({latitude: tower.lat, longitude: tower.lon}), point({latitude: from.lat, longitude: from.lon})) AS from_m,
+     point.distance(point({latitude: tower.lat, longitude: tower.lon}), point({latitude: to.lat, longitude: to.lon})) AS to_m
+WHERE abs(from_m - to_m) < 0.15 * segment.distance_m AND from_m < 1000
+WITH toInteger(from_m / 50) * 50 AS radius_m, round(sum(segment.distance_m) / 2) AS meters_circling
+RETURN radius_m, meters_circling ORDER BY meters_circling DESC LIMIT 4" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"radius_m":350,"meters_circling":2029.0}
+{"radius_m":400,"meters_circling":1352.0}
+{"radius_m":250,"meters_circling":764.0}
+{"radius_m":600,"meters_circling":478.0}
+```
+
+Over 3 km of path runs at a steady 350 to 450 m from the tower: the old antenna ring, rediscovered from a photo of a town map. A full circle at that radius is 2.2 to 2.8 km around.
+
+**Can you walk to Niseko?** Not on this graph, yet. Every path and run in the file laid end to end, against the distance from Funabashi to Niseko:
+
+```bash
+echo "MATCH (ski:MapRecord {map_type: 'ski'}), (town:MapRecord {map_type: 'town'})
+WITH point.distance(point({latitude: town.center_lat, longitude: town.center_lon}),
+                    point({latitude: ski.center_lat, longitude: ski.center_lon})) / 1000.0 AS funabashi_to_niseko_km
+MATCH ()-[segment]->() WHERE type(segment) IN ['PATH_TO', 'SKI_RUN']
+WITH funabashi_to_niseko_km, sum(segment.distance_m) / 2000.0 AS mapped_km
+RETURN round(funabashi_to_niseko_km) AS funabashi_to_niseko_km, round(mapped_km) AS mapped_km,
+       round(mapped_km / 42.195, 1) AS marathons, round(100 * mapped_km / funabashi_to_niseko_km) AS percent_of_the_way" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"funabashi_to_niseko_km":798.0,"mapped_km":501.0,"marathons":11.9,"percent_of_the_way":63.0}
+```
+
+Three map photos gave about twelve marathons of walkable graph, 63% of the way to the slopes.
+
+**Parking beats parks.** The town map has almost three parking lots for every park, and most of them are called just "Parking":
+
+```bash
+echo "MATCH (poi:POI {map_id: 'map-1796963138-2'})
+RETURN count(CASE WHEN poi.category = 'parking' THEN 1 END) AS parking_lots,
+       count(CASE WHEN poi.category = 'park' THEN 1 END) AS parks,
+       count(CASE WHEN poi.name = 'Parking' THEN 1 END) AS literally_named_parking" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"parking_lots":81,"parks":29,"literally_named_parking":61}
+```
+
+**Experts get the toilets.** On the ski map, toilets attached directly to a run, by the run's grade:
+
+```bash
+echo "MATCH (toilet:POI {map_id: 'map-1796960290-2', category: 'toilet'})-[:SNAPPED_TO]->(:Junction)-[run:SKI_RUN]->()
+RETURN run.difficulty AS on_a_run_graded, count(DISTINCT toilet) AS toilets
+ORDER BY toilets DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"on_a_run_graded":"expert","toilets":9}
+{"on_a_run_graded":"beginner","toilets":6}
+{"on_a_run_graded":"intermediate","toilets":1}
+```
+
+That is one toilet every 6.9 km of expert run, every 12.9 km of beginner run, and one for all 43 km of intermediate run.
+
+**Lunch, then straight to the onsen.** The one restaurant on the ski map from which you can ski to the hot spring without taking off your skis:
+
+```bash
+echo "MATCH (lunch:POI {map_id: 'map-1796960290-2', category: 'restaurant'}), (onsen:POI {map_id: 'map-1796960290-2', category: 'bath'})
+MATCH apres = shortestPath((lunch)-[:SNAPPED_TO|SKI_RUN*..60]-(onsen))
+RETURN lunch.id AS restaurant, onsen.name AS onsen,
+       round(reduce(total = 0.0, segment IN relationships(apres) | total + segment.distance_m)) AS meters,
+       [segment IN relationships(apres) WHERE type(segment) = 'SKI_RUN' | segment.difficulty] AS runs" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"restaurant":"map-1796960290-2-poi_17","onsen":"いこいの湯宿　いろは","meters":769.0,"runs":["expert","beginner","beginner"]}
+```
+
+**Where three kinds of path meet.** Junctions where a road, a walkway and a hiking trail all start, per map:
+
+```bash
+echo "MATCH (junction:Junction)-[segment:PATH_TO]->()
+WITH junction, collect(DISTINCT segment.path_type) AS kinds
+WHERE size(kinds) = 3
+MATCH (map:MapRecord {id: junction.map_id})
+RETURN map.map_type AS map, count(*) AS triple_points ORDER BY triple_points DESC" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
+```
+
+```jsonl
+{"map":"town","triple_points":14}
+{"map":"park","triple_points":7}
+{"map":"ski","triple_points":3}
 ```
 
 ### Draw the results in the terminal
@@ -439,55 +593,48 @@ cargo build --release --bin trailgraph-plot   # needs no server or VLM
 The three ski descents from above, now returning the paths:
 
 ```bash
-echo "MATCH (summit:POI {name: 'ゴンドラ山頂駅'}), (stop:POI {map_id: 'map-1796945781-2'})
+echo "MATCH (gondola:POI {name: 'ゴンドラ中間駅'}), (stop:POI {map_id: 'map-1796960290-2'})
 WHERE stop.category IN ['restaurant', 'toilet', 'first_aid']
-MATCH descent = shortestPath((summit)-[:SNAPPED_TO|SKI_RUN*..60]-(stop))
+MATCH descent = shortestPath((gondola)-[:SNAPPED_TO|SKI_RUN*..60]-(stop))
 RETURN descent, round(reduce(total = 0.0, segment IN relationships(descent) | total + segment.distance_m)) AS meters
-ORDER BY meters LIMIT 3" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl | target/release/trailgraph-plot
+ORDER BY meters LIMIT 3" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl | target/release/trailgraph-plot
 ```
 
 ```text
-3 rows · 32 nodes · 31 relationships · 3 paths
+3 rows · 16 nodes · 18 relationships · 3 paths
 ┌───────────────────────────────────────────────────────────────────────── N↑ ─┐
-│                                                     ⢀2  3⠂                   │
-│                                                 ⢀⠤⠒⠂   ⢀⠤⠊                   │
-│                                             ⢀⡠⠔⠊⠁ ⢀⣀⡠⠔⠊⠁                     │
-│                                          ⢀⠤⠊⠁ ⢠⠤⠒⠉⠁                          │
-│                                  ⢀⣀⠤⠤⠒⠒⣪⠟⠊  ⢀⡠⠊                              │
-│                                   1  ⢠⡴⠋    ⡎                                │
-│                                      ⣾⠁    ⠈⡆                                │
-│                                      ⢇   ⣀⠤⠒⠁                                │
-│                                      ⠸⡤⠒⠉                                    │
-│                                      ⢀⠇                                      │
-│                                    ⠰⡺⠋                                       │
-│                                    ⢠⠃                                        │
-│                                    ⡇                                         │
-│                                   ⠘⡄                                         │
-│                                    ⠈⢆⡀                                       │
-│                     4            ⣀⠤⠒⠊⠁                                       │
-│                   ⣠⣚⣀⣀⣀     ⣀⣀⠤⠒⠉                                            │
-│                      ⣰⣁⡠⠔⠒⠉⠉                                                 │
+│                                    3⠂                                        │
+│                                     ⠈⠂                                       │
+│                       2               ⠃                                      │
+│                   ⣀ ⠊                  ⠑                                ⢀⣀⠤⣤⠖│
+│               ⢀ ⠔                     ⣀⠤⠓                  ⣀⡀   ⣀⣤⢤⡠⠤⠒⠒⠉⠁⡠⠊  │
+│            ⢀⠤⠂⠁                   ⢀⡠⠒⢫ ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠔⠒⠒⠉⠉⠉ ⢣⡠⣴⠾⠛⠊⠁   4⠔⠉    │
+│          ⢀⠔⠁                   ⣀⠤⠊⠁   ⠉                                      │
+│        ⡠⠊⠁                 ⣀⠤⠒⠉                                              │
+│     ⢀⢔⠊                ⣀⠤⠒⠉                                                  │
+│    ⡠⠃ ⠑⠒⠢⠤⠒⠒⠒⠉⠑⠴⠚⢳⡀⣀⠤⠒⠉                                                      │
+│  ⡠⠊               ⠉                                                          │
+│⠴1                                                                            │
 └──────────────────────────────────────────────────────────────────────────────┘
- ├─────────┤ 500 m
+ ├───────────────┤ 200 m
 
-  ━━━ expert run           11 segments    2.4 km
-  ━━━ intermediate run      9 segments    1.7 km
-  ━━━ beginner run          7 segments     988 m
-  ⠒ ⠒ POI connector         4 segments     285 m
+  ━━━ beginner run       5 segments     976 m
+  ━━━ expert run         9 segments     714 m
+  ⠒ ⠒ POI connector      4 segments     267 m
 
-  1 ゴンドラ山頂駅 (station)
+  1 ゴンドラ中間駅 (station)
   2 Restaurant (restaurant)
-  3 Restaurant (restaurant)
+  3 Toilet (toilet)
   4 Toilet (toilet)
 
-row 1 `descent` · 7 segments · 1.8 km
-  1 ゴンドラ山頂駅 ─POI connector 0 m→ ─intermediate run 349 m→ ─expert run 1.3 km ×4→ ─POI connector 136 m→ 2 Restaurant
+row 1 `descent` · 5 segments · 357 m
+  1 ゴンドラ中間駅 ─POI connector 11 m→ ─expert run 216 m ×3→ ─POI connector 131 m→ 2 Restaurant
 
-row 2 `descent` · 12 segments · 2.2 km
-  1 ゴンドラ山頂駅 ─POI connector 0 m→ ─intermediate run 349 m→ ─expert run 493 m ×2→ ─intermediate run 428 m→ ─beginner run 26 m→ ─intermediate run 265 m→ ─expert run 554 m ×4→ ─POI connector 114 m→ 3 Restaurant
+row 2 `descent` · 8 segments · 689 m
+  1 ゴンドラ中間駅 ─POI connector 11 m→ ─expert run 97 m ×2→ ─beginner run 181 m→ ─expert run 290 m ×3→ ─POI connector 110 m→ 3 Toilet
 
-row 3 `descent` · 19 segments · 2.9 km
-  1 ゴンドラ山頂駅 ─POI connector 0 m→ ─intermediate run 349 m→ ─expert run 493 m ×2→ ─intermediate run 647 m ×6→ ─beginner run 551 m ×3→ ─expert run 457 m ×2→ ─beginner run 411 m ×3→ ─POI connector 35 m→ 4 Toilet
+row 3 `descent` · 11 segments · 1.3 km
+  1 ゴンドラ中間駅 ─POI connector 11 m→ ─expert run 97 m ×2→ ─beginner run 181 m→ ─expert run 247 m ×2→ ─beginner run 613 m ×3→ ─expert run 89 m→ ─POI connector 16 m→ 4 Toilet
 ```
 
 In a terminal the runs are green, blue and bold white by grade, lifts yellow, roads gray and walkways green, and POI connectors are dotted. `--width` and `--height` set the size (by default it fits the terminal), and `--no-color` or `NO_COLOR` turns colors off.
@@ -498,36 +645,37 @@ To see a path on the whole network, add a second statement that returns the netw
 echo "MATCH (shrine:POI {name: '夏見日枝神社'}), (bath:POI {name: '湯楽の里'})
 MATCH walk = shortestPath((shrine)-[:SNAPPED_TO|PATH_TO*..80]-(bath))
 RETURN walk;
-MATCH (from:Junction)-[segment:PATH_TO]->(to:Junction) RETURN from, segment, to" | relate query --database demo/trailgraph-20261210-2143.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
+MATCH (from:Junction {map_id: 'map-1796963138-2'})-[segment:PATH_TO]->(to:Junction) RETURN from, segment, to" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
 ```
 
 The same works for any subgraph. For example, every lift on the ski map:
 
 ```bash
-echo "MATCH (from:Junction {map_id: 'map-1796945781-2'})-[lift:LIFT_TO]->(to:Junction)
-RETURN from, lift, to" | relate query --database demo/trailgraph-20261211-0902.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
+echo "MATCH (from:Junction {map_id: 'map-1796960290-2'})-[lift:LIFT_TO]->(to:Junction)
+RETURN from, lift, to" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl --max-rows 0 | target/release/trailgraph-plot
 ```
 
 ### Show a map's photo in the terminal
 
-A `.rl` file exported by this version carries each map's photo as a `:MapImage` node: `image_of` is the map id, `role` is `photo` (the image the map is drawn on) or `original` (a rectified map's photo before rectification), and the bytes are stored as base64 text in `data_base64`. [`demo/trailgraph-20261211-1215.rl`](demo/trailgraph-20261211-1215.rl) holds the same two maps as above, with their photos:
+A `.rl` file exported by this version carries each map's photo as a `:MapImage` node: `image_of` is the map id, `role` is `photo` (the image the map is drawn on) or `original` (a rectified map's photo before rectification), and the bytes are stored as base64 text in `data_base64`:
 
 ```bash
 echo "MATCH (image:MapImage)
-RETURN image.image_of AS map_id, image.role AS role, image.mime AS mime, image.byte_count AS bytes" | relate query --database demo/trailgraph-20261211-1215.rl --read-only --mode jsonl
+RETURN image.image_of AS map_id, image.role AS role, image.mime AS mime, image.byte_count AS bytes" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl
 ```
 
 ```jsonl
-{"map_id":"map-1796904194-2","role":"photo","mime":"image/jpeg","bytes":113966}
-{"map_id":"map-1796945781-2","role":"photo","mime":"image/png","bytes":4489350}
-{"map_id":"map-1796945781-2","role":"original","mime":"image/jpeg","bytes":602662}
+{"map_id":"map-1796959911-2","role":"photo","mime":"image/jpeg","bytes":123733}
+{"map_id":"map-1796960290-2","role":"photo","mime":"image/png","bytes":4462579}
+{"map_id":"map-1796960290-2","role":"original","mime":"image/jpeg","bytes":602662}
+{"map_id":"map-1796963138-2","role":"photo","mime":"image/jpeg","bytes":80294}
 ```
 
 To see a photo, return its `data_base64`, extract it with `jq`, decode it, and pipe the image into a terminal image viewer such as [chafa](https://hpjansson.org/chafa/), which uses the Kitty, iTerm2 or Sixel graphics protocol when the terminal has one and character art otherwise. The park map's photo:
 
 ```bash
-echo "MATCH (image:MapImage {image_of: 'map-1796904194-2', role: 'photo'})
-RETURN image.data_base64 AS data_base64" | relate query --database demo/trailgraph-20261211-1215.rl --read-only --mode jsonl | jq -r .data_base64 | base64 -d | chafa -
+echo "MATCH (image:MapImage {image_of: 'map-1796959911-2', role: 'photo'})
+RETURN image.data_base64 AS data_base64" | relate query --database demo/trailgraph-20261211-1333.rl --read-only --mode jsonl | jq -r .data_base64 | base64 -d | chafa -
 ```
 
 In Kitty, `kitten icat` in place of `chafa -` shows the photo at full resolution. To keep the file instead, replace `chafa -` with `> park-map.jpg`; `mime` gives the extension.
