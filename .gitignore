@@ -5,3 +5,5 @@ dist/
 trailgraph.rl
 # Local self-signed TLS certificate and private key (HTTPS_PORT)
 tls/
+# Julia notebook resolved manifest (generated per local Julia version from notebooks/Project.toml)
+notebooks/Manifest.toml
