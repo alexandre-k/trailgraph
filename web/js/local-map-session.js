@@ -192,7 +192,9 @@ export async function buildOpenLocalMapForQuery() {
 /** `"<action> failed (HTTP 422: reason)"` from a refused site reply (`{ error: { message } }`). */
 async function describeSiteRefusal(action, response) {
   const replyText = await response.text().catch(() => "");
-  let message = replyText.slice(0, 200);
+  // A proxy's error page (HTML) says nothing useful in one line: the site itself did not answer,
+  // most often because it ran out of memory on a large file.
+  let message = /^\s*</.test(replyText) ? "the site did not answer; it may be short of memory for a file this large" : replyText.slice(0, 200);
   try {
     const replyJson = JSON.parse(replyText);
     message = (replyJson.error && (replyJson.error.message || replyJson.error)) || message;

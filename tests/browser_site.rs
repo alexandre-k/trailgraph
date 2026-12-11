@@ -230,7 +230,7 @@ async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
     assert_eq!((edges[0]["id"].as_str(), edges[0]["from"].as_str()), (Some("sa-e0"), Some("sa-j0")));
 
     // A server's database (the demo file): every map, under a browser id.
-    let demo_bytes = std::fs::read("demo/trailgraph-20261211-0902.rl").expect("demo database");
+    let demo_bytes = std::fs::read("tests/fixtures/trailgraph-20261211-0902.rl").expect("demo database");
     let demo: JsonValue = client
         .post(format!("{site_url}/api/rl-import"))
         .body(demo_bytes)
@@ -247,6 +247,20 @@ async fn reads_the_maps_of_an_uploaded_rl_file_for_the_browser() {
     assert_eq!(ski_pois, 184);
     let lifts = ski_graph["edges"].as_array().unwrap().iter().filter(|edge| edge["kind"] == "lift").count();
     assert_eq!(lifts, 64, "one-way lifts are kept as they are");
+
+    // The current demo file: three maps, each with its photo.
+    let photo_demo: JsonValue = client
+        .post(format!("{site_url}/api/rl-import"))
+        .body(std::fs::read("demo/trailgraph-20261211-1333.rl").expect("demo database with photos"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let photo_demo_maps = photo_demo["maps"].as_array().unwrap();
+    assert_eq!(photo_demo_maps.len(), 3, "{}", photo_demo["skipped"]);
+    assert!(photo_demo_maps.iter().all(|map| map["photo"]["base64"].as_str().is_some_and(|encoded| encoded.len() > 1000)));
 
     let refused = client
         .post(format!("{site_url}/api/rl-import"))

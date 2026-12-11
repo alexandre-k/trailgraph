@@ -810,7 +810,7 @@ async fn temporary_destination_route_leaves_the_stored_map_untouched() {
 async fn an_uploaded_rl_file_merges_its_maps_once() {
     let (base_url, _guard) = spawn_test_server().await;
     let client = trailgraph::http_client::default_client().expect("HTTP client");
-    let database_bytes = fs::read("demo/trailgraph-20261211-0902.rl").expect("demo database");
+    let database_bytes = fs::read("tests/fixtures/trailgraph-20261211-0902.rl").expect("demo database");
 
     let first = client
         .post(format!("{base_url}/api/database/import"))
@@ -880,7 +880,7 @@ async fn an_exported_rl_file_carries_the_map_photos_to_another_server() {
 
     // Source server: the demo park map, given a photo through a share bundle.
     let (source_url, _source_guard) = spawn_test_server().await;
-    let demo_bytes = fs::read("demo/trailgraph-20261210-2143.rl").expect("demo database");
+    let demo_bytes = fs::read("tests/fixtures/trailgraph-20261210-2143.rl").expect("demo database");
     let demo_import = client.post(format!("{source_url}/api/database/import")).body(demo_bytes).send().await.unwrap();
     assert_eq!(demo_import.status(), 200);
     let mut bundle: JsonValue = client

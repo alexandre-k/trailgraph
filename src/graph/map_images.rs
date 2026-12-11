@@ -100,6 +100,24 @@ pub fn read_map_images(database: &Database) -> GraphResult<HashMap<(String, Stri
     Ok(images)
 }
 
+/// `(mime, base64 text)` of one photo of `map_id` (`role`), as stored, without decoding it: the
+/// browser-site import hands it on as is, so a large photo is never held twice.
+pub fn read_map_image_base64(connection: &mut relate::Connection, map_id: &str, role: &str) -> GraphResult<Option<(String, String)>> {
+    let mut params = BTreeMap::new();
+    params.insert("image_of".into(), str_param(map_id));
+    params.insert("role".into(), str_param(role));
+    let rows = query_to_row_maps(
+        connection,
+        "MATCH (image:MapImage {image_of: $image_of, role: $role}) RETURN image.mime AS mime, image.data_base64 AS data_base64",
+        &params,
+    )?;
+    Ok(rows.first().and_then(|row| {
+        let encoded = row_string(row, "data_base64").filter(|encoded| !encoded.trim().is_empty())?;
+        let mime = row_string(row, "mime").filter(|mime| mime.starts_with("image/")).unwrap_or_else(|| "image/jpeg".to_string());
+        Some((mime, encoded))
+    }))
+}
+
 /// `(map id, image_path, original_image_path)` of every `:MapRecord`, paths relative to `$DATA_DIR`.
 pub fn map_image_paths(database: &Database) -> GraphResult<Vec<(String, Option<String>, Option<String>)>> {
     let mut connection = database.connect().map_err(to_error_string)?;
