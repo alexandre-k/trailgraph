@@ -34,6 +34,8 @@ const MAP_RECORD_LABEL: &str = "MapRecord";
 
 /// One exported map before its image is attached.
 pub struct MapExport {
+    /// `:MapRecord` id of the exported map in the database it was read from.
+    pub map_id: String,
     /// Bundle entry: `map`, `nodes`, `relationships`, `counts`.
     pub entry: JsonValue,
     /// Stored image path relative to `$DATA_DIR`, if the map has one.
@@ -235,7 +237,7 @@ pub fn export_map_bundle_entry(database: &Database, map_id: &str) -> GraphResult
         "nodes": nodes,
         "relationships": relationships,
     });
-    Ok(Some(MapExport { entry, image_path, original_image_path }))
+    Ok(Some(MapExport { map_id: map_id.to_string(), entry, image_path, original_image_path }))
 }
 
 /// Cypher property map literal `{key: $prefix0, …}` and its parameters. Keys that are not

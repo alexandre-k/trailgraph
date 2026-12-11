@@ -12,14 +12,18 @@
 //!   every map into the plain graph the page keeps in IndexedDB, the inverse of
 //!   `browser_export::browser_map_to_merged`, so a `.rl` downloaded from the site comes back
 //!   unchanged.
+//!
+//! Both also return the photos the file carries (`:MapImage`, see `map_images`).
 
 use super::browser_export::BROWSER_GRAPH_FORMAT_VERSION;
 use super::database_export::{path_text, unique_scratch_suffix, ScratchFiles};
+use super::map_images::{read_map_images, MapImage, MAP_IMAGE_ROLE_ORIGINAL, MAP_IMAGE_ROLE_PHOTO};
 use super::share::{export_map_bundle_entry, MapExport};
 use super::types_and_helpers::{
     decode_midpoint_list, haversine, query_to_row_maps, row_bool, row_f64, row_i64, row_string, str_param,
     to_error_string, AffineTransform, GraphResult,
 };
+use base64::Engine;
 use relate::{Connection, Database};
 use serde_json::{json, Value as JsonValue};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -56,15 +60,27 @@ fn map_record_ids(connection: &mut Connection) -> GraphResult<Vec<String>> {
     Ok(rows.iter().filter_map(|row| row_string(row, "id")).filter(|id| !id.trim().is_empty()).collect())
 }
 
-/// One share-bundle entry per map of `database` (see `export_map_bundle_entry`), oldest first.
-pub fn read_database_map_exports(database: &Database) -> GraphResult<Vec<MapExport>> {
+/// One map of an uploaded `.rl` file for the server: its share-bundle entry and the photos the
+/// file carries for it (`:MapImage`), if any.
+pub struct DatabaseMapExport {
+    pub export: MapExport,
+    pub photo: Option<MapImage>,
+    pub original_photo: Option<MapImage>,
+}
+
+/// One share-bundle entry per map of `database` (see `export_map_bundle_entry`), oldest first,
+/// with the photos stored in the file.
+pub fn read_database_map_exports(database: &Database) -> GraphResult<Vec<DatabaseMapExport>> {
     let mut connection = database.connect().map_err(to_error_string)?;
     let map_ids = map_record_ids(&mut connection)?;
     drop(connection);
+    let mut images = read_map_images(database)?;
     let mut exports = Vec::new();
     for map_id in map_ids {
         if let Some(export) = export_map_bundle_entry(database, &map_id)? {
-            exports.push(export);
+            let photo = images.remove(&(map_id.clone(), MAP_IMAGE_ROLE_PHOTO.to_string()));
+            let original_photo = images.remove(&(map_id.clone(), MAP_IMAGE_ROLE_ORIGINAL.to_string()));
+            exports.push(DatabaseMapExport { export, photo, original_photo });
         }
     }
     Ok(exports)
@@ -98,13 +114,23 @@ fn browser_node_id(stored_id: &str, source_map_id: &str) -> String {
 
 /// Every map of `database` as a browser-site map: `{ id, name, map_type, vlm_status,
 /// created_at_ms, image_width, image_height, anchor1_px, anchor1_gps, anchor2_px, anchor2_gps,
-/// graph }`, with `graph` in the plain form of `serializeStandaloneGraph`.
+/// graph, photo }`, with `graph` in the plain form of `serializeStandaloneGraph` and `photo`
+/// (`{ mime, base64 }`) only when the file carries the map's photo.
 pub fn database_maps_to_browser_maps(database: &Database) -> GraphResult<BrowserMapsImport> {
     let mut connection = database.connect().map_err(to_error_string)?;
     let mut import = BrowserMapsImport { maps: Vec::new(), skipped: Vec::new() };
+    let mut images = read_map_images(database)?;
     for map_id in map_record_ids(&mut connection)? {
         match browser_map_from_database(&mut connection, &map_id) {
-            Ok(browser_map) => import.maps.push(browser_map),
+            Ok(mut browser_map) => {
+                if let Some(photo) = images.remove(&(map_id.clone(), MAP_IMAGE_ROLE_PHOTO.to_string())) {
+                    browser_map["photo"] = json!({
+                        "mime": photo.mime,
+                        "base64": base64::engine::general_purpose::STANDARD.encode(&photo.bytes),
+                    });
+                }
+                import.maps.push(browser_map);
+            }
             Err(reason) => import.skipped.push(format!("{map_id}: {reason}")),
         }
     }
@@ -421,6 +447,35 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_photo_comes_back_with_its_map() {
+        let scratch_dir = unique_test_dir("rl-import-photo");
+        let photo_bytes: Vec<u8> = (0..200_000u32).map(|index| (index % 251) as u8).collect();
+        let mut with_photo = sample_browser_map("local-one");
+        with_photo.photo = Some(crate::graph::browser_export::BrowserPhoto {
+            mime: "image/webp".into(),
+            base64: base64::engine::general_purpose::STANDARD.encode(&photo_bytes),
+        });
+        let database = database_from_browser_maps(&[with_photo, sample_browser_map("local-two")], &scratch_dir);
+
+        let import = database_maps_to_browser_maps(&database).unwrap();
+        let photo_of = |id: &str| import.maps.iter().find(|browser_map| browser_map["id"] == id).unwrap()["photo"].clone();
+        let photo = photo_of("local-one");
+        assert_eq!(photo["mime"], "image/webp");
+        let decoded = base64::engine::general_purpose::STANDARD.decode(photo["base64"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded, photo_bytes);
+        assert!(photo_of("local-two").is_null(), "a map without a photo gets none");
+
+        // The server's import sees the same photo, and no :MapImage inside a map's entry.
+        let exports = read_database_map_exports(&database).unwrap();
+        let first = exports.iter().find(|map_export| map_export.export.map_id == "local-one").unwrap();
+        assert_eq!(first.photo.as_ref().map(|photo| photo.bytes.clone()), Some(photo_bytes));
+        assert!(first.original_photo.is_none());
+        assert!(!first.export.entry.to_string().contains("MapImage"));
+        drop(database);
+        let _ = std::fs::remove_dir_all(&scratch_dir);
+    }
+
+    #[test]
     fn server_maps_get_a_local_id_and_merge_only_once() {
         let scratch_dir = unique_test_dir("rl-import-merge");
         let database = database_from_browser_maps(&[sample_browser_map("local-one"), sample_browser_map("local-two")], &scratch_dir);
@@ -428,10 +483,10 @@ mod tests {
         assert_eq!(exports.len(), 2);
 
         let live = Database::open(":memory:").unwrap();
-        let first = import_map_bundle_entry(&live, &exports[0].entry, None).unwrap();
+        let first = import_map_bundle_entry(&live, &exports[0].export.entry, None).unwrap();
         assert!(!first.merged_into_existing);
         assert_eq!((first.pois_added, first.junctions_added), (1, 4));
-        let again = import_map_bundle_entry(&live, &exports[0].entry, None).unwrap();
+        let again = import_map_bundle_entry(&live, &exports[0].export.entry, None).unwrap();
         assert!(again.merged_into_existing);
         assert_eq!(again.pois_added + again.junctions_added + again.relationships_added, 0);
 

@@ -19,6 +19,7 @@ import {
   RL_IMPORT_PATH,
   buildBrowserDatabaseExport,
   buildImportedLocalMapRecords,
+  encodePhotoBlob,
   planLocalMapImport,
   listLocalMaps,
   loadAllLocalMaps,
@@ -139,8 +140,9 @@ export function closeActiveLocalMap() {
 }
 
 /**
- * Download every map kept in this browser as one RelateDB file (`trailgraph.rl`). The site
- * builds it from the graphs sent here, in a private temporary directory, and keeps nothing.
+ * Download every map kept in this browser as one RelateDB file (`trailgraph.rl`), photos
+ * included. The site builds it from the maps sent here, in a private temporary directory, and
+ * keeps nothing.
  * Resolves `{ mapCount, byteCount }`; rejects with the reason when there is nothing to export
  * or the site refuses.
  */
@@ -150,7 +152,7 @@ export async function downloadBrowserDatabase() {
   const response = await fetch(RL_EXPORT_PATH, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(buildBrowserDatabaseExport(storedMaps)),
+    body: JSON.stringify(buildBrowserDatabaseExport(storedMaps, await encodeStoredPhotos(storedMaps))),
   });
   if (!response.ok) throw new Error(await describeSiteRefusal("export", response));
   const databaseBlob = await response.blob();
@@ -163,6 +165,28 @@ export async function downloadBrowserDatabase() {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(downloadUrl), 60_000);
   return { mapCount: storedMaps.length, byteCount: databaseBlob.size };
+}
+
+/** Map id → `{ mime, base64 }` of every stored map that has a photo. */
+async function encodeStoredPhotos(storedMaps) {
+  const encodedPhotosById = new Map();
+  for (const { summary, payload } of storedMaps) {
+    if (payload.photo instanceof Blob && payload.photo.size > 0) encodedPhotosById.set(summary.id, await encodePhotoBlob(payload.photo));
+  }
+  return encodedPhotosById;
+}
+
+/**
+ * The open map as `POST /api/rl-cypher` takes it (`buildBrowserDatabaseExport`'s shape, no
+ * photo): its stored pins and size with the graph on screen. Rejects when no stored map is open.
+ */
+export async function buildOpenLocalMapForQuery() {
+  const mapId = appState.activeHistoryId;
+  if (!mapId || !appState.standaloneGraph) throw new Error("Open a map from History to query it");
+  const stored = await loadLocalMap(mapId);
+  if (!stored) throw new Error("The open map is no longer in this browser");
+  const openMap = { summary: stored.summary, payload: { ...stored.payload, graph: serializeStandaloneGraph(appState.standaloneGraph) } };
+  return buildBrowserDatabaseExport([openMap]).maps[0];
 }
 
 /** `"<action> failed (HTTP 422: reason)"` from a refused site reply (`{ error: { message } }`). */
@@ -181,8 +205,9 @@ async function describeSiteRefusal(action, response) {
 /**
  * Add the maps of a `.rl` file (a `File`) to this browser. The site reads it in memory and sends
  * back its maps (`POST /api/rl-import`, nothing is kept); maps already stored here are left as
- * they are, so importing the same file twice adds nothing. Resolves `{ addedIds,
- * alreadyStoredIds, skipped }`; rejects with the reason when the site refuses the file.
+ * they are, so importing the same file twice adds nothing. Photos in the file are stored with
+ * their maps. Resolves `{ addedIds, alreadyStoredIds, skipped, withoutPhotoCount }`; rejects
+ * with the reason when the site refuses the file.
  */
 export async function importBrowserDatabaseFile(file) {
   const response = await fetch(RL_IMPORT_PATH, {
@@ -194,10 +219,13 @@ export async function importBrowserDatabaseFile(file) {
   const reply = await response.json();
   const storedIds = new Set((await listLocalMaps()).map((summary) => summary.id));
   const { toStore, alreadyStoredIds } = planLocalMapImport(reply.maps, storedIds);
+  let withoutPhotoCount = 0;
   for (const browserMap of toStore) {
     const summary = summarizeStandaloneGraph(restoreStandaloneGraph(browserMap.graph));
-    await saveLocalMap(buildImportedLocalMapRecords(browserMap, summary));
+    const records = buildImportedLocalMapRecords(browserMap, summary);
+    if (!records.payload.photo) withoutPhotoCount += 1;
+    await saveLocalMap(records);
   }
   if (toStore.length) requestPersistentStorage();
-  return { addedIds: toStore.map((browserMap) => browserMap.id), alreadyStoredIds, skipped: reply.skipped || [] };
+  return { addedIds: toStore.map((browserMap) => browserMap.id), alreadyStoredIds, skipped: reply.skipped || [], withoutPhotoCount };
 }

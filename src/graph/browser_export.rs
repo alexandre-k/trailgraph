@@ -6,10 +6,14 @@
 //! database in a private scratch directory, writes each map with the same schema as a server
 //! scan (`persist_merged_graph`: `:MapRecord`, `:Junction`, `:POI`, `PATH_TO` / `SKI_RUN` /
 //! `LIFT_TO`, `SNAPPED_TO`, `:NEAR`), returns the file's bytes and deletes the directory.
-//! Nothing is kept and no two visitors ever share a database.
+//! Nothing is kept and no two visitors ever share a database. Each map's photo, when the page
+//! sends one, goes in as a `:MapImage` node (`map_images`).
 
+use super::map_images::{image_mime_from_bytes, write_map_images, MapImage, MAP_IMAGE_ROLE_PHOTO};
 use super::types_and_helpers::{persist_merged_graph, pixel_to_gps, AffineTransform, GraphResult, MapRecord};
+use relate::Database;
 use crate::merge::{MergedEdge, MergedGraph, MergedJunction, MergedPoi};
+use base64::Engine;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,6 +49,26 @@ pub struct BrowserMap {
     pub anchor2_px: [f64; 2],
     pub anchor2_gps: [f64; 2],
     pub graph: BrowserGraph,
+    /// The map's photo, when the page sends it (`photo` in `buildBrowserDatabaseExport`).
+    #[serde(default)]
+    pub photo: Option<BrowserPhoto>,
+}
+
+/// A map photo as the page sends and receives it: its MIME type and standard base64 bytes.
+#[derive(Debug, Deserialize)]
+pub struct BrowserPhoto {
+    #[serde(default)]
+    pub mime: String,
+    pub base64: String,
+}
+
+impl BrowserPhoto {
+    /// The photo's bytes; `Err` when `base64` is not valid base64.
+    pub fn decode(&self) -> GraphResult<Vec<u8>> {
+        base64::engine::general_purpose::STANDARD
+            .decode(self.base64.trim())
+            .map_err(|error| format!("photo is not valid base64: {error}"))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,8 +140,23 @@ fn edge_type_for_kind(kind: &str) -> &'static str {
     }
 }
 
-/// Convert one browser map to the server's map record and merged graph.
+/// Convert one browser map to the server's map record and merged graph, with node and edge
+/// ids scoped to the map (`{map id}-{id}`), as a database of several maps needs.
 pub fn browser_map_to_merged(map: &BrowserMap) -> GraphResult<(MapRecord, MergedGraph)> {
+    browser_map_to_merged_with_ids(map, BrowserIdScope::ScopedToMap)
+}
+
+/// How `browser_map_to_merged_with_ids` names the nodes and edges it writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserIdScope {
+    /// `{map id}-{browser id}`: unique in a database holding several maps.
+    ScopedToMap,
+    /// The browser's own ids, for a database holding this one map only, so query results name
+    /// the same nodes and edges the page draws.
+    AsInBrowser,
+}
+
+pub fn browser_map_to_merged_with_ids(map: &BrowserMap, id_scope: BrowserIdScope) -> GraphResult<(MapRecord, MergedGraph)> {
     if map.graph.version != BROWSER_GRAPH_FORMAT_VERSION {
         return Err(format!("map {}: unsupported graph format {}", map.id, map.graph.version));
     }
@@ -133,7 +172,10 @@ pub fn browser_map_to_merged(map: &BrowserMap) -> GraphResult<(MapRecord, Merged
     .map_err(|error| format!("map {}: {error}", map.id))?;
     let map_id = sanitized_map_id(&map.id);
     // Node ids are global in the server schema: scope every browser id to its map.
-    let scoped = |browser_id: &str| format!("{map_id}-{browser_id}");
+    let scoped = |browser_id: &str| match id_scope {
+        BrowserIdScope::ScopedToMap => format!("{map_id}-{browser_id}"),
+        BrowserIdScope::AsInBrowser => browser_id.to_string(),
+    };
     let pixel_of = |lat: f64, lon: f64| {
         let (pixel_x, pixel_y) = transform.inverse((lat, lon));
         [pixel_x, pixel_y]
@@ -199,7 +241,7 @@ pub fn browser_map_to_merged(map: &BrowserMap) -> GraphResult<(MapRecord, Merged
         }
         let kind = if edge.kind.trim().is_empty() { "walkway".to_string() } else { edge.kind.clone() };
         edges.push(MergedEdge {
-            id: format!("{map_id}-{}", edge.id),
+            id: scoped(&edge.id),
             from_id: scoped(&edge.from),
             to_id: scoped(&edge.to),
             edge_type: edge_type_for_kind(&kind).to_string(),
@@ -245,6 +287,18 @@ pub fn browser_map_to_merged(map: &BrowserMap) -> GraphResult<(MapRecord, Merged
     Ok((record, merged))
 }
 
+/// Indexes on the node ids that `persist_merged_graph` looks up for every relationship it
+/// writes. Without them each lookup scans every node, and a large map takes half a minute.
+pub(super) fn create_node_id_indexes(database: &Database) -> GraphResult<()> {
+    let mut connection = database.connect().map_err(super::types_and_helpers::to_error_string)?;
+    for (index_name, label) in [("junction_id", "Junction"), ("poi_id", "POI")] {
+        connection
+            .query(&format!("CREATE INDEX {index_name} IF NOT EXISTS FOR (node:{label}) ON (node.id)"))
+            .map_err(super::types_and_helpers::to_error_string)?;
+    }
+    Ok(())
+}
+
 /// Removes the private scratch directory however the export ends.
 struct ScratchDirectory(PathBuf);
 
@@ -267,6 +321,16 @@ pub fn build_database_file_from_browser_maps(maps: &[BrowserMap], scratch_root: 
         return Err(format!("the maps are too large (more than {MAX_BROWSER_GRAPH_ELEMENTS} nodes and edges)"));
     }
     let converted: Vec<(MapRecord, MergedGraph)> = maps.iter().map(browser_map_to_merged).collect::<GraphResult<_>>()?;
+    let mut photos = Vec::new();
+    for (map, (record, _)) in maps.iter().zip(&converted) {
+        let Some(photo) = &map.photo else { continue };
+        let bytes = photo.decode().map_err(|error| format!("map {}: {error}", map.id))?;
+        if bytes.is_empty() {
+            continue;
+        }
+        let mime = if photo.mime.starts_with("image/") { photo.mime.clone() } else { image_mime_from_bytes(&bytes).to_string() };
+        photos.push(MapImage { map_id: record.id.clone(), role: MAP_IMAGE_ROLE_PHOTO.into(), mime, bytes });
+    }
 
     let unique_suffix = format!(
         "{}-{}-{}",
@@ -284,6 +348,7 @@ pub fn build_database_file_from_browser_maps(maps: &[BrowserMap], scratch_root: 
         .to_string();
 
     let database = super::types_and_helpers::open(&database_path)?;
+    create_node_id_indexes(&database)?;
     let mut used_ids: HashMap<String, usize> = HashMap::new();
     for (record, mut merged) in converted {
         // Browser map ids are unique per browser; refuse a repeated one rather than mix two maps.
@@ -295,6 +360,7 @@ pub fn build_database_file_from_browser_maps(maps: &[BrowserMap], scratch_root: 
         merged.map_id = record.id.clone();
         persist_merged_graph(&database, &record, &merged)?;
     }
+    write_map_images(&database, &photos)?;
     let bytes = super::database_export::export_database_bundle(&database, &database_file, &work_dir.join("export"))?;
     drop(database);
     Ok(bytes)

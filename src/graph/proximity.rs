@@ -174,10 +174,14 @@ pub(super) fn rebuild_near_links_in_connection(
         link_params.insert("near_kind".into(), str_param(near_kind));
         link_params.insert("radius_m".into(), Value::Float(radius_meters));
         link_params.insert("scn".into(), str_param(map_id));
+        // A labelled start node lets the lookup use a node id index where the database has one.
+        let from_label = if *near_kind == "poi_to_path" { "POI" } else { "Junction" };
         connection
             .query_with_params(
-                "MATCH (a {id: $from_id, scn: $scn}), (b:Junction {id: $to_id, scn: $scn}) \
-                 CREATE (a)-[:NEAR {distance_m: $distance_m, near_kind: $near_kind, radius_m: $radius_m, scn: $scn, map_id: $scn}]->(b)",
+                &format!(
+                    "MATCH (a:{from_label} {{id: $from_id, scn: $scn}}), (b:Junction {{id: $to_id, scn: $scn}}) \
+                     CREATE (a)-[:NEAR {{distance_m: $distance_m, near_kind: $near_kind, radius_m: $radius_m, scn: $scn, map_id: $scn}}]->(b)"
+                ),
                 link_params,
             )
             .map_err(to_error_string)?;

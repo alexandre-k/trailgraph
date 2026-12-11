@@ -174,7 +174,7 @@ To explore the same maps in the app, import a file: **History → Import & Merge
 curl -X POST localhost:3000/api/database/import --data-binary @demo/trailgraph-20261211-0902.rl
 ```
 
-Imports merge into your own maps and never replace them, so importing a file twice adds nothing. A `.rl` file carries no map photos, so imported maps show on the satellite view.
+Imports merge into your own maps and never replace them, so importing a file twice adds nothing. A `.rl` file carries each map's photo, so imported maps open on their photo; a file from an older version has none, and those maps show on the satellite view.
 
 ### Query the park map
 

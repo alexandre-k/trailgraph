@@ -4,8 +4,10 @@
 //! Cypher property keys and JSON wire fields remain stable.
 
 mod browser_export;
+mod browser_query;
 mod database_export;
 mod database_import;
+mod map_images;
 mod osm_store;
 mod path_filter;
 mod poi_snap;
@@ -47,9 +49,15 @@ pub use browser_export::{
     browser_graph_element_count, build_database_file_from_browser_maps, BrowserMap, BROWSER_DATABASE_FILE_NAME,
     MAX_BROWSER_GRAPH_ELEMENTS, MAX_BROWSER_MAPS,
 };
+pub use browser_query::{run_browser_map_cypher, BROWSER_QUERY_READ_ONLY_MESSAGE};
 pub use database_export::export_database_bundle;
 pub use database_import::{
     database_maps_to_browser_maps, open_uploaded_database, read_database_map_exports, BrowserMapsImport,
+    DatabaseMapExport,
+};
+pub use map_images::{
+    add_map_images_to_bundle, image_mime_from_bytes, map_image_paths, read_map_images, MapImage, MAP_IMAGE_ROLE_ORIGINAL,
+    MAP_IMAGE_ROLE_PHOTO,
 };
 pub use path_filter::{canonical_difficulty, PathFilter};
 pub use share::{

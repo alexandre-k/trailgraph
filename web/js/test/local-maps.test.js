@@ -5,7 +5,9 @@ import {
   buildImportedLocalMapRecords,
   buildLocalMapRecords,
   createLocalMapId,
+  decodeEncodedPhoto,
   describeLocalMapImport,
+  encodePhotoBlob,
   planLocalMapImport,
   isLocalMapId,
   localMapToHistoryItem,
@@ -85,7 +87,7 @@ describe("Maps kept in the browser", () => {
 });
 
 describe("trailgraph.rl export request", () => {
-  it("sends graphs, pins and sizes in the server's field names, never photos", () => {
+  it("sends graphs, pins and sizes in the server's field names, and a photo only when given", () => {
     const { summary, payload } = buildLocalMapRecords({
       id: "local-z",
       title: "Gyoda",
@@ -117,6 +119,23 @@ describe("trailgraph.rl export request", () => {
       ],
     });
     assert.ok(!JSON.stringify(request).includes("image/jpeg"));
+
+    const withPhoto = buildBrowserDatabaseExport([{ summary, payload }], new Map([["local-z", { mime: "image/jpeg", base64: "/9j/" }]]));
+    assert.deepEqual(withPhoto.maps[0].photo, { mime: "image/jpeg", base64: "/9j/" });
+  });
+
+  it("encodes a photo to base64 and back, byte for byte", async () => {
+    const photoBytes = new Uint8Array(100_000);
+    for (let index = 0; index < photoBytes.length; index += 1) photoBytes[index] = (index * 7919) % 256;
+    const encoded = await encodePhotoBlob(new Blob([photoBytes], { type: "image/png" }));
+    assert.equal(encoded.mime, "image/png");
+    assert.equal(encoded.base64, Buffer.from(photoBytes).toString("base64"));
+    const decoded = decodeEncodedPhoto(encoded);
+    assert.equal(decoded.type, "image/png");
+    assert.deepEqual(new Uint8Array(await decoded.arrayBuffer()), photoBytes);
+    assert.equal(decodeEncodedPhoto(null), null);
+    assert.equal(decodeEncodedPhoto({ mime: "image/jpeg", base64: "not base64!" }), null);
+    assert.equal(decodeEncodedPhoto({ mime: "text/html", base64: "/9j/" }).type, "image/jpeg");
   });
 });
 
@@ -167,10 +186,21 @@ describe("Importing a .rl file into the browser", () => {
     assert.equal(payload.graph, PLAIN_GRAPH);
   });
 
+  it("stores the photo the file carries", async () => {
+    const withPhoto = { ...importedMap("local-map-1"), photo: { mime: "image/jpeg", base64: Buffer.from([0xff, 0xd8, 0xff]).toString("base64") } };
+    const { payload } = buildImportedLocalMapRecords(withPhoto, SUMMARY);
+    assert.equal(payload.photo.type, "image/jpeg");
+    assert.deepEqual([...new Uint8Array(await payload.photo.arrayBuffer())], [0xff, 0xd8, 0xff]);
+  });
+
   it("describes what the import did", () => {
     assert.equal(
       describeLocalMapImport({ addedIds: ["a", "b"], alreadyStoredIds: ["c"], skipped: [] }),
-      "Imported 2 maps · 1 already in this browser · no photos in a .rl file",
+      "Imported 2 maps · 1 already in this browser",
+    );
+    assert.equal(
+      describeLocalMapImport({ addedIds: ["a", "b"], alreadyStoredIds: [], skipped: [], withoutPhotoCount: 1 }),
+      "Imported 2 maps · 1 without a photo in the file",
     );
     assert.equal(
       describeLocalMapImport({ addedIds: [], alreadyStoredIds: ["c"], skipped: ["map-9: no calibration"] }),

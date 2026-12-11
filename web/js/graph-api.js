@@ -1141,11 +1141,9 @@ export async function executeMapCypher(
     Object.keys(mergedParams).length > 0
       ? { query: queryText, params: mergedParams }
       : { query: queryText };
-  const response = await postJson(
-    "/api/maps/" + encodeURIComponent(targetId) + "/cypher",
-    payload,
-    resolvedTimeout,
-  );
+  const response = isBrowserStorageMode()
+    ? await postOpenLocalMapCypher(payload, resolvedTimeout)
+    : await postJson("/api/maps/" + encodeURIComponent(targetId) + "/cypher", payload, resolvedTimeout);
   if (typeof options.isCurrent === "function" && !options.isCurrent()) {
     return null;
   }
@@ -1206,6 +1204,29 @@ export async function executeMapCypher(
   }
 
   return response.json;
+}
+
+/** Path of the browser-storage site's query endpoint (`src/server/browser_site.rs`). */
+const RL_CYPHER_PATH = "/api/rl-cypher";
+
+/**
+ * Browser-storage site: run a Cypher `payload` (`{ query, params }`) on the open map, which goes
+ * with it (`POST /api/rl-cypher`); resolves like `postJson`, with `{ error }` when no map is open.
+ */
+async function postOpenLocalMapCypher(payload, timeoutMs) {
+  // Imported when needed: local-map-session.js imports this module.
+  const { buildOpenLocalMapForQuery } = await import("./local-map-session.js");
+  let openMap;
+  try {
+    openMap = await buildOpenLocalMapForQuery();
+  } catch (openError) {
+    return { ok: false, status: 400, json: { error: openError.message } };
+  }
+  const response = await postJson(RL_CYPHER_PATH, { ...payload, map: openMap }, timeoutMs);
+  // This site answers `{ error: { message } }`; the Cypher panel shows `error` as text.
+  const siteError = response && response.json && response.json.error;
+  if (siteError && typeof siteError === "object") response.json.error = siteError.message || "Cypher error (" + response.status + ")";
+  return response;
 }
 
 export async function refreshMapPois(mapId, options = {}) {

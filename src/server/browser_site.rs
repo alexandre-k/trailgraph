@@ -12,17 +12,22 @@
 //!   forwarded and is required: the upstream decides who pays. The model is always the
 //!   configured `VLM_MODEL`, so the proxy cannot be used to pick another model.
 //!
-//! - `POST /api/rl-export`: `{ "maps": [...] }` (the visitor's maps, sent by the page) →
-//!   a fresh single-file RelateDB `trailgraph.rl` holding exactly those maps. It is built in
+//! - `POST /api/rl-export`: `{ "maps": [...] }` (the visitor's maps with their photos, sent by
+//!   the page) → a fresh single-file RelateDB `trailgraph.rl` holding exactly those maps. It is built in
 //!   a private temporary directory and deleted once its bytes are sent
 //!   (`graph::build_database_file_from_browser_maps`): each visitor gets their own file and
 //!   the server keeps nothing.
 //! - `POST /api/rl-import`: the raw bytes of a `.rl` file → `{ "maps": [...], "skipped": [...] }`,
-//!   every map in the request shape of `/api/rl-export` (graph, pins, size; no photos), for the
+//!   every map in the request shape of `/api/rl-export` (graph, pins, size, photo), for the
 //!   page to keep in IndexedDB. The upload is loaded into memory and its scratch file deleted at
 //!   once (`graph::open_uploaded_database`, `graph::database_maps_to_browser_maps`).
 //!
-//! Nothing else under `/api/` exists here: no Cypher, no shared map list, no credit top-up.
+//! - `POST /api/rl-cypher`: `{ "map": {...}, "query": "...", "params": {...} }` → the reply of the
+//!   server's `POST /api/maps/{id}/cypher`, from a database built in memory for the request
+//!   from the visitor's open map and dropped after it (`graph::run_browser_map_cypher`). Only
+//!   reading queries run: the map stays as the browser keeps it.
+//!
+//! Nothing else under `/api/` exists here: no shared map list, no credit top-up.
 
 use super::{cors_middleware, serve_static_file};
 use crate::http_client;
@@ -47,14 +52,19 @@ const VLM_PROXY_TIMEOUT: Duration = Duration::from_secs(300);
 const VLM_PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Path the page posts its maps to for a `.rl` download.
 pub const RL_EXPORT_PATH: &str = "/api/rl-export";
-/// Graphs only (no photos): a whole History is a few MB of JSON.
-const RL_EXPORT_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// Graphs and photos (base64): a whole History with its photos. Kept under the 100 MB a
+/// Cloudflare proxy lets through.
+const RL_EXPORT_BODY_LIMIT_BYTES: usize = 96 * 1024 * 1024;
 /// `.rl` files built or read at the same time; more requests wait their turn.
 const RL_EXPORT_CONCURRENCY: usize = 2;
+/// Path the page posts the open map and a Cypher query to.
+pub const RL_CYPHER_PATH: &str = "/api/rl-cypher";
+/// One map's graph and pins (no photo), as JSON.
+const RL_CYPHER_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
 /// Path the page posts a `.rl` file to, to get its maps back as browser maps.
 pub const RL_IMPORT_PATH: &str = "/api/rl-import";
-/// A whole History as a `.rl` file (a few MB), with room for a server's database.
-const RL_IMPORT_BODY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+/// A whole History as a `.rl` file with its photos, with room for a server's database.
+const RL_IMPORT_BODY_LIMIT_BYTES: usize = 96 * 1024 * 1024;
 
 /// Settings of the browser-storage site, from the environment (`BrowserSiteConfig::from_env`).
 #[derive(Clone, Debug)]
@@ -141,6 +151,10 @@ pub fn build_browser_router(config: BrowserSiteConfig) -> Result<Router, String>
             post(rl_export_handler).layer(DefaultBodyLimit::max(RL_EXPORT_BODY_LIMIT_BYTES)),
         )
         .route(
+            RL_CYPHER_PATH,
+            post(rl_cypher_handler).layer(DefaultBodyLimit::max(RL_CYPHER_BODY_LIMIT_BYTES)),
+        )
+        .route(
             RL_IMPORT_PATH,
             post(rl_import_handler).layer(DefaultBodyLimit::max(RL_IMPORT_BODY_LIMIT_BYTES)),
         )
@@ -205,6 +219,44 @@ async fn rl_export_handler(State(state): State<BrowserSiteState>, body: Bytes) -
         Err(join_error) => {
             eprintln!("[rl-export] task failed: {join_error}");
             error_response(StatusCode::INTERNAL_SERVER_ERROR, "building the database failed")
+        }
+    }
+}
+
+/// Request of `POST /api/rl-cypher`: the open map (`buildBrowserDatabaseExport`'s shape) and the query.
+#[derive(serde::Deserialize)]
+struct RlCypherRequest {
+    map: crate::graph::BrowserMap,
+    query: String,
+    #[serde(default)]
+    params: Option<JsonValue>,
+}
+
+/// Run a read-only Cypher query on the visitor's open map, in a database that lives only for
+/// this request (`graph::run_browser_map_cypher`). The reply is the one of the server's
+/// `POST /api/maps/{id}/cypher`.
+async fn rl_cypher_handler(State(state): State<BrowserSiteState>, body: Bytes) -> Response {
+    let request: RlCypherRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, format!("query request is not valid: {error}")),
+    };
+    let Ok(_slot) = state.rl_export_slots.acquire().await else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "queries are shutting down");
+    };
+    let query_result = tokio::task::spawn_blocking(move || {
+        crate::graph::run_browser_map_cypher(&request.map, &request.query, request.params)
+    })
+    .await;
+    match query_result {
+        Ok(Ok(reply)) => Response::builder()
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(reply.to_string()))
+            .unwrap(),
+        Ok(Err(message)) => error_response(StatusCode::BAD_REQUEST, message),
+        Err(join_error) => {
+            eprintln!("[rl-cypher] task failed: {join_error}");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "running the query failed")
         }
     }
 }

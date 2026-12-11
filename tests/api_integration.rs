@@ -868,3 +868,54 @@ async fn an_uploaded_rl_file_merges_its_maps_once() {
     let refused: JsonValue = refused.json().await.unwrap();
     assert!(refused["error"].as_str().unwrap().starts_with("not a RelateDB .rl file"), "{refused}");
 }
+
+/// A `.rl` file from `GET /api/database/export` carries each map's photo, so another server that
+/// imports it shows the map on the same photo, byte for byte.
+#[tokio::test]
+async fn an_exported_rl_file_carries_the_map_photos_to_another_server() {
+    use base64::Engine as _;
+    let client = trailgraph::http_client::default_client().expect("HTTP client");
+    let photo_bytes = fs::read("maps/park.jpg").expect("sample photo");
+    let photo_base64 = base64::engine::general_purpose::STANDARD.encode(&photo_bytes);
+
+    // Source server: the demo park map, given a photo through a share bundle.
+    let (source_url, _source_guard) = spawn_test_server().await;
+    let demo_bytes = fs::read("demo/trailgraph-20261210-2143.rl").expect("demo database");
+    let demo_import = client.post(format!("{source_url}/api/database/import")).body(demo_bytes).send().await.unwrap();
+    assert_eq!(demo_import.status(), 200);
+    let mut bundle: JsonValue = client
+        .get(format!("{source_url}/api/maps/map-1796904194-2/export"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    bundle["maps"][0]["image"] = json!({ "mime": "image/jpeg", "base64": photo_base64 });
+    let (photo_server_url, _photo_server_guard) = spawn_test_server().await;
+    let bundle_import = client.post(format!("{photo_server_url}/api/maps/import")).json(&bundle).send().await.unwrap();
+    assert_eq!(bundle_import.status(), 200);
+    let stored_photo = client.get(format!("{photo_server_url}/api/maps/map-1796904194-2/image")).send().await.unwrap();
+    assert_eq!(stored_photo.bytes().await.unwrap().to_vec(), photo_bytes);
+
+    let exported = client.get(format!("{photo_server_url}/api/database/export")).send().await.unwrap();
+    assert_eq!(exported.status(), 200);
+    let exported_bytes = exported.bytes().await.unwrap().to_vec();
+
+    // Target server: a fresh one, which has never seen the photo.
+    let (target_url, _target_guard) = spawn_test_server().await;
+    let imported: JsonValue = client
+        .post(format!("{target_url}/api/database/import"))
+        .body(exported_bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(imported["totals"]["maps_added"], 1, "{imported}");
+    assert!(imported["notes"].as_array().unwrap().is_empty(), "every map has its photo: {imported}");
+    let target_photo = client.get(format!("{target_url}/api/maps/map-1796904194-2/image")).send().await.unwrap();
+    assert_eq!(target_photo.status(), 200);
+    assert_eq!(target_photo.bytes().await.unwrap().to_vec(), photo_bytes);
+}
