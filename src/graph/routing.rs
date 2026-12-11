@@ -558,7 +558,7 @@ fn route_to_destination(
     let escaped_scenario = scenario.replace('\'', "\\'");
 
     let nodes_query = format!(
-        "MATCH (n) WHERE n.scn = '{escaped_scenario}' AND NOT n:MapRecord RETURN n.id AS id, n.name AS name, n.name_en AS name_en, n.kind AS kind, n.category AS category, n.lat AS lat, n.lon AS lon, n.goal AS goal, n.hidden AS hidden, labels(n)[0] AS label"
+        "MATCH (n) WHERE n.scn = '{escaped_scenario}' AND NOT n:MapRecord RETURN n.id AS id, n.name AS name, n.name_en AS name_en, n.kind AS kind, n.category AS category, n.lat AS lat, n.lon AS lon, n.goal AS goal, n.hidden AS hidden, n.source AS source, labels(n)[0] AS label"
     );
     let node_rows = query_rows(&mut connection, &nodes_query)?;
     let mut all_nodes = Vec::with_capacity(node_rows.len());
@@ -573,6 +573,8 @@ fn route_to_destination(
         let is_goal = row_bool(&row, "goal").unwrap_or(false);
         let label = row_string(&row, "label").unwrap_or_else(|| "Waypoint".into());
         let is_hidden = row_bool(&row, "hidden").unwrap_or(label == "Junction");
+        // `osm` for places merged in from OpenStreetMap: the client's Map view leaves them out.
+        let node_source = row_string(&row, "source");
         all_nodes.push(json!({
             "id": id,
             "name": name,
@@ -584,6 +586,7 @@ fn route_to_destination(
             "goal": is_goal,
             "hidden": is_hidden,
             "label": label,
+            "source": node_source,
         }));
     }
 

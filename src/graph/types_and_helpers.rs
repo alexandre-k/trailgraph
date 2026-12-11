@@ -1214,6 +1214,24 @@ pub fn load_original_image(database: &Database, map_id: &str) -> GraphResult<Opt
     Ok(rows.first().and_then(original_image_from_row))
 }
 
+/// The georeferencing model of a map rectified from an oblique photo (stored with its original
+/// photo), or `None` for a map placed from two pins or one whose stored model does not load.
+pub fn load_map_rectification(database: &Database, map_id: &str) -> GraphResult<Option<crate::rectify::Rectification>> {
+    let Some(original) = load_original_image(database, map_id)? else {
+        return Ok(None);
+    };
+    let rectification = serde_json::from_str::<crate::rectify::RectificationModel>(&original.model_json)
+        .map_err(|error| error.to_string())
+        .and_then(|model| crate::rectify::Rectification::from_model(&model));
+    match rectification {
+        Ok(rectification) => Ok(Some(rectification)),
+        Err(error) => {
+            eprintln!("[graph] {map_id}: stored rectification unusable ({error})");
+            Ok(None)
+        }
+    }
+}
+
 pub fn get_map_image_path(database: &Database, map_id: &str) -> GraphResult<Option<String>> {
     let mut connection = database.connect().map_err(to_error_string)?;
     let mut params = BTreeMap::new();

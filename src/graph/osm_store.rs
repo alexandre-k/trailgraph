@@ -736,10 +736,12 @@ pub fn merge_osm_pois_into_map(
             source: poi.source,
         })
         .collect();
+    let rectification = super::types_and_helpers::load_map_rectification(database, &map_record.id)?;
     let footprint = MapFootprint {
         transform: &map_record.transform,
         width: map_record.image_width.max(1) as f64,
         height: map_record.image_height.max(1) as f64,
+        rectification: rectification.as_ref(),
     };
     let import = plan_osm_poi_import(&map_record.id, &existing, seed, &footprint, tolerance_m);
     if !import.name_fills.is_empty() {
