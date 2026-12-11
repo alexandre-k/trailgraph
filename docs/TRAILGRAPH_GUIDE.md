@@ -192,6 +192,10 @@ Between the callouts the main text keeps one level: precise, with formulas where
 
 Ten **war stories** recount bugs that shaped the design: the pinch-zoom drift (§9.4), tile seams under rotation (§9.5), `<think>` blocks inside JSON (§16.5), the two-minute Cypher query freeze (§17.3), why nested maps broke RelateDB 1.5 (§17.4), the `UNWIND` full-scan cliff (§17.5), the ghost file lock (§17.6), the missing Japanese POIs (§20.1), the offline Android phone (§22.3), and the 330-second scan (§22.4).
 
+::: {.concept}
+**Try It Live in Julia (`notebooks/`):** Every mathematical model, computer-vision filter, RelateDB Cypher pattern, and GNSS uncertainty circle in Parts II–VI has an interactive companion [Pluto.jl](https://plutojl.org/) notebook (`notebooks/01_geometry_and_rectification.jl` through `notebooks/04_gnss_and_uncertainty.jl`) running on real repository maps (`maps/`) and a safe read-only `/tmp/` copy of `demo/trailgraph-20261211-1333.rl`. Launch the whole lab with `julia --project=notebooks -e 'using Pluto; Pluto.run()'` (see Appendix A.6 and `notebooks/README.md`).
+:::
+
 ### Conventions
 
 | Symbol | Meaning |
@@ -1563,6 +1567,11 @@ export function computeImageLayerMatrix(
   *Why it matters in TrailGraph:* Lets the browser's GPU draw the signboard at 60 FPS inside `rotatePane` with zero drift (`≤ 0.83 px`) at every bearing.
 :::
 
+::: {.concept}
+**Try It Live in Julia — `notebooks/01_geometry_and_rectification.jl` (Part II Lab):**
+Want to feel the seesaw lever $M(t)$ blow up when two pins sit too close, compare all four rungs of the transform ladder on the real 13-pin Togakushi ski panorama (`maps/togakushi_ski.png`) with live 2D Newton inversion steps and $\det J_f(\mathbf{p})$ fold-over heatmaps, measure flat $\gamma = \cos\bar\phi$ against ellipsoidal $\cos\bar\phi\cdot(N/M)$ and Vincenty geodesics, or twist a signboard with two fingertips via $q = (f'_2 - f'_1)/(f_2 - f_1)$? Open `notebooks/01_geometry_and_rectification.jl` in Pluto (`julia --project=notebooks -e 'using Pluto; Pluto.run()'`)!
+:::
+
 \newpage
 
 # Part III. Seeing: computer vision
@@ -2551,6 +2560,11 @@ What is *not* there is a `<think>` stripper: if a model ignores `effort: none` a
   *Why it matters in TrailGraph:* Real-world LLM integration is 90% defensive engineering!
 :::
 
+::: {.concept}
+**Try It Live in Julia — `notebooks/02_computer_vision_pipeline.jl` (Part III Lab):**
+Run TrailGraph's vision stages interactively on real map crops (`maps/tokyo.jpg`, `maps/park.jpg`, `maps/ski.jpg`): test sRGB vs. CIE $L^*a^*b^*$ shadow invariance and the $t_0 = (6/29)^3$ transfer ramp, sweep Otsu's between-class variance on local $\Delta E$, slide $k$ in the Tokyo White-Road Rule ($W = L^* - k C^*$), step through the 6-scale Hessian ridge pyramid ($\sigma \in \{1.2, 2.0, 3.2, 5.0, 8.0, 12.0\}$) with 3-pass box blurs, CFAR, and orientation coherence, and compare Chamfer 3-4 vs. exact Euclidean EDT, Zhang–Suen vs. priority thinning, RDP ($\epsilon$), and Dijkstra + Kruskal gap bridging!
+:::
+
 \newpage
 
 # Part IV. Graphs and routing
@@ -2949,21 +2963,31 @@ SET r.groomed = true
 
 ::: {.solution}
 **Step-by-Step Solution:**
+
 1. Without a relationship index on `r.id`, `UNWIND` drives `Expand` $1\,500$ separate times over all $2\,170$ `:SKI_RUN` relationships:
    $$1\,500 \times 2\,170 = \mathbf{3\,255\,000\text{ edge inspections}}!$$
+
 2. Rewrite with `WHERE r.id IN $ids`:
+
    ```sql
    MATCH ()-[r:SKI_RUN {map_id: $map_id}]->()
    WHERE r.id IN $ids
    SET r.groomed = true
    ```
+
    Now RelateDB scans the $2\,170$ `:SKI_RUN` edges **exactly once**—a **$1\,500\times$ reduction** in relationship scans!
    *Why it matters in TrailGraph:* Turning an inner scan inside `UNWIND` into a single `WHERE ... IN $ids` pass is the single biggest RelateDB write optimization in the entire codebase (`src/graph/osm_store.rs`).
 :::
 
 ### 17.3 War story: the two-minute query freeze (`[*1..30]` without `shortestPath`)
 
-Early in TrailGraph's Cypher drawer, the `Shortest Path` preset tried to find routes between pairs of POIs using a plain variable-length pattern: `MATCH p = (a)-[:SNAPPED_TO|SKI_RUN|LIFT_TO|PATH_TO*1..30]-(b)`. On a toy 6-node test map it answered instantly. The moment we ran it on a real scanned map with real loops (like Gyoda park's 254 junctions or Niseko's 1,597 junctions in `demo/trailgraph-20261211-1333.rl`), the query engine **froze past two full minutes**—CPU pegged at 100%, zero rows returning!
+Early in TrailGraph's Cypher drawer, the `Shortest Path` preset tried to find routes between pairs of POIs using a plain variable-length pattern:
+
+```sql
+MATCH p = (a)-[:SNAPPED_TO|SKI_RUN|LIFT_TO|PATH_TO*1..30]-(b)
+```
+
+On a toy 6-node test map it answered instantly. The moment we ran it on a real scanned map with real loops (like Gyoda park's 254 junctions or Niseko's 1,597 junctions in `demo/trailgraph-20261211-1333.rl`), the query engine **froze past two full minutes**—CPU pegged at 100%, zero rows returning!
 
 The culprit was the exact $O(b^d)$ trail explosion we just derived: even from one single entrance (`北入口` on Gyoda park), enumerating `[*1..9]` already generates **3,946 trails in 825 ms**, tripling with every additional hop. Wrapping the pattern in `shortestPath(...)` cut the preset from a multi-minute hang to **18.9 ms** for all 60 POIs.
 
@@ -3072,6 +3096,7 @@ Every exercise below uses the real 3-map dataset in `demo/trailgraph-20261211-13
 - **Level 3 (Deep Dive):**
   1. **Two-stage `:NEAR` island diagnostic (runs in `21.83 ms` on `demo/trailgraph-20261211-1333.rl`!):**
      The trick is **pruning BEFORE `shortestPath`**: first filter `:NEAR` to tight gaps ($\le 60\text{ m}$), reject pairs already joined within 4 hops using `NOT EXISTS`, and cap to the top 12 candidates with `WITH ... ORDER BY ... LIMIT 12` before running `OPTIONAL MATCH shortestPath`:
+
      ```sql
      MATCH (dead:Junction {map_id: $map_id})
            -[near:NEAR {near_kind: 'dead_end_to_path'}]->(target:Junction {map_id: $map_id})
@@ -3084,7 +3109,9 @@ Every exercise below uses the real 3-map dataset in `demo/trailgraph-20261211-13
             CASE WHEN walk IS NULL THEN 'ISLAND (>30 hops / disconnected)'
                  ELSE toString(length(walk)) + ' hops' END AS reachability
      ```
+
      **Exact live output on Gyoda park (`map-1796959911-2`, 12 rows, `21.83 ms`):** immediately exposes **three genuine disconnected islands** sitting just 25.9–30.7 m from the main network:
+
      ```json
      {"dead_end": "map-1796959911-2-osm-j36", "nearby": "osm-j13",
       "gap_m": 25.9, "reachability": "ISLAND (>30 hops / disconnected)"}
@@ -3095,7 +3122,9 @@ Every exercise below uses the real 3-map dataset in `demo/trailgraph-20261211-13
      {"dead_end": "map-1796959911-2-osm-j68", "nearby": "j_15",
       "gap_m": 30.7, "reachability": "ISLAND (>30 hops / disconnected)"}
      ```
+
   2. **Unsnapped POI & snap-distance audit (runs in `2.69 ms` on Gyoda park):**
+
      ```sql
      MATCH (p:POI {map_id: $map_id})
      OPTIONAL MATCH (p)-[s:SNAPPED_TO]->(:Junction)
@@ -3105,6 +3134,7 @@ Every exercise below uses the real 3-map dataset in `demo/trailgraph-20261211-13
      ORDER BY snap_count ASC, nearest_path_m DESC
      LIMIT 5
      ```
+
      **Exact live output:** every one of Gyoda park's 61 POIs has `snap_count: 1` (0 unsnapped!), and the farthest snapped POI from a path node is `船橋市立行田中学校` at `85.0 m` (followed by `税務大学校　東京研修所` at `74.0 m`).
   *Why it matters in TrailGraph:* Pre-materialized `:NEAR` links let you audit CV gap-bridging quality and POI snap health in ~20 ms using pure Cypher—without touching a single line of Rust!
 :::
@@ -3572,6 +3602,11 @@ Vector layers sit in their own panes inside the rotating pane, bottom to top: th
   *Why it matters in TrailGraph:* Real-world place names are full of apostrophes, full-width Japanese spaces, and missing translations; defensive Cypher generation keeps Smart Search rock-solid on every map.
 :::
 
+::: {.concept}
+**Try It Live in Julia — `notebooks/03_graphs_cypher_and_routing.jl` (Part IV & VI Lab):**
+Experiment directly against a safe `/tmp/` copy of `demo/trailgraph-20261211-1333.rl` (never locking or modifying the original `.rl` file): execute live Cypher queries via `relate` (or a local TrailGraph HTTP server), watch `[*1..d]` explode vs. `shortestPath` and weighted Dijkstra (reproducing the **515.5 m** Funabashi counterexample live!), benchmark `UNWIND` ($O(R\cdot E)$) vs. chunked `WHERE r.id IN $ids` ($O(E + R)$), drag perpendicular POI snaps with $\times 2$ connectors, toggle `coalesce(p.name_en, '')` live on Kleene 3-valued `NULL` queries, and test Chapter 26's OSM coverage vs. Hausdorff distance, `SegmentIndex` grid probes, and Bayes' rule $P(\text{gone} \mid \text{missed})$!
+:::
+
 \newpage
 
 # Part V. GNSS: knowing where you are
@@ -3742,6 +3777,11 @@ The GNSS chip computes a **course over ground** from the Doppler shift of the sa
 - turns the arrow by heading **plus where north is on screen**: $\text{rotation} = \text{heading} + \text{northOnScreen}$ (`puckArrowRotationDegrees`), where north on screen is the map bearing, plus in the Map view the photo's own North offset (§9.6). The puck lives in the non-rotating marker pane, so it must be turned explicitly.
 
 > **The Big Picture.** Your phone knows which way you're *going* only when you're actually going. Stand still and it forgets, so TrailGraph keeps showing the last direction for 20 seconds, then switches back to a dot. The arrow shows where you are heading, not where the phone points: walk backwards and it will cheerfully point behind you.
+
+::: {.concept}
+**Try It Live in Julia — `notebooks/04_gnss_and_uncertainty.jl` (Part V Lab):**
+Throw 1,500 simulated 2D GPS darts to verify why $1\sigma$ holds only **39.35%** while Android's 68% ($1.5096\sigma$) and W3C's 95% ($2.4477\sigma$) circles sit $1.62\times$ apart, place a virtual cliff wall on the skyplot to watch HDOP stretch circular error into an oval, and test TrailGraph's $0.5\text{ m/s}$ speed gate and $20\text{ s}$ `HEADING_HOLD_MILLISECONDS` on a live walk–pause–turn hike!
+:::
 
 \newpage
 
@@ -4147,6 +4187,7 @@ Every number in this guide comes from code that runs. The main checks:
 | the standalone pipeline on the phone matches the server | `web/js/test/standalone-map.test.js`, `scripts/verify-standalone-scan.mjs` |
 | POI keywords, scan jobs, GPS heading, path filters, … | `npm test` (`web/js/test/*.test.js`) |
 | Part IV Cypher counts, `[*1..9]` explosion (3,946 paths / 825 ms vs. `shortestPath` 18.9 ms), hop-vs-metre counterexamples (Funabashi 515.5 m, Niseko 959.2 m, Gyoda 103.1 m), Kleene `NULL` drops (37/61 Gyoda POIs), `:NEAR` island diagnostics (21.8 ms), and `UNWIND` vs. `WHERE IN` write speedup (463× at 1,000 rows) | Verified live with Relate v1.5.0 (`relate query --read-only --mode jsonl --timings` and scratch copy in `/tmp/`) against `demo/trailgraph-20261211-1333.rl`; unit/integration tests in `src/graph/*.rs`, `tests/api_integration.rs`, `tests/browser_site.rs`, and `web/js/test/poi-keywords.test.js` |
+| Interactive Julia notebooks (`notebooks/01_*.jl` – `04_*.jl`) execute cleanly on real repository maps and `/tmp/` RelateDB copy without modifying `demo/trailgraph-20261211-1333.rl` | `GKSwstype=100 julia --project=notebooks notebooks/verify_notebooks.jl` (Pluto DAG topology checks, end-to-end execution, numerical invariants, and SHA-256 immutability check) |
 | every figure | `docs/assets/generate_figures.py` re-implements the mathematics it plots |
 
 Run `cargo test --release` and `npm test`; the browser checks need Firefox and are run with `npm run verify:rotated` and friends.
@@ -4428,3 +4469,27 @@ Every idea inside TrailGraph stands on centuries of human curiosity. Here is eve
 - **Shinji Umeyama (1991)**: closed-form similarity Procrustes estimator (§5).
 - **Richard Hartley (1997)**: isotropic point normalization for DLT homographies (§7.3).
 - **Tony Lindeberg (1998)**: $\sigma^2$ scale-normalized ridge detection (§13.1).
+
+## A.6 Interactive Julia Notebooks (`notebooks/`)
+
+To explore every equation, vision filter, RelateDB Cypher query, and GNSS error circle interactively, the repository ships a self-contained four-notebook [Pluto.jl](https://plutojl.org/) curriculum in `notebooks/` pinned by `notebooks/Project.toml`:
+
+| Notebook | Guide Parts & Chapters | Highlights |
+| :-------------------------------------------- | :--------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| `notebooks/01_geometry_and_rectification.jl` | Part II (§4–§9) | Complex similarity & lever $M(t)$, 4-rung ladder & 2D Newton on `maps/togakushi_ski.png`, WGS84 $N/M$ & pinch-rotate |
+| `notebooks/02_computer_vision_pipeline.jl` | Part III (§10–§16) | CIE $L^*a^*b^*$ ramp, Otsu & Tokyo White-Road Rule on `maps/tokyo.jpg`, 6-scale Hessian + CFAR, EDT, thinning, RDP & Kruskal bridging |
+| `notebooks/03_graphs_cypher_and_routing.jl` | Part IV & VI (§17–§20, §24–§26) | Live RelateDB Cypher sandbox on `/tmp/` copy of `demo/trailgraph-20261211-1333.rl`, $b^d$ explosion, `UNWIND` vs. `WHERE IN`, snapping, Kleene `NULL`, OSM coverage & Bayes |
+| `notebooks/04_gnss_and_uncertainty.jl` | Part V (§21) | 2D Rayleigh dartboard ($1\sigma$/CEP/68%/95%), cliff-occluded HDOP skyplot & ellipse, $0.5\text{ m/s}$ + $20\text{ s}$ heading hold |
+
+Launch the interactive browser UI from the repository root:
+
+```bash
+julia --project=notebooks -e 'using Pkg; Pkg.instantiate()'
+julia --project=notebooks -e 'using Pluto; Pluto.run()'
+```
+
+Or run the headless end-to-end verification test across all four notebooks:
+
+```bash
+GKSwstype=100 julia --project=notebooks notebooks/verify_notebooks.jl
+```
