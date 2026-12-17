@@ -96,12 +96,13 @@ jobs:
       - name: Lint the draft fdroiddata recipe
         run: |
           python3 -m pip install --quiet fdroidserver
+          # fdroiddata's config/ holds the valid categories and anti-features that lint checks against.
           fdroiddata="$RUNNER_TEMP/fdroiddata"
+          git clone --quiet --depth 1 --filter=blob:none --sparse https://gitlab.com/fdroid/fdroiddata.git "$fdroiddata"
+          git -C "$fdroiddata" sparse-checkout set config
           mkdir -p "$fdroiddata/metadata"
           cp fdroid/app.trailgraph.yml "$fdroiddata/metadata/"
           cd "$fdroiddata"
-          printf 'repo_url: https://example.invalid/repo\n' > config.yml
-          chmod 600 config.yml
           fdroid lint app.trailgraph
 
   apk:
