@@ -1,0 +1,18 @@
+<p>Signboard maps at parks, ski resorts, temples and small towns show paths, lifts, runs and facilities that online maps often lack. TrailGraph turns a photo of such a map into a graph you can route over.</p>
+
+<ul>
+<li><b>Transpose a map:</b> photograph the signboard, then place two or more pins where you are standing to fit the photo onto real GPS coordinates.</li>
+<li><b>Paths from the photo:</b> computer vision on the phone traces walkways, roads, trails, ski runs and lifts from the picture.</li>
+<li><b>Routes:</b> get directions from your live GPS position to any point of interest, with step-free and ski difficulty filters.</li>
+<li><b>Cypher queries:</b> every map is stored on the device in one RelateDB graph file that you can query with Cypher, export, import and share (for example with LocalSend).</li>
+<li><b>OpenStreetMap:</b> compare a scanned map with OpenStreetMap, merge its data, and review changes before you upload them.</li>
+<li><b>GNSS details:</b> satellite count, signal strength and accuracy for the current fix.</li>
+</ul>
+
+<p>The TrailGraph server runs inside the app on 127.0.0.1, so maps, history and queries stay on your phone and need no account.</p>
+
+<p><b>Reading labels and points of interest</b> needs a vision-language model behind an OpenAI-compatible chat completions endpoint that you run yourself, such as llama.cpp's llama-server. This build sends those requests to http://127.0.0.1:8080, llama-server's default address, for example llama.cpp running in Termux on the same phone. Without it, paths are still traced on the device.</p>
+
+<p><b>Network services:</b> the satellite base map comes from Esri World Imagery, a proprietary tile service; OpenStreetMap data comes from the Overpass API and api.openstreetmap.org.</p>
+
+<p>TrailGraph's own code is MIT licensed. The app bundles Leaflet (BSD-2-Clause), leaflet-rotate (GPL-3.0), the Inter and JetBrains Mono fonts (OFL-1.1) and Material Symbols (Apache-2.0).</p>

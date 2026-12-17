@@ -7,3 +7,5 @@ trailgraph.rl
 tls/
 # Julia notebook resolved manifest (generated per local Julia version from notebooks/Project.toml)
 notebooks/Manifest.toml
+# Python bytecode (docs/assets figure scripts)
+__pycache__/

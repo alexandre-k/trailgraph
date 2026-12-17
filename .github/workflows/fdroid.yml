@@ -1,0 +1,202 @@
+name: F-Droid build check
+
+# Builds the release APK the way F-Droid's build server does (fdroid/app.trailgraph.yml): npm ci,
+# Capacitor sync, the embedded server with the pinned Rust toolchain and NDK, then Gradle with
+# LAN-address detection off. It then checks what F-Droid checks: no Google Play Services or
+# Firebase code, fdroidserver's scanner on the APK, the recipe's lint, the Fastlane texts, and
+# that web/vendor/ and web/css/tailwind.css match their sources.
+#
+# Run by hand (Actions → F-Droid build check → Run workflow) with "reproducible" ticked, or on a
+# v* tag, it also rebuilds from a second checkout path and compares the two APKs byte for byte.
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "web/**"
+      - "scripts/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "package.json"
+      - "package-lock.json"
+      - "tailwind.config.js"
+      - "fastlane/**"
+      - "fdroid/**"
+      - ".github/workflows/fdroid.yml"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      reproducible:
+        description: Rebuild from a second path and compare the APKs
+        type: boolean
+        default: false
+
+concurrency:
+  group: fdroid-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Same pins as fdroid/app.trailgraph.yml.
+  RUST_TOOLCHAIN: "1.100.1"
+  NDK_VERSION: "28.2.13676358" # r28c
+  TRAILGRAPH_VLM_URL: http://127.0.0.1:8080
+  TRAILGRAPH_ANDROID_ABIS: arm64-v8a
+  TRAILGRAPH_LAN_HOSTS_AUTODETECT: "false"
+  APK_PATH: android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+jobs:
+  sources:
+    name: Bundled web assets and metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: web/vendor/ and web/css/tailwind.css match package.json
+        run: |
+          npm ci --ignore-scripts
+          npm run vendor:web -- --check
+          npm run build:css
+          git diff --exit-code -- web/css/tailwind.css
+
+      - name: Versions agree (build.gradle, package.json, Cargo.toml)
+        run: |
+          version_name="$(sed -n 's/^ *versionName "\(.*\)"/\1/p' android/app/build.gradle)"
+          version_code="$(sed -n 's/^ *versionCode \([0-9]*\)$/\1/p' android/app/build.gradle)"
+          package_version="$(node -p 'require("./package.json").version')"
+          crate_version="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          IFS=. read -r major minor patch <<< "$version_name"
+          expected_code=$((major * 10000 + minor * 100 + patch))
+          echo "versionName $version_name, versionCode $version_code, package.json $package_version, Cargo.toml $crate_version"
+          test "$version_name" = "$package_version"
+          test "$version_name" = "$crate_version"
+          test "$version_code" = "$expected_code"
+          echo "VERSION_CODE=$version_code" >> "$GITHUB_ENV"
+
+      - name: Fastlane texts fit F-Droid's limits
+        run: |
+          metadata=fastlane/metadata/android/en-US
+          check_length() { length=$(tr -d '\n' < "$1" | wc -m); echo "$1: $length / $2"; test "$length" -le "$2"; }
+          check_length "$metadata/title.txt" 50
+          check_length "$metadata/short_description.txt" 80
+          check_length "$metadata/full_description.txt" 4000
+          check_length "$metadata/changelogs/$VERSION_CODE.txt" 500
+          test -s "$metadata/images/icon.png"
+          ls "$metadata/images/phoneScreenshots/"
+
+      - name: Lint the draft fdroiddata recipe
+        run: |
+          python3 -m pip install --quiet fdroidserver
+          fdroiddata="$RUNNER_TEMP/fdroiddata"
+          mkdir -p "$fdroiddata/metadata"
+          cp fdroid/app.trailgraph.yml "$fdroiddata/metadata/"
+          cd "$fdroiddata"
+          printf 'repo_url: https://example.invalid/repo\n' > config.yml
+          chmod 600 config.yml
+          fdroid lint app.trailgraph
+
+  apk:
+    name: Release APK (F-Droid recipe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Rust ${{ env.RUST_TOOLCHAIN }} and the Android NDK
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+          rustup default "$RUST_TOOLCHAIN"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build as F-Droid does
+        run: |
+          npm ci --ignore-scripts
+          npx cap sync android
+          npm run build:apk:fdroid
+          cd android && ./gradlew --no-daemon assembleRelease -PtrailgraphLanHostsAutodetect=false
+          sha256sum "../$APK_PATH"
+
+      - name: No Google Play Services, Firebase or other proprietary libraries
+        run: |
+          unzip -l "$APK_PATH" | grep -q 'lib/arm64-v8a/libtrailgraph_server.so'
+          for package in com/google/android/gms com/google/firebase com/google/android/play com/crashlytics; do
+            if unzip -p "$APK_PATH" 'classes*.dex' | grep -aq "L$package/"; then
+              echo "::error::$package classes found in the APK"
+              exit 1
+            fi
+          done
+          python3 -m pip install --quiet fdroidserver
+          fdroid scanner --exit-code "$APK_PATH"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trailgraph-fdroid-apk
+          path: ${{ env.APK_PATH }}
+          retention-days: 14
+
+  reproducible:
+    name: Rebuild from another path and compare
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.reproducible
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: first-build
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Rust ${{ env.RUST_TOOLCHAIN }} and the Android NDK
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target aarch64-linux-android
+          rustup default "$RUST_TOOLCHAIN"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build twice from different directories
+        run: |
+          cp -a first-build "$RUNNER_TEMP/second-build-elsewhere"
+          for checkout in "$GITHUB_WORKSPACE/first-build" "$RUNNER_TEMP/second-build-elsewhere"; do
+            (cd "$checkout" && npm ci --ignore-scripts && npx cap sync android && npm run build:apk:fdroid \
+              && cd android && ./gradlew --no-daemon assembleRelease -PtrailgraphLanHostsAutodetect=false)
+          done
+
+      - name: Compare the APKs
+        run: |
+          first_apk="$GITHUB_WORKSPACE/first-build/$APK_PATH"
+          second_apk="$RUNNER_TEMP/second-build-elsewhere/$APK_PATH"
+          sha256sum "$first_apk" "$second_apk"
+          if ! cmp -s "$first_apk" "$second_apk"; then
+            mkdir first second
+            unzip -q "$first_apk" -d first
+            unzip -q "$second_apk" -d second
+            diff -rq first second || true
+            echo "::error::The two APKs differ"
+            exit 1
+          fi
