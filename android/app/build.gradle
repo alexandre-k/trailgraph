@@ -105,6 +105,10 @@ def generateLanNetworkSecurityConfig = tasks.register("generateLanNetworkSecurit
         if (!templateText.contains(lanHostsMarker)) {
             throw new GradleException("${lanNetworkSecurityTemplate} lost its ${lanHostsMarker} marker")
         }
+        // A host the template already lists (127.0.0.1, localhost, …) must not appear twice: lint
+        // fails release builds on duplicate domain names.
+        def templateHosts = (templateText =~ /<domain[^>]*>([^<]+)<\/domain>/).collect { match -> match[1].trim().toLowerCase() }
+        lanHosts.removeAll { hostName -> templateHosts.contains(hostName.toLowerCase()) }
         def domainLines = lanHosts.collect { hostName -> "<domain includeSubdomains=\"false\">${hostName}</domain>" }
         def outputFile = lanNetworkSecurityResDir.get().file("xml/network_security_config.xml").asFile
         outputFile.parentFile.mkdirs()
