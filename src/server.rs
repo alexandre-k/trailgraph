@@ -17,8 +17,11 @@
 //! - With `TRAILGRAPH_MODE=browser` none of the above: see `server/browser_site.rs`
 //! - OpenStreetMap merge (`osm-seed`, `osm-diff`, `osm-review`, `export-osc`, `export-osm`,
 //!   `osm-upload` under `/api/maps/{id}/`): see `server/osm_routes.rs`
+//! - Edge Mapper field mapping (records, photos, tracks, GPS-log import, AI review, duplicate
+//!   check, export, OSM upload under `/api/edge/`): see `server/edge_mapper_routes.rs`
 
 pub mod browser_site;
+mod edge_mapper_routes;
 mod osm_routes;
 
 use crate::osm_diff::{clamp_tolerance, DEFAULT_TOLERANCE_METERS};
@@ -120,7 +123,7 @@ impl AppState {
 }
 
 pub fn build_router(app_state: AppState) -> Router {
-    osm_routes::add_osm_routes(Router::new())
+    edge_mapper_routes::add_edge_mapper_routes(osm_routes::add_osm_routes(Router::new()))
         .route("/api/route", get(route_handler))
         .route(
             "/api/maps",
