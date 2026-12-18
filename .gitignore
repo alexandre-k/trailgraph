@@ -3,6 +3,8 @@ node_modules/
 dist/
 # android/ is tracked (native GnssStatus plugin); android/.gitignore excludes builds and synced web assets
 trailgraph.rl
+# Store of `trailgraph --demo` (DATA_DIR default in demo mode)
+demo-data/
 # Local self-signed TLS certificate and private key (HTTPS_PORT)
 tls/
 # Julia notebook resolved manifest (generated per local Julia version from notebooks/Project.toml)
