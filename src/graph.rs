@@ -7,6 +7,7 @@ mod browser_export;
 mod browser_query;
 mod database_export;
 mod database_import;
+mod edge_store;
 mod map_images;
 mod osm_store;
 mod path_filter;
@@ -44,6 +45,10 @@ pub use proximity::{
 pub use osm_store::{
     list_osm_changesets, load_conflation_features, load_merge_review, load_osm_seed, merge_osm_pois_into_map, move_poi_to_survey_position,
     osm_seed_summary, record_osm_upload, save_merge_review, save_reviewed_items, store_osm_seed, stored_osm_tolerance,
+};
+pub use edge_store::{
+    delete_edge_record, delete_edge_trail, list_edge_records, list_edge_trails, load_edge_languages, load_edge_record, load_edge_trail,
+    save_edge_languages, save_edge_record, save_edge_trail,
 };
 pub use browser_export::{
     browser_graph_element_count, build_database_file_from_browser_maps, BrowserMap, BROWSER_DATABASE_FILE_NAME,
