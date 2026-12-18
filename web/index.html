@@ -9,56 +9,9 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <link rel="manifest" href="manifest.json" />
   <meta name="theme-color" content="#172535" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            'slate-deep': '#0F172A',
-            'slate-surface': '#1E293B',
-            'slate-border': '#334155',
-            'ink-primary': '#FFFFFF',
-            'ink-secondary': '#E2E8F0',
-            'ink-muted': '#CBD5E1',
-            'accent-cyan': '#22D3EE',
-            'accent-teal': '#2DD4BF',
-            'accent-blue': '#38BDF8',
-            'route-orange': '#F97316',
-            'gps-emerald': '#10B981',
-            'amber-pin': '#FBBF24',
-            'coral-north': '#FB7185',
-            'coral-muted': '#FCA5A5',
-            'compass-south': '#94A3B8',
-            'sheet-navy': '#161B26',
-            'card-abyss': '#111621',
-            'card-border': '#262F40',
-            'btn-slate': '#252C3A',
-            'danger-red': '#EF4444',
-            'danger-solid': '#DC2626',
-          },
-          fontFamily: {
-            'headline': ['"Inter"', '-apple-system', 'sans-serif'],
-            'body': ['"Inter"', '-apple-system', 'sans-serif'],
-            'label': ['"Inter"', '-apple-system', 'sans-serif'],
-            'mono': ['"JetBrains Mono"', 'monospace'],
-          },
-          fontSize: {
-            'headline-md': ['16px', { lineHeight: '22px', fontWeight: '600' }],
-            'title-md': ['14px', { lineHeight: '20px', fontWeight: '600' }],
-            'body-sm': ['12px', { lineHeight: '16px', fontWeight: '400' }],
-            'label-lg': ['13px', { lineHeight: '18px', fontWeight: '600' }],
-            'label-sm': ['11px', { lineHeight: '14px', fontWeight: '600' }],
-            'mono-sm': ['11px', { lineHeight: '15px', fontWeight: '500' }],
-          },
-        },
-      },
-    };
-  </script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet" />
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet" />
+  <!-- Every library and font is served from web/ (web/vendor/README.md); nothing loads from a CDN. -->
+  <link rel="stylesheet" href="vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="vendor/fonts/fonts.css" />
   <link rel="stylesheet" href="css/ios-glass.css" />
   <style>
     .material-symbols-outlined {
@@ -172,6 +125,9 @@
     }
     .ios-glass option, select.ios-glass option { background: #0F172A; color: #FFFFFF; text-shadow: none; }
   </style>
+  <!-- Last in <head>, where the Tailwind Play CDN used to insert its generated styles: utilities
+       win ties against ios-glass.css and the rules above, as they did before (npm run build:css). -->
+  <link rel="stylesheet" href="css/tailwind.css" />
 </head>
 <body class="bg-slate-deep text-ink-primary font-body antialiased selection:bg-accent-cyan selection:text-slate-deep">
 
@@ -486,6 +442,20 @@
             <p class="font-body text-body-sm text-ink-muted">Nothing reaches OSM until you approve it. A feature missing from the map is only a candidate until you deprecate or delete it.</p>
           </div>
           <div id="osm-review-sections" class="flex flex-col gap-2"></div>
+
+          <div id="osm-similarity-card" class="ios-glass-card p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-label text-label-lg">Similarity with OSM</p>
+              <button id="btn-osm-similarity" type="button" title="Compare the traced trails with OpenStreetMap" class="ios-glass-btn min-h-10 px-3 py-2 font-label text-label-sm">
+                <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">query_stats</span>
+                Check
+              </button>
+            </div>
+            <p id="osm-similarity-summary" class="font-body text-body-sm text-ink-primary"></p>
+            <div id="osm-similarity-detail" class="flex flex-col gap-1 font-mono text-mono-sm ios-metric text-ink-secondary"></div>
+            <div id="osm-similarity-sections" class="flex flex-col gap-2"></div>
+            <p class="font-body text-body-sm text-ink-muted">Trails to check are for a walk on the ground. OSM does not accept lines traced from maps, so nothing here is uploaded.</p>
+          </div>
 
           <div id="osm-review-export" class="ios-glass-card p-3 flex flex-col gap-2">
             <p id="osm-review-approved" class="font-label text-label-lg">0 approved changes</p>
@@ -866,8 +836,8 @@
     </footer>
   </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js"></script>
+  <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="vendor/leaflet-rotate/leaflet-rotate-src.js"></script>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
