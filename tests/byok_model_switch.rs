@@ -1,5 +1,6 @@
 //! Bring your own key: a scan names its own vision model (`vlm_url`, `vlm_model`, `api_key`), and
-//! every VLM request of that scan goes to that URL with that model and key.
+//! every VLM request of that scan goes to that URL with that model and key. Replies are kept in
+//! the server's reply cache, so scanning the same photo with the same model asks nothing again.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -100,11 +101,34 @@ async fn a_scan_uses_the_model_url_and_key_it_names() {
     assert_eq!(reply["vlm_status"], "live", "{reply}");
     assert!(reply["vlm_detail"].as_str().unwrap().contains(&provider_base_url), "{reply}");
 
-    let seen = seen.lock().unwrap().clone();
-    assert!(!seen.is_empty(), "the scan made no VLM request");
-    for request in &seen {
+    let first_scan_requests = seen.lock().unwrap().clone();
+    assert!(!first_scan_requests.is_empty(), "the scan made no VLM request");
+    for request in &first_scan_requests {
         assert_eq!(request.model, "my-org/vision-model");
         assert_eq!(request.authorization, "Bearer byok-test-key");
     }
+
+    // The same photo again: every reply comes from the server's reply cache, no new request.
+    let second_reply: JsonValue = client
+        .post(format!("{server_url}/api/scan-map"))
+        .json(&scan)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(second_reply["vlm_status"], "live", "{second_reply}");
+    assert_eq!(second_reply["landmarks"], reply["landmarks"]);
+    assert_eq!(seen.lock().unwrap().len(), first_scan_requests.len());
+    assert!(data_dir.join("vlm-cache").read_dir().unwrap().count() >= 1);
+
+    // Another model is another question: asked again.
+    let mut other_model_scan = scan.clone();
+    other_model_scan["vlm_model"] = json!("my-org/other-model");
+    client.post(format!("{server_url}/api/scan-map")).json(&other_model_scan).send().await.unwrap();
+    let all_requests = seen.lock().unwrap().clone();
+    assert!(all_requests.len() > first_scan_requests.len());
+    assert!(all_requests[first_scan_requests.len()..].iter().all(|request| request.model == "my-org/other-model"));
     let _ = std::fs::remove_dir_all(&data_dir);
 }

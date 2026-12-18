@@ -22,7 +22,7 @@ use crate::classical::{box_blur, srgb_to_lab};
 use crate::map_region::connected_components;
 use crate::plan::{parse_json_payload, post_vlm_chat, PlanOptions, VlmPoi};
 use base64::Engine;
-use image::{imageops::FilterType, DynamicImage, Rgb, RgbImage};
+use image::{imageops::FilterType, Rgb, RgbImage};
 use serde_json::Value as JsonValue;
 
 /// Rows (label crops) per strip image.
@@ -31,6 +31,9 @@ pub const ROWS_PER_STRIP: usize = 6;
 pub const STRIP_WIDTH: u32 = 896;
 /// Height of one strip row.
 pub const STRIP_ROW_HEIGHT: u32 = 100;
+/// Strips go to the VLM as JPEG at this quality, a fraction of a PNG's size; at 90 the enlarged
+/// label text keeps sharp edges.
+pub const STRIP_JPEG_QUALITY: u8 = 90;
 const ROW_NUMBER_WIDTH: u32 = 100;
 const ROW_NUMBER_SCALE: u32 = 6;
 
@@ -391,7 +394,7 @@ pub async fn read_pictograms(image: &RgbImage, boxes: &[LabelBox], options: &Pla
     for strip in &strips {
         // One word per row: the alignment expects about eight characters.
         let row_character_estimates = vec![8.0; strip.box_indices.len()];
-        let reply = match encode_png_data_url(&strip.image) {
+        let reply = match encode_strip_data_url(&strip.image) {
             Ok(data_url) => post_vlm_chat(&data_url, &build_pictogram_prompt(strip.box_indices.len()), options).await,
             Err(error) => Err(error),
         };
@@ -423,7 +426,7 @@ pub async fn read_ski_badges(image: &RgbImage, boxes: &[LabelBox], options: &Pla
     for strip in &strips {
         let row_character_estimates: Vec<f32> =
             strip.box_indices.iter().map(|&box_index| boxes[box_index].estimated_characters()).collect();
-        let reply = match encode_png_data_url(&strip.image) {
+        let reply = match encode_strip_data_url(&strip.image) {
             Ok(data_url) => post_vlm_chat(&data_url, &build_ski_badge_prompt(strip.box_indices.len()), options).await,
             Err(error) => Err(error),
         };
@@ -575,13 +578,13 @@ fn align_readings_to_rows(
     assignment
 }
 
-fn encode_png_data_url(image: &RgbImage) -> Result<String, String> {
+fn encode_strip_data_url(image: &RgbImage) -> Result<String, String> {
     let mut encoded = std::io::Cursor::new(Vec::new());
-    DynamicImage::ImageRgb8(image.clone())
-        .write_to(&mut encoded, image::ImageFormat::Png)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, STRIP_JPEG_QUALITY)
+        .encode_image(image)
         .map_err(|error| format!("encode label strip: {error}"))?;
     Ok(format!(
-        "data:image/png;base64,{}",
+        "data:image/jpeg;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(encoded.into_inner())
     ))
 }
@@ -637,7 +640,7 @@ pub async fn read_prepared_labels(prepared: &PreparedLabels, options: &PlanOptio
             .iter()
             .map(|&box_index| prepared.boxes[box_index].estimated_characters())
             .collect();
-        let reply = match encode_png_data_url(&strip.image) {
+        let reply = match encode_strip_data_url(&strip.image) {
             Ok(data_url) => post_vlm_chat(&data_url, &build_label_strip_prompt(row_count), options).await,
             Err(error) => Err(error),
         };

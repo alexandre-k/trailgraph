@@ -178,6 +178,10 @@ pub struct PlanOptions {
     pub requested_map_type: Option<String>,
     pub timeout_seconds: Option<u64>,
     pub vlm_stages: VlmStages,
+    /// Where replies are kept and reused (`vlm_cache.rs`); `None` asks the model every time.
+    pub reply_cache_dir: Option<std::path::PathBuf>,
+    /// Ask the model even when a reply is kept, and keep the new one (**Refresh VLM**).
+    pub skip_cached_replies: bool,
 }
 
 impl VlmPlan {
@@ -1079,12 +1083,29 @@ pub(crate) async fn post_vlm_chat(
         .map_err(|error| format!("build HTTP client: {error}"))?;
 
     let body = build_vlm_chat_body(&model, image_data_url, prompt);
+    let body_bytes = serde_json::to_vec(&body).map_err(|error| format!("encode VLM request: {error}"))?;
+    let cache_key = options
+        .reply_cache_dir
+        .as_ref()
+        .map(|_| crate::vlm_cache::reply_cache_key(&endpoint, &body_bytes));
+    if let (Some(directory), Some(key), false) =
+        (options.reply_cache_dir.as_deref(), cache_key.as_deref(), options.skip_cached_replies)
+    {
+        if let Some(cached_reply) = crate::vlm_cache::read_cached_reply(directory, key) {
+            eprintln!("[vlm] cached reply {} for {endpoint} model={model} (no request)", &key[..12]);
+            return Ok(cached_reply);
+        }
+    }
     eprintln!(
-        "[vlm] POST {endpoint} model={model} prompt_chars={}",
-        prompt.chars().count()
+        "[vlm] POST {endpoint} model={model} prompt_chars={} request_kb={}",
+        prompt.chars().count(),
+        body_bytes.len() / 1024
     );
 
-    let mut http_request = client.post(&endpoint).json(&body);
+    let mut http_request = client
+        .post(&endpoint)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body_bytes);
     if !api_key.is_empty() {
         http_request = http_request.bearer_auth(api_key);
     }
@@ -1102,10 +1123,17 @@ pub(crate) async fn post_vlm_chat(
         .json()
         .await
         .map_err(|error| format!("decode VLM HTTP response: {error}"))?;
-    response_json["choices"][0]["message"]["content"]
+    let content = response_json["choices"][0]["message"]["content"]
         .as_str()
         .map(str::to_string)
-        .ok_or_else(|| format!("missing choices[0].message.content in {response_json}"))
+        .ok_or_else(|| format!("missing choices[0].message.content in {response_json}"))?;
+    // Keep only answers that parse as the JSON every prompt asks for.
+    if let (Some(directory), Some(key)) = (options.reply_cache_dir.as_deref(), cache_key.as_deref()) {
+        if parse_json_payload(&content).is_ok() {
+            crate::vlm_cache::store_cached_reply(directory, key, &content);
+        }
+    }
+    Ok(content)
 }
 
 async fn query_openai_compatible_vlm(

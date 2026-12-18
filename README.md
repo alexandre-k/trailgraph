@@ -126,6 +126,11 @@ export VLM_MODEL=<a vision model you pulled>
 
 **Switch models from the app (bring your own key).** Transpose a Map → Step 3 → **Vision model** picks the model for your scans without restarting anything: keep **Built-in model** (the server's `VLM_*` settings above, the app build's model, or the public site's prepaid model), or choose OpenRouter, OpenAI, Ollama, LM Studio, llama.cpp or any other OpenAI-compatible URL, type or **Load models** to pick a model that reads images, and paste your key. Each provider keeps its own URL, model and key in your browser, so switching back is one tap. Scans and **Refresh VLM** then send `vlm_url`, `vlm_model` and `api_key` to the server, which uses them for that request only (they are not stored); scans that run on the device call the chosen model directly. `localhost` in a preset means the machine that runs the scan: the TrailGraph server, or the phone or browser when the scan runs on the device.
 
+**What is sent to the model, and when.** Each map costs as few model calls and bytes as TrailGraph can manage:
+
+- On park signboards only the printed labels go to the model, cut out and stacked six to a strip (JPEG, quality 90). The whole-map image, when it is needed, is cut to the map artwork (title banner, facility table and board left out) and is at most 1280 px on its longer side (`VLM_MAX_IMAGE_SIDE` to change that). With a stand-in model, a scan of `maps/park.jpg` sent 300 KB instead of 494 KB and `maps/ski.jpg` 424 KB instead of 730 KB.
+- Replies are kept in `$DATA_DIR/vlm-cache/` (`VLM_CACHE_DIR` to move it, `VLM_CACHE=off` to switch it off). The same photo read the same way by the same model is answered from there: scanning a map again costs nothing, while a new model or a new prompt asks again. **Refresh VLM** always asks again and keeps the new reply. Scans that run on the device (the app without a server, the public browser site, your own model) keep their replies in the browser the same way.
+
 Other settings: `PORT` (default 3000), `BIND_ADDRESS` (default `0.0.0.0`), `DATA_DIR` (default `.`), `STATIC_DIR` (default `web`), `CORS_ORIGINS`, `OVERPASS_API_URL`.
 
 ### Install and run
@@ -190,7 +195,7 @@ Deployment (Docker, Fly.io, GHCR) is in `DEPLOY.md`, the Android APK in `BUILD_A
 ## Where the data lives
 
 - **Graph store:** `trailgraph.rl` in `$DATA_DIR`. With the default `DATA_DIR=.`, that is `./trailgraph.rl` at the root of this repo, created on first run and ignored by git (`.gitignore`). In the Docker image and on Fly.io it is `/data/trailgraph.rl` on the mounted volume.
-- Next to it in `$DATA_DIR`: `maps/` (the stored map images, `maps/{id}.jpg` or `.png`, referenced from each `:MapRecord`), `credits.txt` (scan credits) and `tls/` (self-signed certificate when `HTTPS_PORT` is set).
+- Next to it in `$DATA_DIR`: `maps/` (the stored map images, `maps/{id}.jpg` or `.png`, referenced from each `:MapRecord`), `credits.txt` (scan credits), `vlm-cache/` (kept VLM replies, see below) and `tls/` (self-signed certificate when `HTTPS_PORT` is set).
 - Code that opens it: `src/server.rs` (`AppState::open_with_dirs`) and `src/graph/types_and_helpers.rs` (`open`).
 
 ## Sample Cypher queries

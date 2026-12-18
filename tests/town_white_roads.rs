@@ -28,6 +28,7 @@ async fn white_town_roads_on_a_board_photo_are_extracted_across_the_map() {
         api_key: None,
         vlm_url_override: None,
         vlm_model_override: None,
+        vlm_reply_cache_dir: None,
         fixture_plan: None,
         snap_threshold_px: None,
         client_image_width: Some(3024.0),

@@ -19,6 +19,73 @@ const COORDINATE_GRID = 1000;
 const MAX_PATHS = 24;
 const MAX_POINTS_PER_PATH = 24;
 export const DIRECT_PATH_KINDS = Object.freeze(["road", "trail", "walkway", "ski_run", "lift", "rail"]);
+/** Longest side of the whole-map image sent to the VLM (`DEFAULT_VLM_IMAGE_MAX_SIDE` on the server). */
+export const DIRECT_VLM_IMAGE_MAX_SIDE = 1280;
+/** JPEG quality of that image. */
+export const DIRECT_VLM_JPEG_QUALITY = 0.85;
+/** Context kept around the map artwork when cropping (share of the longer side), as on the server. */
+const VLM_CROP_MARGIN_FRACTION = 0.02;
+/** Crop only when it removes at least this share of the image. */
+const VLM_CROP_MIN_SAVING = 0.1;
+
+/**
+ * Where to cut the whole-map VLM image from a `imageWidth` × `imageHeight` source (`prepare_vlm_image`
+ * in src/lib.rs): the park region's label bounds (`region` from the on-device analysis, in its own
+ * pixel size) plus a 2 % margin when that leaves out at least 10 % of the image, then scaled down
+ * to `maxSide`. Returns the source rectangle, the output size and `cropUv` (the kept box in UV of
+ * the source) for `uncropDirectPlan`.
+ */
+export function planVlmImageCrop({ imageWidth, imageHeight, region = null, maxSide = DIRECT_VLM_IMAGE_MAX_SIDE }) {
+  let cropUv = [0, 0, 1, 1];
+  if (region && region.labelBounds && region.width > 0 && region.height > 0) {
+    const [minX, minY, maxX, maxY] = region.labelBounds;
+    const longerSide = Math.max(imageWidth, imageHeight);
+    const marginU = (VLM_CROP_MARGIN_FRACTION * longerSide) / imageWidth;
+    const marginV = (VLM_CROP_MARGIN_FRACTION * longerSide) / imageHeight;
+    const candidate = [
+      Math.max(0, minX / region.width - marginU),
+      Math.max(0, minY / region.height - marginV),
+      Math.min(1, maxX / region.width + marginU),
+      Math.min(1, maxY / region.height + marginV),
+    ];
+    const keptShare = (candidate[2] - candidate[0]) * (candidate[3] - candidate[1]);
+    if (candidate[2] > candidate[0] && candidate[3] > candidate[1] && keptShare <= 1 - VLM_CROP_MIN_SAVING) cropUv = candidate;
+  }
+  // Whole pixels, with a hair of tolerance so 0.82 × 1000 stays 820.
+  const sourceX = Math.max(0, Math.floor(cropUv[0] * imageWidth + 1e-6));
+  const sourceY = Math.max(0, Math.floor(cropUv[1] * imageHeight + 1e-6));
+  const sourceWidth = Math.max(1, Math.min(imageWidth, Math.ceil(cropUv[2] * imageWidth - 1e-6)) - sourceX);
+  const sourceHeight = Math.max(1, Math.min(imageHeight, Math.ceil(cropUv[3] * imageHeight - 1e-6)) - sourceY);
+  const scale = Math.min(1, maxSide / Math.max(sourceWidth, sourceHeight));
+  return {
+    sourceX,
+    sourceY,
+    sourceWidth,
+    sourceHeight,
+    outputWidth: Math.max(1, Math.round(sourceWidth * scale)),
+    outputHeight: Math.max(1, Math.round(sourceHeight * scale)),
+    cropUv: [sourceX / imageWidth, sourceY / imageHeight, (sourceX + sourceWidth) / imageWidth, (sourceY + sourceHeight) / imageHeight],
+  };
+}
+
+/** A normalized plan for the cropped image (`normalizeDirectVlmPlan`) → the same plan in UV of the whole image. */
+export function uncropDirectPlan(plan, cropUv) {
+  const [minU, minV, maxU, maxV] = cropUv;
+  const toFullUv = (uv) => [minU + uv[0] * (maxU - minU), minV + uv[1] * (maxV - minV)];
+  const mapBbox = plan.mapBbox
+    ? (() => {
+        const [boxMinU, boxMinV] = toFullUv([plan.mapBbox.minU, plan.mapBbox.minV]);
+        const [boxMaxU, boxMaxV] = toFullUv([plan.mapBbox.maxU, plan.mapBbox.maxV]);
+        return { minU: boxMinU, minV: boxMinV, maxU: boxMaxU, maxV: boxMaxV };
+      })()
+    : null;
+  return {
+    ...plan,
+    pois: plan.pois.map((poi) => ({ ...poi, uv: toFullUv(poi.uv) })),
+    paths: plan.paths.map((path) => ({ ...path, uvPoints: path.uvPoints.map(toFullUv) })),
+    mapBbox,
+  };
+}
 
 /**
  * Prompt for the enabled stages (`{ pois, paths }`); `null` when neither is enabled. Mirrors the

@@ -64,8 +64,6 @@ const MAX_WORKING_DIMENSION = 2048;
 // Longest side of the uploaded photo: the server reads small map labels from it
 // (`LABEL_IMAGE_MAX_SIDE` in src/lib.rs) and runs path extraction on a smaller copy.
 const MAX_UPLOAD_DIMENSION = 2048;
-/** JPEG quality of the photo sent straight to llama-server when no TrailGraph server answers. */
-const STANDALONE_VLM_JPEG_QUALITY = 0.85;
 /**
  * JPEG quality of the on-screen rotated preview. The preview is only looked at and pinned; the
  * scan upload is drawn from `rotatedPhotoCanvas`, so this lossy copy never reaches the server.
@@ -423,11 +421,6 @@ export async function runMapScan() {
       await runStandaloneScan(
         {
           uploadCanvas: canvas,
-          // The VLM resizes the image itself, so it gets a smaller JPEG rather than the PNG upload.
-          imageDataUrl:
-            uploadFormat.mimeType === "image/jpeg"
-              ? scanPayload.image_base64
-              : canvas.toDataURL("image/jpeg", STANDALONE_VLM_JPEG_QUALITY),
           imageWidth: canvas.width,
           imageHeight: canvas.height,
           anchor1Pixel: scanPayload.anchor1_px,
