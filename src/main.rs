@@ -5,7 +5,9 @@
 //! - `BIND_ADDRESS` (default `0.0.0.0`; the Android app's embedded server uses `127.0.0.1`, so
 //!   its RelateDB is reachable only from the app itself)
 //! - `DATA_DIR` (default `.`)
-//! - `VLM_URL` / `VLM_ENDPOINT`, `VLM_MODEL`, `VLM_API_KEY`, `VLM_FIXTURE_PATH`
+//! - `VLM_URL` / `VLM_ENDPOINT` (full URL, `/v1` base or server root; `off` for none), or
+//!   `VLM_PROVIDER` (`openrouter`, `openai`, `ollama`, `lmstudio`, `llamacpp`); `VLM_MODEL`,
+//!   `VLM_API_KEY`, `VLM_FIXTURE_PATH`
 //! - `CORS_ORIGINS` optional comma-separated allowed origins
 //! - `TRAILGRAPH_MODE=browser`: the public web version. Maps are kept in each visitor's browser;
 //!   the server opens no RelateDB and only serves the UI and a VLM proxy to `VLM_URL` that
@@ -24,6 +26,12 @@ use trailgraph::server::{browser_site, build_router, demo, AppState};
 
 #[tokio::main]
 async fn main() {
+    if let Ok(provider) = std::env::var("VLM_PROVIDER") {
+        if !provider.trim().is_empty() && trailgraph::plan::vlm_provider_url(&provider).is_none() {
+            let known: Vec<&str> = trailgraph::plan::VLM_PROVIDER_URLS.iter().map(|(name, _)| *name).collect();
+            eprintln!("VLM_PROVIDER={provider} is not one of {}: ignored", known.join(", "));
+        }
+    }
     let demo_mode = demo::demo_mode_requested(std::env::args(), std::env::var("TRAILGRAPH_DEMO").ok().as_deref());
     let data_dir = std::env::var("DATA_DIR")
         .map(PathBuf::from)
@@ -108,7 +116,7 @@ async fn main() {
 /// in the background (a few minutes the first time), so the page opens at once and the maps
 /// appear in History when they are in.
 fn start_demo(app_state: &AppState) {
-    let vlm_configured = ["VLM_URL", "VLM_ENDPOINT", "VLM_FIXTURE_PATH"]
+    let vlm_configured = ["VLM_URL", "VLM_ENDPOINT", "VLM_PROVIDER", "VLM_FIXTURE_PATH"]
         .iter()
         .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()));
     if vlm_configured {

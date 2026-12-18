@@ -80,7 +80,7 @@ pub struct BrowserSiteConfig {
 }
 
 impl BrowserSiteConfig {
-    /// `STATIC_DIR` (default `web`), `VLM_URL` or `VLM_ENDPOINT`, `VLM_MODEL`
+    /// `STATIC_DIR` (default `web`), `VLM_URL` or `VLM_ENDPOINT` (or `VLM_PROVIDER`), `VLM_MODEL`
     /// (default `crate::plan::DEFAULT_VLM_MODEL`) and `BILLING_PORTAL_URL`.
     pub fn from_env() -> Self {
         let read = |name: &str| {
@@ -91,7 +91,10 @@ impl BrowserSiteConfig {
         };
         Self {
             static_dir: read("STATIC_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("web")),
-            vlm_upstream_url: read("VLM_URL").or_else(|| read("VLM_ENDPOINT")),
+            vlm_upstream_url: read("VLM_URL")
+                .or_else(|| read("VLM_ENDPOINT"))
+                .or_else(|| read("VLM_PROVIDER").and_then(|provider| crate::plan::vlm_provider_url(&provider).map(str::to_string)))
+                .map(|url| crate::plan::normalize_chat_completions_url(&url)),
             vlm_model: read("VLM_MODEL").unwrap_or_else(|| crate::plan::DEFAULT_VLM_MODEL.to_string()),
             billing_portal_url: read("BILLING_PORTAL_URL"),
         }

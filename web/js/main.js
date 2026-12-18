@@ -123,6 +123,7 @@ import {
 } from "./extra-pins.js";
 import { clearStandaloneMap } from "./standalone-transpose.js";
 import { handlePoiPlacementTap, initPoiActions } from "./poi-actions.js";
+import { initVlmModelPicker } from "./vlm-model-picker.js";
 import { initPathActions } from "./path-actions.js";
 import { closeShareSheet, initShareSheet, MAPS_IMPORTED_EVENT, openShareSheet } from "./share-ui.js";
 import { initOsmReview } from "./osm-review.js";
@@ -1622,6 +1623,7 @@ function boot() {
       loadPendingMapDeletions(),
     );
   }
+  initVlmModelPicker();
   renderHistoryList();
   const historyReady = refreshHistoryFromServer();
 

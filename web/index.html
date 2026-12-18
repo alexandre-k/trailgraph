@@ -827,6 +827,22 @@
             </span>
             <span class="ios-switch"><input id="osm-merge-toggle" type="checkbox" role="switch" checked /><span class="ios-switch-track" aria-hidden="true"></span></span>
           </label>
+          <div id="vlm-model-row" class="flex flex-col gap-1.5">
+            <span class="h-px bg-white/15" aria-hidden="true"></span>
+            <label for="vlm-provider-select" class="font-label text-label-lg">Vision model</label>
+            <select id="vlm-provider-select" class="ios-glass-input px-2 py-2 font-label text-label-sm"></select>
+            <div id="vlm-own-fields" class="hidden flex-col gap-1.5">
+              <input id="vlm-url-input" type="url" inputmode="url" autocomplete="off" spellcheck="false" aria-label="Model server URL" placeholder="https://… (server, /v1 or /v1/chat/completions)" class="ios-glass rounded-xl px-3 py-2 font-mono text-mono-sm text-ink-primary bg-transparent" />
+              <div class="flex gap-2 items-center">
+                <input id="vlm-model-input" type="text" list="vlm-model-options" autocomplete="off" spellcheck="false" aria-label="Model name" placeholder="model name" class="ios-glass rounded-xl px-3 py-2 font-mono text-mono-sm text-ink-primary bg-transparent min-w-0 flex-1" />
+                <button id="btn-load-vlm-models" type="button" class="ios-glass-btn shrink-0 px-3 py-1.5 font-label text-label-sm">Load models</button>
+              </div>
+              <datalist id="vlm-model-options"></datalist>
+              <input id="vlm-own-key-input" type="password" autocomplete="off" spellcheck="false" aria-label="Your API key" placeholder="API key" class="ios-glass rounded-xl px-3 py-2 font-mono text-mono-sm text-ink-primary bg-transparent" />
+              <p id="vlm-model-list-message" class="font-body text-body-sm text-ink-muted min-h-[1.2em]"></p>
+            </div>
+            <p id="vlm-model-hint" class="font-body text-body-sm text-ink-muted"></p>
+          </div>
           <div id="vlm-key-row" class="hidden flex-col gap-1.5">
             <span class="h-px bg-white/15" aria-hidden="true"></span>
             <label for="vlm-key-input" class="font-label text-label-lg">VLM API key</label>
@@ -834,6 +850,7 @@
             <p id="vlm-key-hint" class="font-body text-body-sm text-ink-muted">VLM scans are paid from your prepaid account. The key stays in this browser. Without one, paths are still traced on this device.</p>
           </div>
           <p id="vlm-stage-summary" class="font-mono text-mono-sm ios-metric text-accent-cyan">VLM: POIs + paths</p>
+          <p id="vlm-model-summary" class="font-mono text-mono-sm ios-metric text-accent-cyan">Model: Built-in model</p>
           <p id="osm-merge-summary" class="font-mono text-mono-sm ios-metric text-gps-emerald">OSM: missing paths and places merged in</p>
         </div>
         <p id="scan-msg" class="font-mono text-mono-sm ios-metric text-ink-muted px-1 min-h-[1.2em]"></p>

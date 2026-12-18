@@ -37,6 +37,7 @@ import { chooseScanUploadFormat, describeBackendVlmProblem } from "./endpoint-co
 import {
   getBackendAssetUrl,
   getBackendBaseUrl,
+  getOwnVlmEndpoint,
   getVlmEndpoint,
   hasBackendTarget,
   isBrowserStorageMode,
@@ -47,6 +48,7 @@ import { clearStandaloneMap, runStandaloneTranspose } from "./standalone-transpo
 import { loadUprightPhoto } from "./image-orientation.js";
 import { buildExtraAnchorsPayload, clearExtraPins } from "./extra-pins.js";
 import { buildVlmStageFlags, describeVlmStages, usesAnyVlmStage } from "./vlm-stages.js";
+import { buildVlmRequestOverrides } from "./vlm-settings.js";
 import { buildOsmMergeFlag, describeOsmMergeResult } from "./osm-merge-setting.js";
 import {
   map,
@@ -332,6 +334,13 @@ export async function runMapScan() {
     setScanMessage(extraAnchors.error);
     return;
   }
+  // The person's own model (Transpose → Vision model): an incomplete choice stops the scan
+  // rather than silently using another model.
+  const ownVlmEndpoint = usesAnyVlmStage(appState.vlmStages) ? getOwnVlmEndpoint() : null;
+  if (ownVlmEndpoint && ownVlmEndpoint.error) {
+    setScanMessage(ownVlmEndpoint.error, SCAN_MESSAGE_TONES.ERROR);
+    return;
+  }
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(img.naturalWidth * imageScale);
@@ -362,10 +371,11 @@ export async function runMapScan() {
     sample: appState.activeSampleId || undefined,
     ...buildVlmStageFlags(appState.vlmStages),
     ...buildOsmMergeFlag(appState.osmMergeEnabled),
+    ...buildVlmRequestOverrides(ownVlmEndpoint),
   };
 
   const callsVlm = usesAnyVlmStage(appState.vlmStages);
-  const stageNote = describeVlmStages(appState.vlmStages);
+  const stageNote = describeVlmStages(appState.vlmStages) + (ownVlmEndpoint ? " via " + ownVlmEndpoint.label + " · " + ownVlmEndpoint.model : "");
   if ($("transpose-label")) $("transpose-label").textContent = callsVlm ? "Scanning…" : "Transposing…";
   setScanMessage(
     callsVlm
