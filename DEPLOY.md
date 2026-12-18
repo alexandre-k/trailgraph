@@ -23,6 +23,16 @@ docker run --rm -p 8080:8080 -v trailgraph-data:/data ghcr.io/alexandre-k/trailg
 
 Endpoints baked into the APK come from the repository variables `TRAILGRAPH_VLM_URL`, `TRAILGRAPH_VLM_MODEL`, `TRAILGRAPH_BACKEND_URL` and `TRAILGRAPH_LAN_HOSTS` (Settings → Secrets and variables → Actions → Variables). They are optional; without them the defaults in `BUILD_APK.md` apply. The GHCR package starts private: make it public under the package's settings to pull it without logging in. Each CI run signs the APK with a fresh debug key, so installing a newer build over an older one needs an uninstall first.
 
+## Demo container (`TRAILGRAPH_DEMO=1`)
+
+The image carries `demo/trailgraph-20261211-1333.rl`. With `TRAILGRAPH_DEMO=1` an empty `/data` store is filled with its three maps on the first start (in the background, a few minutes), and without `VLM_URL` no vision model is called, so the demo costs nothing to run:
+
+```bash
+docker run --rm -p 8080:8080 -e TRAILGRAPH_DEMO=1 ghcr.io/alexandre-k/trailgraph:master
+```
+
+A store that already has maps is left alone, so a demo on a volume keeps what visitors scanned. Add `-e VLM_URL=… -e VLM_API_KEY=…` to read labels in new scans.
+
 ## Public web version (`TRAILGRAPH_MODE=browser`)
 
 For a public site, run the same image with `TRAILGRAPH_MODE=browser`. Every visitor's maps are then kept in their own browser (IndexedDB), and scans, graphs and routing run on their device. The server keeps nothing and opens no RelateDB, so there is no shared graph to write to and no credit counter to top up. Only the UI, `/health`, `/js/runtime-config.js` and a VLM proxy are served:

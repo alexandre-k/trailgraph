@@ -19,6 +19,7 @@
 //!   `osm-upload` under `/api/maps/{id}/`): see `server/osm_routes.rs`
 
 pub mod browser_site;
+pub mod demo;
 mod osm_routes;
 
 use crate::osm_diff::{clamp_tolerance, DEFAULT_TOLERANCE_METERS};
@@ -708,6 +709,13 @@ async fn import_maps_handler(State(app_state): State<AppState>, body: Bytes) -> 
 /// `POST /api/maps/import`. Photos come from the file's `:MapImage` nodes; a map without one
 /// gets the image still in `maps/` (e.g. an older backup of this server), if any.
 async fn import_database_handler(State(app_state): State<AppState>, body: Bytes) -> Response {
+    import_database_bytes(&app_state, body).await
+}
+
+/// Merge the maps of a `.rl` file's bytes into the store (`POST /api/database/import`, and the
+/// demo maps at start-up). Answers as the endpoint does.
+pub(crate) async fn import_database_bytes(app_state: &AppState, body: Bytes) -> Response {
+    let app_state = app_state.clone();
     let scratch_dir = app_state.data_dir.join(DATABASE_IMPORT_SCRATCH_DIR);
     let read_result = tokio::task::spawn_blocking(move || {
         let uploaded_database = graph::open_uploaded_database(&body, &scratch_dir)?;
