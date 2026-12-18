@@ -11,6 +11,9 @@
  *   the geometry difference, a survey button for places, and the decisions.
  * - Exports download `.osc`, JOSM `.osm` or GeoJSON; the upload sends one changeset with an
  *   OAuth2 token that is kept only in this sheet's memory.
+ * - "Check" in Similarity with OSM runs `POST /api/maps/{id}/osm-similarity`: agreement scores,
+ *   the trails to check on the ground (violet) and the OSM ways the photo does not show (dashed
+ *   slate). It only reads; tapping a row zooms to it.
  *
  * The sheet sits at the bottom without a backdrop so the map stays usable above it; another
  * map (`MAP_CHANGING_EVENT`) closes it.
@@ -41,6 +44,15 @@ import {
   tagOverridesFromEdits,
   validateUploadRequest,
 } from "./osm-merge.js";
+import {
+  describeDetectionCheck,
+  describeSimilarity,
+  describeTolerance,
+  findSimilarityRow,
+  SIMILARITY_STYLES,
+  similarityOverlayItems,
+  similaritySections,
+} from "./osm-similarity.js";
 
 const FETCH_TIMEOUT_MS = 180000;
 const UPLOAD_TIMEOUT_MS = 240000;
@@ -63,6 +75,9 @@ const reviewState = {
   /** Tags of the table when the item was opened, so edits are known for every decision. */
   initialTags: {},
   target: "sandbox",
+  /** The last similarity report of this map, and the row zoomed to. */
+  similarity: null,
+  selectedSimilarityId: null,
   isBusy: false,
   requestSequence: 0,
 };
@@ -98,7 +113,7 @@ function findItem(itemId) {
 
 function setBusy(isBusy) {
   reviewState.isBusy = isBusy;
-  for (const id of ["btn-osm-fetch", "btn-osm-compare", "btn-osm-upload", "btn-osm-item-approve", "btn-osm-item-deprecate", "btn-osm-item-delete", "btn-osm-item-ignore", "btn-osm-item-survey"]) {
+  for (const id of ["btn-osm-fetch", "btn-osm-compare", "btn-osm-similarity", "btn-osm-upload", "btn-osm-item-approve", "btn-osm-item-deprecate", "btn-osm-item-delete", "btn-osm-item-ignore", "btn-osm-item-survey"]) {
     const button = $(id);
     if (button && isBusy) button.setAttribute("aria-busy", "true");
     if (button && !isBusy) button.removeAttribute("aria-busy");
@@ -125,6 +140,7 @@ function renderOverview() {
     setMessage("Last upload: changeset " + changeset.changeset_id + " (" + changeset.target + ")");
   }
   renderSections();
+  renderSimilarity();
   redrawOverlay();
 }
 
@@ -191,17 +207,126 @@ function redrawOverlay() {
   const drawn = items
     .filter((item) => DRAWN_SECTIONS.has(reviewSectionOf(item)) || item.item_id === reviewState.selectedItemId)
     .map((item) => ({ itemId: item.item_id, shapes: overlayShapesFor(item) }));
-  if (!drawn.length) {
+  // Similarity rows only while the list is open, so an inspected item stands alone.
+  const similarityDrawn = reviewState.selectedItemId ? [] : similarityOverlayItems(reviewState.similarity);
+  if (!drawn.length && !similarityDrawn.length) {
     clearOsmMergeOverlay();
     return;
   }
-  showOsmMergeOverlay(drawn, { selectedItemId: reviewState.selectedItemId, onSelect: selectItem });
+  const isSimilarityRow = new Set(similarityDrawn.map((entry) => entry.itemId));
+  showOsmMergeOverlay([...drawn, ...similarityDrawn], {
+    selectedItemId: reviewState.selectedItemId || reviewState.selectedSimilarityId,
+    onSelect: (itemId) => (isSimilarityRow.has(itemId) ? selectSimilarityRow(itemId) : selectItem(itemId)),
+  });
+}
+
+// ------------------------------------------------------------------------------- similarity
+
+function renderSimilarity() {
+  const report = reviewState.similarity;
+  const summary = $("osm-similarity-summary");
+  if (summary) summary.textContent = report ? describeSimilarity(report) : "";
+  const detail = $("osm-similarity-detail");
+  if (detail) {
+    const lines = report ? [describeTolerance(report), describeDetectionCheck(report.detection_check)].filter(Boolean) : [];
+    detail.replaceChildren(
+      ...lines.map((text) => {
+        const line = document.createElement("p");
+        line.textContent = text;
+        return line;
+      }),
+    );
+  }
+  const container = $("osm-similarity-sections");
+  if (!container) return;
+  container.replaceChildren();
+  for (const section of similaritySections(report)) {
+    const details = document.createElement("details");
+    details.className = "ios-glass-card px-2 py-1.5";
+    details.open = section.id === "check" && section.rows.length > 0;
+    const heading = document.createElement("summary");
+    heading.className = "font-label text-label-lg px-1 py-1 cursor-pointer";
+    heading.textContent = section.title + " (" + section.total + ")";
+    details.appendChild(heading);
+    const list = document.createElement("div");
+    list.className = "flex flex-col gap-1 pt-1";
+    if (!section.rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "font-body text-body-sm text-ink-muted px-1";
+      empty.textContent = section.id === "check" ? "None: every stretch OSM lacks has a loose end" : "None";
+      list.appendChild(empty);
+    }
+    for (const row of section.rows) list.appendChild(buildSimilarityRow(row));
+    if (section.total > section.rows.length) {
+      const more = document.createElement("p");
+      more.className = "font-body text-body-sm text-ink-muted px-1";
+      more.textContent = "The " + section.rows.length + " longest of " + section.total + " are listed";
+      list.appendChild(more);
+    }
+    details.appendChild(list);
+    container.appendChild(details);
+  }
+}
+
+function buildSimilarityRow(row) {
+  const style = SIMILARITY_STYLES[row.section];
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "osm-review-row ios-glass";
+  button.dataset.itemId = row.id;
+  button.style.setProperty("--osm-status-color", style.color);
+  const dot = document.createElement("span");
+  dot.className = "osm-review-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const body = document.createElement("span");
+  body.className = "flex flex-col min-w-0";
+  const summary = document.createElement("span");
+  summary.className = "osm-review-summary font-body text-body-sm text-ink-primary";
+  summary.textContent = row.summary;
+  const meta = document.createElement("span");
+  meta.className = "font-mono text-mono-sm text-ink-secondary";
+  meta.textContent = style.label + " · " + row.meta;
+  body.append(summary, meta);
+  button.append(dot, body);
+  button.onclick = () => selectSimilarityRow(row.id);
+  return button;
+}
+
+function selectSimilarityRow(rowId) {
+  const row = findSimilarityRow(reviewState.similarity, rowId);
+  if (!row) return;
+  reviewState.selectedSimilarityId = rowId;
+  redrawOverlay();
+  focusItem({ item_id: rowId, trailgraph_lines: row.lines }, () => reviewState.selectedSimilarityId === rowId);
+}
+
+async function checkSimilarity() {
+  if (reviewState.isBusy || !reviewState.mapId) return;
+  setBusy(true);
+  const sequence = ++reviewState.requestSequence;
+  const hasSeed = Boolean(reviewState.payload?.seed);
+  setMessage(hasSeed ? "Comparing the traced trails with OSM…" : "Fetching OpenStreetMap inside this map's bounds (Overpass, up to 2 min)…");
+  const result = await postJson(mapPath("/osm-similarity"), {}, FETCH_TIMEOUT_MS);
+  setBusy(false);
+  if (sequence !== reviewState.requestSequence) return;
+  if (!result || !result.ok) {
+    setMessage(errorText(result, "Similarity check failed"));
+    return;
+  }
+  reviewState.similarity = result.json;
+  reviewState.selectedSimilarityId = null;
+  setMessage("");
+  renderSimilarity();
+  redrawOverlay();
+  // A first fetch also set up the review: show it.
+  if (result.json.osm_source === "overpass") loadReview();
 }
 
 // ------------------------------------------------------------------------------- inspection card
 
 function showListPanel() {
   reviewState.selectedItemId = null;
+  reviewState.selectedSimilarityId = null;
   $("osm-review-item-panel")?.classList.add("hidden");
   $("osm-review-item-panel")?.classList.remove("flex");
   $("osm-review-list-panel")?.classList.remove("hidden");
@@ -215,6 +340,7 @@ function selectItem(itemId) {
   const item = findItem(itemId);
   if (!item) return;
   reviewState.selectedItemId = itemId;
+  reviewState.selectedSimilarityId = null;
   const proposed = item.final_tags || item.proposed_tags || {};
   reviewState.initialTags = { ...proposed };
   reviewState.editRows = buildTagDiffRows(item, proposed).map((row) => ({
@@ -235,14 +361,14 @@ function selectItem(itemId) {
 }
 
 /** Zoom to the item, then lift it above the sheet so it is not hidden under the card. */
-function focusItem(item) {
+function focusItem(item, isStillSelected = () => reviewState.selectedItemId === item.item_id) {
   const points = focusLatLngs(item);
   if (!points.length) return;
   const sheetPanel = $("osm-review-sheet")?.firstElementChild;
   const sheetHeight = sheetPanel ? sheetPanel.getBoundingClientRect().height : 0;
   const liftAboveSheet = () => {
     clearTimeout(liftExpiry);
-    if (reviewState.selectedItemId === item.item_id && sheetHeight > 0) map.panBy([0, Math.round(sheetHeight / 2)], { animate: true });
+    if (isStillSelected() && sheetHeight > 0) map.panBy([0, Math.round(sheetHeight / 2)], { animate: true });
   };
   // The view may already fit (no moveend): drop the handler so a later move is not shifted.
   const liftExpiry = setTimeout(() => map.off("moveend", liftAboveSheet), FOCUS_SETTLE_MS);
@@ -621,6 +747,7 @@ export function openOsmReview() {
   if (!sheet) return;
   if (reviewState.mapId !== mapId) {
     reviewState.payload = null;
+    reviewState.similarity = null;
     reviewState.mapId = mapId;
   }
   $("history-sheet")?.classList.add("hidden");
@@ -635,6 +762,7 @@ export function openOsmReview() {
 export function closeOsmReview() {
   $("osm-review-sheet")?.classList.add("hidden");
   reviewState.selectedItemId = null;
+  reviewState.selectedSimilarityId = null;
   reviewState.requestSequence += 1;
   const tokenInput = $("osm-access-token");
   if (tokenInput) tokenInput.value = "";
@@ -651,6 +779,7 @@ export function initOsmReview() {
   bind("btn-osm-review-back", showListPanel);
   bind("btn-osm-fetch", fetchAndCompare);
   bind("btn-osm-compare", compareAgain);
+  bind("btn-osm-similarity", checkSimilarity);
   bind("btn-osm-export-osc", () => exportFile("osc"));
   bind("btn-osm-export-josm", () => exportFile("josm"));
   bind("btn-osm-export-geojson", () => exportFile("geojson"));
@@ -677,5 +806,6 @@ export function initOsmReview() {
     if (!$("osm-review-sheet")?.classList.contains("hidden")) closeOsmReview();
     reviewState.mapId = null;
     reviewState.payload = null;
+    reviewState.similarity = null;
   });
 }

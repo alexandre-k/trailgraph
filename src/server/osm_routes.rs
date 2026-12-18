@@ -9,6 +9,9 @@
 //! - `GET  /api/maps/{id}/export-osc` — approved items as OsmChange 0.6
 //! - `GET  /api/maps/{id}/export-osm` — `?format=josm` (`.osm` with actions) or `?format=geojson`
 //! - `POST /api/maps/{id}/osm-upload` — one changeset to the OSM API v0.6 (sandbox by default)
+//! - `POST /api/maps/{id}/osm-similarity` — how far the traced trails agree with OSM, and the
+//!   trails to check on the ground (`osm_similarity.rs`); read-only, fetches OSM only when the
+//!   map has none cached
 
 use super::{error_response, AppState};
 use crate::graph;
@@ -16,11 +19,12 @@ use crate::graph::GeoBounds;
 use crate::osm::{
     build_overpass_query, fetch_overpass_json, parse_overpass_json, OsmHttpClient, OsmSeedElement, DEFAULT_OVERPASS_URL,
 };
-use crate::osm_import::{OsmImportSummary, OsmPoiImport};
+use crate::osm_import::{MapFootprint, OsmImportSummary, OsmPoiImport};
 use crate::osm_diff::{
     carry_over_reviews, clamp_tolerance, conflate, validate_review, ConflationInput, ItemReview, MergeStatus, RemovalAction,
     ReviewDecision, ReviewedItem,
 };
+use crate::osm_similarity::{check_similarity, SimilarityInput};
 use crate::osm_export::{build_change_set, to_geojson, to_josm_xml, to_osmchange_xml, upload_osm_change, OsmApiTarget, OsmChangeSet};
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -47,6 +51,7 @@ pub(super) fn add_osm_routes(router: Router<AppState>) -> Router<AppState> {
         .route("/api/maps/{id}/export-osc", get(export_osc_handler))
         .route("/api/maps/{id}/export-osm", get(export_osm_handler))
         .route("/api/maps/{id}/osm-upload", post(upload_to_osm_handler))
+        .route("/api/maps/{id}/osm-similarity", post(check_similarity_handler))
 }
 
 /// Failures of the merge endpoints, each with its HTTP status.
@@ -309,6 +314,91 @@ async fn fetch_osm_seed(app_state: AppState, map_id: String, body: Bytes) -> Osm
         graph::store_osm_seed(database, &map_id, &elements, now_seconds(), &source_url)?;
         compare_and_save(database, &map_id, tolerance_m)?;
         review_payload(database, &map_id)
+    })
+    .await
+}
+
+#[derive(Deserialize, Default)]
+struct SimilarityRequest {
+    /// The map's georeference error in metres; estimated from the data when absent.
+    georeference_error_m: Option<f64>,
+    /// A match distance to use as is (overrides `georeference_error_m`).
+    tolerance_m: Option<f64>,
+}
+
+/// Share of the image's shorter side left out along its edges: OSM ways cut by the edge of the
+/// photo are compared only where the photo clearly shows them.
+const SIMILARITY_FOOTPRINT_MARGIN_FRACTION: f64 = 0.02;
+
+async fn check_similarity_handler(
+    State(app_state): State<AppState>,
+    AxumPath(map_id): AxumPath<String>,
+    body: Bytes,
+) -> Response {
+    match check_map_similarity(app_state, map_id, body).await {
+        Ok(payload) => Json(payload).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn check_map_similarity(app_state: AppState, map_id: String, body: Bytes) -> OsmRouteResult<JsonValue> {
+    let request: SimilarityRequest = parse_optional_body(&body)?;
+    let id_for_lookup = map_id.clone();
+    let (record, has_seed) = run_blocking(&app_state.database, move |database| {
+        let record = require_map(database, &id_for_lookup)?;
+        let has_seed = graph::osm_seed_summary(database, &id_for_lookup)?.is_some();
+        Ok((record, has_seed))
+    })
+    .await?;
+    // Overpass is asked only when nothing is cached; the review then compares the same data.
+    let fetched = if has_seed {
+        None
+    } else {
+        let overpass_url = overpass_url();
+        let text = fetch_overpass_json(&overpass_url, &build_overpass_query(&record.bounds))
+            .await
+            .map_err(OsmRouteError::Upstream)?;
+        Some((parse_overpass_json(&text).map_err(OsmRouteError::Invalid)?, overpass_url))
+    };
+    run_blocking(&app_state.database, move |database| {
+        let osm_source = if let Some((elements, overpass_url)) = fetched {
+            graph::store_osm_seed(database, &map_id, &elements, now_seconds(), &overpass_url)?;
+            compare_and_save(database, &map_id, None)?;
+            "overpass"
+        } else {
+            "cache"
+        };
+        let seed = graph::load_osm_seed(database, &map_id)?;
+        let (_, paths) = graph::load_conflation_features(database, &map_id)?;
+        let rectification = graph::load_map_rectification(database, &map_id)?;
+        let footprint = MapFootprint {
+            transform: &record.transform,
+            width: record.image_width.max(1) as f64,
+            height: record.image_height.max(1) as f64,
+            rectification: rectification.as_ref(),
+        };
+        let margin_px = SIMILARITY_FOOTPRINT_MARGIN_FRACTION * footprint.width.min(footprint.height);
+        let is_on_map = |latitude: f64, longitude: f64| -> bool {
+            let (pixel_x, pixel_y) = record.transform.inverse((latitude, longitude));
+            footprint.contains(latitude, longitude)
+                && pixel_x >= margin_px
+                && pixel_x <= footprint.width - margin_px
+                && pixel_y >= margin_px
+                && pixel_y <= footprint.height - margin_px
+        };
+        let report = check_similarity(&SimilarityInput {
+            bounds: record.bounds,
+            paths: &paths,
+            seed: &seed,
+            georeference_error_m: request.georeference_error_m,
+            tolerance_m: request.tolerance_m,
+            is_on_map: &is_on_map,
+        });
+        let mut payload = serde_json::to_value(&report).map_err(|error| OsmRouteError::Internal(format!("similarity report: {error}")))?;
+        payload["map_id"] = json!(map_id);
+        payload["osm_source"] = json!(osm_source);
+        payload["seed"] = graph::osm_seed_summary(database, &map_id)?.unwrap_or(JsonValue::Null);
+        Ok(payload)
     })
     .await
 }
