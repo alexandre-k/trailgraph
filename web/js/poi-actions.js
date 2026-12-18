@@ -10,6 +10,8 @@ import { $, appState, setStatusLine, showToast } from "./state.js";
 import { map } from "./map-view.js";
 import { executeMapCypher, VLM_REQUEST_TIMEOUT_MS } from "./graph-api.js";
 import { SAVE_TEMPORARY_DESTINATION_EVENT } from "./route-sync.js";
+import { getOwnVlmEndpoint } from "./endpoints.js";
+import { buildVlmRequestOverrides } from "./vlm-settings.js";
 import {
   POI_CATEGORIES,
   buildCreatePoiCypher,
@@ -43,6 +45,11 @@ async function refreshVlmPois() {
     showToast("Open a transposed map from History to refresh its POIs");
     return;
   }
+  const ownVlmEndpoint = getOwnVlmEndpoint();
+  if (ownVlmEndpoint && ownVlmEndpoint.error) {
+    showToast(ownVlmEndpoint.error);
+    return;
+  }
   const button = $("btn-refresh-vlm-pois");
   const icon = $("refresh-vlm-pois-icon");
   appState.poiRefreshInFlight = true;
@@ -55,7 +62,7 @@ async function refreshVlmPois() {
     const result = await executeMapCypher(
       appState.activeScenario,
       REFRESH_POIS_CYPHER,
-      null,
+      ownVlmEndpoint ? buildVlmRequestOverrides(ownVlmEndpoint) : null,
       VLM_REQUEST_TIMEOUT_MS,
     );
     if (result && result.refreshed_pois) {

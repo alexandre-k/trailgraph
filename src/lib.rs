@@ -59,6 +59,8 @@ pub struct ProcessMapRequest {
     pub goal: Option<String>,
     pub api_key: Option<String>,
     pub vlm_url_override: Option<String>,
+    /// Model to ask instead of `VLM_MODEL` (the person's own model, `vlm_model` on the wire).
+    pub vlm_model_override: Option<String>,
     pub fixture_plan: Option<VlmPlan>,
     pub snap_threshold_px: Option<f64>,
     pub client_image_width: Option<f64>,
@@ -449,7 +451,7 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
 
     let plan_options = PlanOptions {
         endpoint_override: request.vlm_url_override.clone(),
-        model_override: None,
+        model_override: request.vlm_model_override.clone(),
         api_key: request.api_key.clone(),
         fixture_plan: request.fixture_plan.clone(),
         requested_map_type: request.requested_map_type.clone(),
@@ -836,6 +838,7 @@ pub async fn reextract_map_network(
         goal: None,
         api_key: None,
         vlm_url_override: None,
+        vlm_model_override: None,
         fixture_plan: Some(empty_plan),
         snap_threshold_px: None,
         client_image_width: Some(width),

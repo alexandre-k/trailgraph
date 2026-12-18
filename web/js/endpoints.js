@@ -1,9 +1,10 @@
 /**
  * Resolved endpoints for this build: the TrailGraph backend (in the Android app, by default the
  * server embedded in the app) and the direct llama-server VLM. Values come from `build-endpoints.js`
- * (`TRAILGRAPH_*` environment variables at build time); there is no settings UI. On the
- * browser-storage site (`runtime-config.js`) there is no backend at all and the VLM is the site's
- * proxy, paid with the visitor's own key.
+ * (`TRAILGRAPH_*` environment variables at build time). On the browser-storage site
+ * (`runtime-config.js`) there is no backend at all and the VLM is the site's proxy, paid with the
+ * visitor's own key. The person may also pick their own model and key (Transpose → Vision model,
+ * `vlm-settings.js`), which then replaces the built-in VLM everywhere.
  */
 
 import { BUILD_BACKEND_URL, BUILD_VLM_MODEL, BUILD_VLM_URL } from "./build-endpoints.js";
@@ -16,6 +17,7 @@ import {
 } from "./endpoint-config.js";
 import { isNativeApp } from "./http-client.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
+import { VLM_SETTINGS_STORAGE_KEY, parseVlmSettings, resolveOwnVlmEndpoint, serializeVlmSettings } from "./vlm-settings.js";
 
 /** `localStorage` key of the visitor's VLM API key (browser-storage site only). */
 export const VLM_API_KEY_STORAGE_KEY = "trailgraph_vlm_api_key_v1";
@@ -57,6 +59,25 @@ export function storeVlmApiKey(apiKey) {
   }
 }
 
+/** The person's model choice saved in this browser (`vlm-settings.js`). */
+export function getVlmSettings() {
+  return parseVlmSettings(readStorage(VLM_SETTINGS_STORAGE_KEY));
+}
+
+/** Save the model choice in this browser (private mode: kept for this page only). */
+export function storeVlmSettings(settings) {
+  try {
+    window.localStorage.setItem(VLM_SETTINGS_STORAGE_KEY, serializeVlmSettings(settings));
+  } catch {
+    // Storage refused: the choice lasts until the page is closed.
+  }
+}
+
+/** The person's own model (`{ url, model, apiKey, label }`), `{ error }` when incomplete, `null` for the built-in one. */
+export function getOwnVlmEndpoint() {
+  return resolveOwnVlmEndpoint(getVlmSettings());
+}
+
 /**
  * Backend base URL, `""` for same origin. The developer overrides that existed before
  * (`window.TG_API`, `localStorage.tg_api`) win over the build value; in the Android app a build
@@ -80,10 +101,14 @@ export function getBackendAssetUrl(path) {
 
 /**
  * VLM endpoint for scans made on the device: `{ url, model, apiKey }` (`url` is `""` when unset).
- * On the browser-storage site it is the site's same-origin proxy with the visitor's own key;
- * otherwise the build's direct llama-server, without a key.
+ * The person's own model when they picked one (an incomplete choice gives `url: ""` and its
+ * `error`); else on the browser-storage site the site's same-origin proxy with the visitor's own
+ * key; otherwise the build's direct llama-server, without a key.
  */
 export function getVlmEndpoint() {
+  const ownEndpoint = getOwnVlmEndpoint();
+  if (ownEndpoint && ownEndpoint.error) return { url: "", model: "", apiKey: "", keyRequired: false, error: ownEndpoint.error };
+  if (ownEndpoint) return { url: ownEndpoint.url, model: ownEndpoint.model, apiKey: ownEndpoint.apiKey, keyRequired: false, label: ownEndpoint.label };
   if (isBrowserStorageMode()) {
     const proxyUrl = RUNTIME_CONFIG.vlmUrl ? new URL(RUNTIME_CONFIG.vlmUrl, window.location.origin).href : "";
     return { url: proxyUrl, model: RUNTIME_CONFIG.vlmModel || "", apiKey: getStoredVlmApiKey(), keyRequired: Boolean(RUNTIME_CONFIG.vlmKeyRequired) };
