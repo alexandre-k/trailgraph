@@ -27,13 +27,28 @@ import {
 import { assembleStandaloneMap } from "./standalone-map.js";
 import {
   COORDINATE_SPACES,
+  DIRECT_VLM_JPEG_QUALITY,
   DIRECT_VLM_TIMEOUT_MS,
   buildDirectVlmPrompt,
   buildDirectVlmRequestBody,
   extractChatCompletionText,
   normalizeDirectVlmPlan,
   parseVlmJsonReply,
+  planVlmImageCrop,
+  uncropDirectPlan,
 } from "./vlm-direct.js";
+import { readCachedVlmReply, storeCachedVlmReply, vlmReplyCacheKey } from "./vlm-reply-cache.js";
+
+/** JPEG quality of a label strip (`STRIP_JPEG_QUALITY` on the server): far smaller than PNG, text stays sharp. */
+const LABEL_STRIP_JPEG_QUALITY = 0.9;
+
+function replyCacheStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 /** Forget the standalone map (a backend map, a History map or a new scan replaces it). */
 export function clearStandaloneMap() {
@@ -90,17 +105,28 @@ async function analyzeUploadCanvas(uploadCanvas) {
 }
 
 /**
- * One chat completion with an image; resolves the assistant text. Rejects with an `Error` naming
+ * One chat completion with an image; resolves the assistant text. A reply kept for the same
+ * request (`vlm-reply-cache.js`) is used without asking again. Rejects with an `Error` naming
  * the endpoint and the exact failure (transport, HTTP status).
  */
 async function postVlmChat(imageDataUrl, prompt, vlmEndpoint) {
-  console.info("[vlm] POST " + vlmEndpoint.url + " (standalone, model " + vlmEndpoint.model + ")");
+  const requestBody = buildDirectVlmRequestBody({ model: vlmEndpoint.model, prompt, imageDataUrl });
+  const cacheStorage = replyCacheStorage();
+  const cacheKey = cacheStorage ? await vlmReplyCacheKey(vlmEndpoint.url, requestBody) : null;
+  const cachedReply = readCachedVlmReply(cacheStorage, cacheKey);
+  if (cachedReply) {
+    console.info("[vlm] cached reply " + cacheKey.slice(0, 12) + " for " + vlmEndpoint.url + " (no request)");
+    return cachedReply;
+  }
+  console.info(
+    "[vlm] POST " + vlmEndpoint.url + " (standalone, model " + vlmEndpoint.model + ", " + Math.round(imageDataUrl.length / 1024) + " KB image)",
+  );
   let reply;
   try {
     reply = await sendHttpRequest({
       url: vlmEndpoint.url,
       method: "POST",
-      jsonBody: buildDirectVlmRequestBody({ model: vlmEndpoint.model, prompt, imageDataUrl }),
+      jsonBody: requestBody,
       timeoutMs: DIRECT_VLM_TIMEOUT_MS,
       // The browser-storage site's proxy bills the visitor's own key (`getVlmEndpoint`).
       headers: vlmEndpoint.apiKey ? { Authorization: "Bearer " + vlmEndpoint.apiKey } : {},
@@ -113,21 +139,54 @@ async function postVlmChat(imageDataUrl, prompt, vlmEndpoint) {
       (reply.json && reply.json.error && (reply.json.error.message || reply.json.error)) || reply.text.slice(0, 200);
     throw new Error("VLM endpoint " + vlmEndpoint.url + " returned HTTP " + reply.status + (serverMessage ? ": " + serverMessage : ""));
   }
-  return extractChatCompletionText(reply.json);
+  const replyText = extractChatCompletionText(reply.json);
+  // Keep only answers that parse as the JSON every prompt asks for.
+  if (cacheKey && parseVlmJsonReply(replyText)) storeCachedVlmReply(cacheStorage, cacheKey, replyText);
+  return replyText;
 }
 
-/** Whole-image plan (POIs and/or path traces + `map_bbox`), normalized to UV. */
-async function requestWholeImagePlan(scan, vlmStages, vlmEndpoint) {
-  const replyText = await postVlmChat(scan.imageDataUrl, buildDirectVlmPrompt(vlmStages), vlmEndpoint);
+/** The whole-map VLM image: cropped to the park map's artwork when found, at most 1280 px, JPEG. */
+function renderWholeMapImage(sourceCanvas, cropPlan) {
+  const imageCanvas = document.createElement("canvas");
+  imageCanvas.width = cropPlan.outputWidth;
+  imageCanvas.height = cropPlan.outputHeight;
+  const context = imageCanvas.getContext("2d");
+  context.imageSmoothingQuality = "high";
+  context.drawImage(
+    sourceCanvas,
+    cropPlan.sourceX,
+    cropPlan.sourceY,
+    cropPlan.sourceWidth,
+    cropPlan.sourceHeight,
+    0,
+    0,
+    cropPlan.outputWidth,
+    cropPlan.outputHeight,
+  );
+  return imageCanvas.toDataURL("image/jpeg", DIRECT_VLM_JPEG_QUALITY);
+}
+
+/**
+ * Whole-image plan (POIs and/or path traces + `map_bbox`), normalized to UV of the upload image.
+ * The model sees only the map artwork (`planVlmImageCrop`); its answer is moved back.
+ */
+async function requestWholeImagePlan(scan, analysis, vlmStages, vlmEndpoint) {
+  const cropPlan = planVlmImageCrop({
+    imageWidth: scan.uploadCanvas.width,
+    imageHeight: scan.uploadCanvas.height,
+    region: analysis.region,
+  });
+  const replyText = await postVlmChat(renderWholeMapImage(scan.uploadCanvas, cropPlan), buildDirectVlmPrompt(vlmStages), vlmEndpoint);
   const planValue = parseVlmJsonReply(replyText);
   if (!planValue) {
     console.error("[vlm] unparseable standalone reply", replyText);
     throw new Error("VLM at " + vlmEndpoint.url + " replied without usable JSON (" + (replyText ? replyText.slice(0, 120) : "empty reply") + ")");
   }
-  return { ...normalizeDirectVlmPlan(planValue, scan.imageWidth, scan.imageHeight), poiSource: "whole_image" };
+  const croppedPlan = normalizeDirectVlmPlan(planValue, cropPlan.outputWidth, cropPlan.outputHeight);
+  return { ...uncropDirectPlan(croppedPlan, cropPlan.cropUv), poiSource: "whole_image" };
 }
 
-/** PNG of one label strip: numbered rows of enlarged label crops (`build_label_strips`). */
+/** JPEG of one label strip: numbered rows of enlarged label crops (`build_label_strips`). */
 function renderLabelStrip(sourceCanvas, strip) {
   const stripCanvas = document.createElement("canvas");
   stripCanvas.width = strip.width;
@@ -157,7 +216,7 @@ function renderLabelStrip(sourceCanvas, strip) {
       );
     }
   }
-  return stripCanvas.toDataURL("image/png");
+  return stripCanvas.toDataURL("image/jpeg", LABEL_STRIP_JPEG_QUALITY);
 }
 
 /**
@@ -228,7 +287,7 @@ async function requestVlmPlan(scan, analysis, vlmStages, vlmEndpoint, onProgress
   }
   onProgress("asking the VLM about the whole map");
   try {
-    return { plan: await requestWholeImagePlan(scan, vlmStages, vlmEndpoint), error: null };
+    return { plan: await requestWholeImagePlan(scan, analysis, vlmStages, vlmEndpoint), error: null };
   } catch (vlmError) {
     const message = (vlmError && vlmError.message) || String(vlmError);
     return { plan: null, error: labelNote ? labelNote + "; " + message : message };
@@ -237,7 +296,7 @@ async function requestVlmPlan(scan, analysis, vlmStages, vlmEndpoint, onProgress
 
 /**
  * Run one standalone transposition. `scan` carries `uploadCanvas` (upright, EXIF already applied),
- * `imageDataUrl`, `imageWidth`, `imageHeight` and the anchors in that pixel space. The VLM is asked
+ * `imageWidth`, `imageHeight` and the anchors in that pixel space. The VLM is asked
  * only when `vlmEndpoint.url` is set and a stage is on; `onProgress(text)` reports each step.
  * Resolves `{ graph, summary, report, vlmError, transform }` (the caller makes `graph` the active
  * map); a VLM failure is returned as `vlmError` (the on-device paths are still usable). Rejects

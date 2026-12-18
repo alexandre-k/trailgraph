@@ -2,6 +2,7 @@ target
 .git
 trailgraph.rl
 demo-data
+vlm-cache
 credits.txt
 *.rl
 node_modules
