@@ -18,6 +18,7 @@ Single-letter or cryptic abbreviations are **forbidden** in new or refactored co
 - DOM ids in HTML may stay short for compactness; JS that reads them should still use clear local names.
 - **Do not** change `localStorage` key strings or JSON field names on the wire without a migration plan.
 - Do not reintroduce monolithic `app.js` or numbered `app.part*.js` shims.
+- Tailwind is compiled ahead of time: after adding or renaming a utility class in `web/index.html` or `web/js/`, run `npm run build:css` and commit `web/css/tailwind.css`. Load no script, stylesheet or font from a CDN; add it to `web/vendor/` through `scripts/vendor-web.mjs` instead (F-Droid, `fdroid/README.md`).
 
 ### Rust (`src/`)
 - Graph code goes under `src/graph/`; `src/graph.rs` only re-exports.

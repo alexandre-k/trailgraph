@@ -1,8 +1,8 @@
-// npm run build:apk [debug|release]: add the Android platform once, keep the manifest to GPS /
-// location + network permissions (Nearby devices, Bluetooth and camera stripped from merged
-// libraries), sync web/ and the Capacitor plugins, run Gradle with the current JDK, then fail if
-// the merged manifest asks for any permission outside that set or lost the network security
-// config (cleartext http:// only to LAN hosts, see android/app/src/main/res/xml/
+// npm run build:apk [debug|release] [--prepare-only]: add the Android platform once, keep the
+// manifest to GPS / location + network permissions (Nearby devices, Bluetooth and camera stripped
+// from merged libraries), sync web/ and the Capacitor plugins, run Gradle with the current JDK,
+// then fail if the merged manifest asks for any permission outside that set or lost the network
+// security config (cleartext http:// only to LAN hosts, see android/app/src/main/res/xml/
 // network_security_config.xml; Gradle adds this machine's LAN IPv4 addresses and
 // TRAILGRAPH_LAN_HOSTS to it, e.g. `TRAILGRAPH_LAN_HOSTS=192.168.8.176 npm run build:apk`).
 //
@@ -19,6 +19,15 @@
 // 127.0.0.1 (EmbeddedServer.java), so History, automatic names, RelateDB Cypher queries and
 // every other server feature run inside the app. The NDK comes from ANDROID_NDK_HOME, else the
 // newest one under $ANDROID_HOME/ndk; Rust needs `rustup target add aarch64-linux-android`.
+//
+// --prepare-only (`npm run build:apk:fdroid`) does everything up to Gradle and stops there: the
+// F-Droid build server runs Gradle itself (fdroid/app.trailgraph.yml). The http:// hosts of the
+// endpoints then reach Gradle through android/app/build/generated/trailgraph/cleartextHosts.txt,
+// which this script writes in both modes.
+//
+// The embedded server is built the same way on every machine, so an upstream APK and F-Droid's
+// rebuild can match byte for byte: one codegen unit, the checkout and CARGO_HOME paths remapped,
+// no linker build id, and the .comment section (toolchain version strings) stripped.
 //
 // Toolchain (android/): Gradle 9.8.2, Android Gradle Plugin 9.5.3, Kotlin 2.3.21. Gradle 9
 // runs on JDK 21–25, so the toolbox's JDK 25 builds directly; Capacitor modules emit Java 21
@@ -39,6 +48,7 @@ import {
 
 const MINIMUM_JAVA_MAJOR = 21;
 const buildVariant = process.argv[2] === 'release' ? 'Release' : 'Debug';
+const isPrepareOnly = process.argv.includes('--prepare-only');
 const runCommand = (command, options = {}) => execSync(command, { stdio: 'inherit', ...options });
 
 /** Major version of the JDK Gradle will use (JAVA_HOME, else `java` on PATH), or null. */
@@ -167,6 +177,8 @@ function verifyMergedManifestPermissions(variantName) {
 }
 
 const EMBEDDED_SERVER_DIR = 'android/app/build/generated/trailgraph/embeddedServer';
+// Read by generateLanNetworkSecurityConfig in android/app/build.gradle.
+const CLEARTEXT_HOSTS_FILE_PATH = 'android/app/build/generated/trailgraph/cleartextHosts.txt';
 const EMBEDDED_SERVER_CONFIG_NAME = 'trailgraph_embedded_server.json';
 const EMBEDDED_SERVER_LIBRARY_NAME = 'libtrailgraph_server.so';
 // Android ABI → Rust target. API level = the app's minSdkVersion (android/variables.gradle).
@@ -209,6 +221,14 @@ function stageEmbeddedServer({ backendUrl, vlmUrl, vlmModel }) {
   }
   const abis = (process.env.TRAILGRAPH_ANDROID_ABIS || 'arm64-v8a').split(/[\s,]+/).filter(Boolean);
   const toolchainBin = findNdkToolchainBin();
+  // Reproducible output: build paths and the linker build id would otherwise differ per machine.
+  const checkoutDir = process.cwd();
+  const cargoHome = process.env.CARGO_HOME || join(homedir(), '.cargo');
+  const reproducibleRustFlags = [
+    `--remap-path-prefix=${checkoutDir}=/trailgraph`,
+    `--remap-path-prefix=${cargoHome}=/cargo`,
+    '-C link-arg=-Wl,--build-id=none',
+  ].join(' ');
   for (const abi of abis) {
     const rustTarget = RUST_TARGETS_BY_ABI[abi];
     if (!rustTarget) throw new Error(`TRAILGRAPH_ANDROID_ABIS: unsupported ABI ${abi} (use ${Object.keys(RUST_TARGETS_BY_ABI).join(', ')})`);
@@ -220,7 +240,9 @@ function stageEmbeddedServer({ backendUrl, vlmUrl, vlmModel }) {
       env: {
         ...process.env,
         CARGO_TARGET_DIR: 'target/android',
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1',
         [`CARGO_TARGET_${targetVariable}_LINKER`]: clang,
+        [`CARGO_TARGET_${targetVariable}_RUSTFLAGS`]: reproducibleRustFlags,
         [`CC_${ccSuffix}`]: clang,
         [`AR_${ccSuffix}`]: join(toolchainBin, 'llvm-ar'),
       },
@@ -229,7 +251,7 @@ function stageEmbeddedServer({ backendUrl, vlmUrl, vlmModel }) {
     mkdirSync(abiDir, { recursive: true });
     const libraryPath = join(abiDir, EMBEDDED_SERVER_LIBRARY_NAME);
     copyFileSync(join('target/android', rustTarget, 'release/trailgraph'), libraryPath);
-    runCommand(`"${join(toolchainBin, 'llvm-strip')}" --strip-all "${libraryPath}"`);
+    runCommand(`"${join(toolchainBin, 'llvm-strip')}" --strip-all --remove-section=.comment "${libraryPath}"`);
   }
   console.log(`Embedded server: ${abis.join(', ')} on 127.0.0.1:${EMBEDDED_BACKEND_PORT}, VLM ${vlmUrl || 'server default'}`);
 }
@@ -273,6 +295,11 @@ try {
   process.exit(1);
 }
 writeFileSync(join(SYNCED_WEB_ASSETS_DIR, BUILD_ENDPOINTS_MODULE_PATH), renderBuildEndpointsModule(buildEndpoints));
+writeFileSync(CLEARTEXT_HOSTS_FILE_PATH, lanHosts.map((hostName) => hostName + '\n').join(''));
+if (isPrepareOnly) {
+  console.log(`Prepared for Gradle (--prepare-only): run assemble${buildVariant} in android/ to build the APK.`);
+  process.exit(0);
+}
 runCommand(`./gradlew assemble${buildVariant}`, {
   cwd: 'android',
   env: { ...process.env, TRAILGRAPH_LAN_HOSTS: lanHosts.join(',') },
