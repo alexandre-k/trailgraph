@@ -487,6 +487,20 @@
           </div>
           <div id="osm-review-sections" class="flex flex-col gap-2"></div>
 
+          <div id="osm-similarity-card" class="ios-glass-card p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-label text-label-lg">Similarity with OSM</p>
+              <button id="btn-osm-similarity" type="button" title="Compare the traced trails with OpenStreetMap" class="ios-glass-btn min-h-10 px-3 py-2 font-label text-label-sm">
+                <span class="material-symbols-outlined text-[16px] text-accent-cyan" aria-hidden="true">query_stats</span>
+                Check
+              </button>
+            </div>
+            <p id="osm-similarity-summary" class="font-body text-body-sm text-ink-primary"></p>
+            <div id="osm-similarity-detail" class="flex flex-col gap-1 font-mono text-mono-sm ios-metric text-ink-secondary"></div>
+            <div id="osm-similarity-sections" class="flex flex-col gap-2"></div>
+            <p class="font-body text-body-sm text-ink-muted">Trails to check are for a walk on the ground. OSM does not accept lines traced from maps, so nothing here is uploaded.</p>
+          </div>
+
           <div id="osm-review-export" class="ios-glass-card p-3 flex flex-col gap-2">
             <p id="osm-review-approved" class="font-label text-label-lg">0 approved changes</p>
             <div class="grid grid-cols-3 gap-2">
