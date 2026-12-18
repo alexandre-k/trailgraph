@@ -15,6 +15,7 @@ pub mod osm;
 pub mod osm_diff;
 pub mod osm_export;
 pub mod osm_import;
+pub mod osm_similarity;
 pub mod park_paths;
 pub mod plan;
 pub mod rectify;
