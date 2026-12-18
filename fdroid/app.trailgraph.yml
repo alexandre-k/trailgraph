@@ -1,0 +1,51 @@
+# Draft build recipe for fdroiddata (https://gitlab.com/fdroid/fdroiddata), to be submitted as
+# metadata/app.trailgraph.yml. fdroid/README.md explains each choice and what to check first.
+Categories:
+  - Navigation
+License: GPL-3.0-only
+AuthorName: Alex
+SourceCode: https://github.com/alexandre-k/trailgraph
+IssueTracker: https://github.com/alexandre-k/trailgraph/issues
+Changelog: https://github.com/alexandre-k/trailgraph/releases
+
+AutoName: TrailGraph
+
+RepoType: git
+Repo: https://github.com/alexandre-k/trailgraph.git
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: The satellite base map is loaded from Esri World Imagery, a proprietary tile service.
+
+Builds:
+  - versionName: 0.3.0
+    versionCode: 300
+    # fdroiddata wants the full hash of the commit that the v0.3.0 tag points to.
+    commit: v0.3.0
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y npm
+    output: build/outputs/apk/release/app-release-unsigned.apk
+    srclibs:
+      - rustup@1.29.4
+    prebuild:
+      - cd ../..
+      - npm ci --ignore-scripts
+      - npx cap sync android
+    build:
+      - $$rustup$$/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --target aarch64-linux-android
+      - source $HOME/.cargo/env
+      - cd ../..
+      - export TRAILGRAPH_VLM_URL=http://127.0.0.1:8080 TRAILGRAPH_ANDROID_ABIS=arm64-v8a TRAILGRAPH_LAN_HOSTS_AUTODETECT=false
+      - npm run build:apk:fdroid
+    gradle:
+      - yes
+    gradleprops:
+      - trailgraphLanHostsAutodetect=false
+    ndk: r28c
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags ^v[0-9.]+$
+CurrentVersion: 0.3.0
+CurrentVersionCode: 300

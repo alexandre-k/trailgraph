@@ -1,0 +1,4 @@
+First F-Droid release.
+- Leaflet, the styles and the fonts now ship inside the app: no CDN or Google Fonts requests, and the map screen opens offline.
+- The unused Google services Gradle plugin is gone.
+- Version 0.3.0 across the Android app, the web version and the server.
