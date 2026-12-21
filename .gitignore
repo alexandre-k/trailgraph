@@ -11,5 +11,7 @@ vlm-cache/
 tls/
 # Julia notebook resolved manifest (generated per local Julia version from notebooks/Project.toml)
 notebooks/Manifest.toml
+# Edge Mapper photos (DATA_DIR=.)
+edge-photos/
 # Python bytecode (docs/assets figure scripts)
 __pycache__/

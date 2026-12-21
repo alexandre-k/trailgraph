@@ -142,6 +142,11 @@ export async function postBinary(path, blob, timeoutMs = 30000, contentType = "a
   return requestBackendJson(path, { method: "POST", binaryBody: blob, contentType, timeoutMs });
 }
 
+/** PUT JSON to the backend; resolves like `postJson`. */
+export async function putJson(path, body, timeoutMs = 30000) {
+  return requestBackendJson(path, { method: "PUT", jsonBody: body, timeoutMs });
+}
+
 export async function getJson(path, timeoutMs = 60000) {
   return requestBackendJson(path, { timeoutMs });
 }

@@ -58,6 +58,8 @@ The relationships that matter:
 - **Proximity**: which POIs and dead ends are near which junctions, for queries and gap repair (never used as a walkable path).
 - **Provenance**: which map a node or edge came from, and how it compares with OpenStreetMap (matched, new, candidate for removal).
 
+A second tab, **Edge Mapper**, maps what is in front of you for OpenStreetMap: point the phone at a bench, sign or water tap, take photos, and it places the feature along the compass heading, suggests tags (offline, or with the VLM from the photos) and checks them against the OSM Wiki. It records routes from the phone's GPS or imports GPS logs (NMEA, APRS, GPX, KML, CSV), checks OpenStreetMap for duplicates, exports `.osm`, GPX or GeoJSON and uploads one changeset (the OSM sandbox unless you choose the live map). It is the edge-mapper app translated to Rust; its data lives in the same RelateDB (`:EdgeRecord`, `:EdgeTrail`) and its API under `/api/edge/` (see `ARCHITECTURE.md`).
+
 ## How it uses Relate
 
 - **Mode:** single file (`trailgraph.rl`, opened with `relate::Database::open(path)` in `src/graph/types_and_helpers.rs`; the in-memory mode, `Database::open(":memory:")`, is used only by unit tests; the directory mode is not used).
@@ -195,7 +197,7 @@ Deployment (Docker, Fly.io, GHCR) is in `DEPLOY.md`, the Android APK in `BUILD_A
 ## Where the data lives
 
 - **Graph store:** `trailgraph.rl` in `$DATA_DIR`. With the default `DATA_DIR=.`, that is `./trailgraph.rl` at the root of this repo, created on first run and ignored by git (`.gitignore`). In the Docker image and on Fly.io it is `/data/trailgraph.rl` on the mounted volume.
-- Next to it in `$DATA_DIR`: `maps/` (the stored map images, `maps/{id}.jpg` or `.png`, referenced from each `:MapRecord`), `credits.txt` (scan credits), `vlm-cache/` (kept VLM replies, see below) and `tls/` (self-signed certificate when `HTTPS_PORT` is set).
+- Next to it in `$DATA_DIR`: `maps/` (the stored map images, `maps/{id}.jpg` or `.png`, referenced from each `:MapRecord`), `edge-photos/` (Edge Mapper photos, one folder per record), `credits.txt` (scan credits), `vlm-cache/` (kept VLM replies, see below) and `tls/` (self-signed certificate when `HTTPS_PORT` is set).
 - Code that opens it: `src/server.rs` (`AppState::open_with_dirs`) and `src/graph/types_and_helpers.rs` (`open`).
 
 ## Sample Cypher queries

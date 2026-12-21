@@ -4,6 +4,7 @@
 
 pub mod band;
 pub mod classical;
+pub mod edge_mapper;
 pub mod graph;
 pub mod http_client;
 #[cfg(feature = "https")]
