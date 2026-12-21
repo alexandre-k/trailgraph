@@ -103,7 +103,8 @@ Open http://localhost:3000. The first start loads the three maps of [`demo/trail
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `VLM_URL` (or `VLM_ENDPOINT`) | Full chat completions URL, or `off` for no vision model (scans trace paths only) | `http://127.0.0.1:9931/v1/chat/completions` (a llama-server on this machine) |
+| `VLM_URL` (or `VLM_ENDPOINT`) | Chat completions URL: the full URL, its `/v1` base or the server root; `off` for no vision model (scans trace paths only) | `http://127.0.0.1:9931/v1/chat/completions` (a llama-server on this machine) |
+| `VLM_PROVIDER` | Shortcut for a known provider's URL when `VLM_URL` is not set: `openrouter`, `openai`, `ollama`, `lmstudio`, `llamacpp` | none |
 | `VLM_MODEL` | Vision model name | `gemma-3-12b-it-Q4_K_M` |
 | `VLM_API_KEY` | Sent as `Authorization: Bearer …` when set | none |
 | `VLM_FIXTURE_PATH` | Use a saved VLM JSON reply instead of calling the endpoint (offline tests) | none |
@@ -115,11 +116,17 @@ Examples:
 llama-server -m <model>.gguf --mmproj <mmproj>.gguf --port 9931
 export VLM_URL=http://localhost:9931/v1/chat/completions
 
-# Or a hosted endpoint (OpenRouter)
-export VLM_ENDPOINT=https://openrouter.ai/api/v1/chat/completions
+# Or a hosted endpoint with your own key (OpenRouter)
+export VLM_PROVIDER=openrouter
 export VLM_MODEL=nvidia/nemotron-nano-12b-v2-vl:free
 export VLM_API_KEY=sk-or-v1-...
+
+# Or Ollama on this machine
+export VLM_URL=http://localhost:11434/v1
+export VLM_MODEL=<a vision model you pulled>
 ```
+
+**Switch models from the app (bring your own key).** Transpose a Map → Step 3 → **Vision model** picks the model for your scans without restarting anything: keep **Built-in model** (the server's `VLM_*` settings above, the app build's model, or the public site's prepaid model), or choose OpenRouter, OpenAI, Ollama, LM Studio, llama.cpp or any other OpenAI-compatible URL, type or **Load models** to pick a model that reads images, and paste your key. Each provider keeps its own URL, model and key in your browser, so switching back is one tap. Scans and **Refresh VLM** then send `vlm_url`, `vlm_model` and `api_key` to the server, which uses them for that request only (they are not stored); scans that run on the device call the chosen model directly. `localhost` in a preset means the machine that runs the scan: the TrailGraph server, or the phone or browser when the scan runs on the device.
 
 Other settings: `PORT` (default 3000), `BIND_ADDRESS` (default `0.0.0.0`), `DATA_DIR` (default `.`), `STATIC_DIR` (default `web`), `CORS_ORIGINS`, `OVERPASS_API_URL`.
 

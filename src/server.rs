@@ -889,6 +889,7 @@ async fn merge_map_imports(
 #[derive(Deserialize, Default)]
 struct RefreshPoisRequest {
     vlm_url: Option<String>,
+    #[serde(alias = "vlm_model")]
     model: Option<String>,
     api_key: Option<String>,
     vlm_fixture: Option<JsonValue>,
@@ -1386,6 +1387,7 @@ struct CreateMapJsonBody {
     sample: Option<String>,
     api_key: Option<String>,
     vlm_url: Option<String>,
+    vlm_model: Option<String>,
     vlm_fixture: Option<JsonValue>,
     snap_threshold_px: Option<f64>,
     img_w: Option<f64>,
@@ -1473,6 +1475,7 @@ struct ParsedUploadPayload {
     goal: Option<String>,
     api_key: Option<String>,
     vlm_url: Option<String>,
+    vlm_model: Option<String>,
     fixture_plan: Option<VlmPlan>,
     snap_threshold_px: Option<f64>,
     client_image_width: Option<f64>,
@@ -1518,6 +1521,7 @@ async fn parse_upload_request(
         let mut goal: Option<String> = None;
         let mut api_key: Option<String> = None;
         let mut vlm_url: Option<String> = None;
+        let mut vlm_model: Option<String> = None;
         let mut fixture_plan: Option<VlmPlan> = None;
         let mut snap_threshold_px: Option<f64> = None;
         let mut client_image_width: Option<f64> = None;
@@ -1618,6 +1622,12 @@ async fn parse_upload_request(
                         vlm_url = Some(text);
                     }
                 }
+                "vlm_model" => {
+                    let text = field.text().await.unwrap_or_default();
+                    if !text.trim().is_empty() {
+                        vlm_model = Some(text.trim().to_string());
+                    }
+                }
                 "vlm_fixture" => {
                     let bytes = field
                         .bytes()
@@ -1655,6 +1665,7 @@ async fn parse_upload_request(
             goal,
             api_key,
             vlm_url,
+            vlm_model,
             fixture_plan,
             snap_threshold_px,
             client_image_width,
@@ -1701,6 +1712,7 @@ async fn parse_upload_request(
         goal: json_body.goal,
         api_key: json_body.api_key,
         vlm_url: json_body.vlm_url,
+        vlm_model: json_body.vlm_model.map(|model| model.trim().to_string()).filter(|model| !model.is_empty()),
         fixture_plan,
         snap_threshold_px: json_body.snap_threshold_px,
         client_image_width: json_body.img_w,
@@ -1795,6 +1807,7 @@ async fn handle_map_ingest(
         goal: payload.goal,
         api_key: payload.api_key,
         vlm_url_override: payload.vlm_url,
+        vlm_model_override: payload.vlm_model,
         fixture_plan: payload.fixture_plan,
         snap_threshold_px: payload.snap_threshold_px,
         client_image_width: payload.client_image_width,

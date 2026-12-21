@@ -255,19 +255,47 @@ fn parse_difficulty(name: &str) -> Difficulty {
     }
 }
 
-/// Resolve the configured VLM endpoint URL (`VLM_URL` -> `VLM_ENDPOINT` -> default).
-/// The result is [`VLM_URL_OFF`] when the endpoint is switched off (see [`vlm_endpoint_is_off`]).
+/// `VLM_PROVIDER` names and their chat completions URLs: pick a provider by name and only set
+/// `VLM_MODEL` and `VLM_API_KEY` (bring your own key). `VLM_URL` / `VLM_ENDPOINT` win over it.
+pub const VLM_PROVIDER_URLS: [(&str, &str); 5] = [
+    ("openrouter", "https://openrouter.ai/api/v1/chat/completions"),
+    ("openai", "https://api.openai.com/v1/chat/completions"),
+    ("ollama", "http://localhost:11434/v1/chat/completions"),
+    ("lmstudio", "http://localhost:1234/v1/chat/completions"),
+    ("llamacpp", "http://localhost:8080/v1/chat/completions"),
+];
+
+/// The chat completions URL of a `VLM_PROVIDER` name (case and `-` / `_` / `.` ignored).
+pub fn vlm_provider_url(provider: &str) -> Option<&'static str> {
+    let wanted: String = provider
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|character| !matches!(character, '-' | '_' | '.' | ' '))
+        .collect();
+    VLM_PROVIDER_URLS
+        .iter()
+        .find(|(name, _)| *name == wanted)
+        .map(|(_, url)| *url)
+}
+
+/// Resolve the configured VLM endpoint URL (per-request override -> `VLM_URL` ->
+/// `VLM_ENDPOINT` -> `VLM_PROVIDER` -> default), as a full chat completions URL
+/// ([`normalize_chat_completions_url`]). The result is [`VLM_URL_OFF`] when the endpoint is
+/// switched off (see [`vlm_endpoint_is_off`]).
 pub fn resolve_vlm_url(override_url: Option<&str>) -> String {
+    let provider_url = std::env::var("VLM_PROVIDER").ok().and_then(|provider| vlm_provider_url(&provider));
     resolve_vlm_url_from(
         override_url,
         std::env::var("VLM_URL").ok().as_deref(),
-        std::env::var("VLM_ENDPOINT").ok().as_deref(),
+        std::env::var("VLM_ENDPOINT").ok().as_deref().or(provider_url),
         BUILT_IN_VLM_URL_DISABLED.load(Ordering::Relaxed),
     )
 }
 
 /// [`resolve_vlm_url`] with its inputs given: the per-request override, `VLM_URL`,
-/// `VLM_ENDPOINT`, and whether the built-in default is disabled (demo mode).
+/// `VLM_ENDPOINT` (or the `VLM_PROVIDER` URL), and whether the built-in default is disabled
+/// (demo mode).
 pub fn resolve_vlm_url_from(
     override_url: Option<&str>,
     env_vlm_url: Option<&str>,
@@ -281,9 +309,35 @@ pub fn resolve_vlm_url_from(
         .find(|value| !value.is_empty());
     match configured {
         Some(value) if vlm_endpoint_is_off(value) => VLM_URL_OFF.to_string(),
-        Some(value) => value.to_string(),
+        Some(value) => normalize_chat_completions_url(value),
         None if built_in_default_disabled => VLM_URL_OFF.to_string(),
         None => DEFAULT_VLM_URL.to_string(),
+    }
+}
+
+/// Accept a server root (`http://localhost:11434`), its `/v1` base (`https://api.openai.com/v1`)
+/// or the full `/v1/chat/completions` URL, and return the full URL; a URL with another path (a
+/// gateway's own route) and a value without a scheme are kept as they are.
+pub fn normalize_chat_completions_url(url: &str) -> String {
+    let trimmed = url.trim();
+    let Some(scheme_end) = trimmed.find("://") else {
+        return trimmed.to_string();
+    };
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let path_start = without_query[scheme_end + 3..]
+        .find('/')
+        .map(|offset| scheme_end + 3 + offset)
+        .unwrap_or(without_query.len());
+    let (origin, path) = without_query.split_at(path_start);
+    let path = path.trim_end_matches('/');
+    if path.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else if path.is_empty() {
+        format!("{origin}/v1/chat/completions")
+    } else if path.ends_with("/v1") || path.ends_with("/api/v1") {
+        format!("{origin}{path}/chat/completions")
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -1300,6 +1354,33 @@ mod tests {
         assert_eq!(resolve_vlm_url_from(Some("none"), None, None, false), VLM_URL_OFF);
         assert!(vlm_endpoint_is_off("OFF"));
         assert!(!vlm_endpoint_is_off(DEFAULT_VLM_URL));
+    }
+
+    #[test]
+    fn base_urls_and_provider_names_become_chat_completions_urls() {
+        let full = "https://api.openai.com/v1/chat/completions";
+        assert_eq!(normalize_chat_completions_url(full), full);
+        assert_eq!(normalize_chat_completions_url("https://api.openai.com/v1/"), full);
+        assert_eq!(normalize_chat_completions_url(" http://localhost:11434 "), "http://localhost:11434/v1/chat/completions");
+        assert_eq!(
+            normalize_chat_completions_url("https://openrouter.ai/api/v1"),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(normalize_chat_completions_url("https://gateway.example/llm/route"), "https://gateway.example/llm/route");
+        assert_eq!(normalize_chat_completions_url("not a url"), "not a url");
+        assert_eq!(
+            resolve_vlm_url_from(Some("http://10.0.0.5:8080/v1"), None, None, false),
+            "http://10.0.0.5:8080/v1/chat/completions"
+        );
+
+        assert_eq!(vlm_provider_url("OpenRouter"), Some("https://openrouter.ai/api/v1/chat/completions"));
+        assert_eq!(vlm_provider_url("lm-studio"), Some("http://localhost:1234/v1/chat/completions"));
+        assert_eq!(vlm_provider_url("llama.cpp"), Some("http://localhost:8080/v1/chat/completions"));
+        assert_eq!(vlm_provider_url("unknown"), None);
+        // A provider fills the `VLM_ENDPOINT` slot: `VLM_URL` still wins over it.
+        let provider = vlm_provider_url("ollama");
+        assert_eq!(resolve_vlm_url_from(None, None, provider, true), "http://localhost:11434/v1/chat/completions");
+        assert_eq!(resolve_vlm_url_from(None, Some(full), provider, false), full);
     }
 
     #[tokio::test]
