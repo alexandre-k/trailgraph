@@ -1,6 +1,7 @@
 target
 .git
 trailgraph.rl
+demo-data
 credits.txt
 *.rl
 node_modules

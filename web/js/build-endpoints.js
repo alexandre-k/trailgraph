@@ -8,7 +8,8 @@
  *   backend that served the page. In the Android app empty means "no backend": map scans go
  *   straight to the VLM below.
  * - `TRAILGRAPH_VLM_URL`: OpenAI-compatible llama-server endpoint used by the Android app when it
- *   has no backend. Defaults to the backend's own default (`DEFAULT_VLM_URL` in src/plan.rs).
+ *   has no backend. Defaults to a llama-server on the LAN (the backend's own `DEFAULT_VLM_URL` in
+ *   src/plan.rs is one on the same machine, which a phone does not have).
  * - `TRAILGRAPH_VLM_MODEL`: model name sent with those requests (`DEFAULT_VLM_MODEL` in
  *   src/plan.rs).
  */

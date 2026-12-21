@@ -7,6 +7,7 @@ Photograph a park, ski or town signboard map, pin it to GPS, and get turn-by-tur
 - [Demo](#demo)
 - [Use case](#use-case)
 - [How it uses Relate](#how-it-uses-relate)
+- [Quick demo](#quick-demo)
 - [Setup and run](#setup-and-run)
   - [Prerequisites](#prerequisites)
   - [Configure the VLM endpoint](#configure-the-vlm-endpoint)
@@ -74,6 +75,22 @@ A second tab, **Edge Mapper**, maps what is in front of you for OpenStreetMap: p
   - Every node and edge carries `scn` / `map_id`, so one file holds many maps and a map is deleted or exported as one subgraph.
   - Routing is distance-weighted Dijkstra over the walkable types, and is also exposed as the Cypher procedure `CALL trailgraph.route_from_gps($user_lat, $user_lon, $target_poi_name)`.
 
+## Quick demo
+
+One command, no vision model, no API key and no server on your network:
+
+```bash
+git clone https://github.com/alexandre-k/trailgraph && cd trailgraph
+cargo run --release -- --demo        # or: npm run demo
+# TrailGraph on http://0.0.0.0:3000 (data_dir=demo-data)
+```
+
+Open http://localhost:3000. The first start loads the three maps of [`demo/trailgraph-20261211-1333.rl`](demo/trailgraph-20261211-1333.rl) (a park, a ski resort and a town, each scanned with a vision model) in the background; this takes a few minutes, then they are in **History** and later starts are instant. Route to a POI, try Smart Search, run Cypher in the drawer, or transpose your own photo: without a vision model, scans trace the paths on your machine and say that no labels were read.
+
+- The demo keeps its own store in `demo-data/`, apart from your `./trailgraph.rl` (set `DATA_DIR` to choose another folder). Delete `demo-data/` to start over.
+- To read labels in demo scans too, set a model as in [Configure the VLM endpoint](#configure-the-vlm-endpoint) (for example `VLM_URL` and `VLM_API_KEY`); the demo then uses it.
+- With Docker: `docker run --rm -p 8080:8080 -e TRAILGRAPH_DEMO=1 ghcr.io/alexandre-k/trailgraph:master` (the image carries the demo file), then open http://localhost:8080.
+
 ## Setup and run
 
 ### Prerequisites
@@ -86,7 +103,7 @@ A second tab, **Edge Mapper**, maps what is in front of you for OpenStreetMap: p
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `VLM_URL` (or `VLM_ENDPOINT`) | Full chat completions URL | `http://192.168.8.176:9931/v1/chat/completions` (a LAN llama-server; set your own) |
+| `VLM_URL` (or `VLM_ENDPOINT`) | Full chat completions URL, or `off` for no vision model (scans trace paths only) | `http://127.0.0.1:9931/v1/chat/completions` (a llama-server on this machine) |
 | `VLM_MODEL` | Vision model name | `gemma-3-12b-it-Q4_K_M` |
 | `VLM_API_KEY` | Sent as `Authorization: Bearer …` when set | none |
 | `VLM_FIXTURE_PATH` | Use a saved VLM JSON reply instead of calling the endpoint (offline tests) | none |
@@ -115,7 +132,7 @@ cargo run --release
 # TrailGraph on http://0.0.0.0:3000 (data_dir=.)
 ```
 
-On the first start the server creates an empty `trailgraph.rl`. New installs have no demo data: the graph fills up as you scan maps.
+On the first start the server creates an empty `trailgraph.rl`. New installs have no demo data: the graph fills up as you scan maps (or start with `--demo`, see [Quick demo](#quick-demo)).
 
 ### First result
 

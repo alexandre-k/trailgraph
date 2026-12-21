@@ -1,7 +1,8 @@
 //! `plan.rs` — Vision-Language Model (VLM) HTTP client and offline fixture planner.
 //!
 //! Queries an OpenAI-compatible `/v1/chat/completions` endpoint (`VLM_URL` or
-//! `VLM_ENDPOINT`, defaulting to `http://127.0.0.1:9931/v1/chat/completions`)
+//! `VLM_ENDPOINT`, defaulting to `http://127.0.0.1:9931/v1/chat/completions`; `VLM_URL=off`
+//! switches it off)
 //! to extract semantic POIs (`name`, `name_en`, `category`, normalized `[x, y]`
 //! on a `0..=1000` scale mapped into `[0.0, 1.0]` UV space), map type,
 //! bounding box, and legend entries. Supports offline JSON fixtures and graceful
@@ -12,9 +13,21 @@ use crate::style::{ColorFamily, Difficulty, EdgeKind, Legend};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-pub const DEFAULT_VLM_URL: &str = "http://192.168.8.176:9931/v1/chat/completions";
+/// Set by `--demo`: without `VLM_URL` / `VLM_ENDPOINT` the endpoint is off instead of
+/// `DEFAULT_VLM_URL`, so a demo never waits on a model server that is not there.
+static BUILT_IN_VLM_URL_DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// A `llama-server` on this machine. Point `VLM_URL` at any other OpenAI-compatible server.
+pub const DEFAULT_VLM_URL: &str = "http://127.0.0.1:9931/v1/chat/completions";
+/// `VLM_URL` value meaning "no vision model": scans trace paths with computer vision only and
+/// never wait on an endpoint (`none` and `disabled` are accepted too).
+pub const VLM_URL_OFF: &str = "off";
+/// Why a scan got no VLM reading when the endpoint is switched off.
+pub const VLM_OFF_DETAIL: &str =
+    "no vision model configured (VLM_URL=off): paths traced on this machine, no POI labels read; set VLM_URL to read labels";
 pub const DEFAULT_VLM_MODEL: &str = "gemma-3-12b-it-Q4_K_M";
 pub const DEFAULT_VLM_TEMPERATURE: f64 = 0.1;
 pub const DEFAULT_VLM_MAX_TOKENS: u32 = 2048;
@@ -243,18 +256,51 @@ fn parse_difficulty(name: &str) -> Difficulty {
 }
 
 /// Resolve the configured VLM endpoint URL (`VLM_URL` -> `VLM_ENDPOINT` -> default).
+/// The result is [`VLM_URL_OFF`] when the endpoint is switched off (see [`vlm_endpoint_is_off`]).
 pub fn resolve_vlm_url(override_url: Option<&str>) -> String {
-    override_url
+    resolve_vlm_url_from(
+        override_url,
+        std::env::var("VLM_URL").ok().as_deref(),
+        std::env::var("VLM_ENDPOINT").ok().as_deref(),
+        BUILT_IN_VLM_URL_DISABLED.load(Ordering::Relaxed),
+    )
+}
+
+/// [`resolve_vlm_url`] with its inputs given: the per-request override, `VLM_URL`,
+/// `VLM_ENDPOINT`, and whether the built-in default is disabled (demo mode).
+pub fn resolve_vlm_url_from(
+    override_url: Option<&str>,
+    env_vlm_url: Option<&str>,
+    env_vlm_endpoint: Option<&str>,
+    built_in_default_disabled: bool,
+) -> String {
+    let configured = [override_url, env_vlm_url, env_vlm_endpoint]
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| std::env::var("VLM_URL").ok().filter(|value| !value.trim().is_empty()))
-        .or_else(|| {
-            std::env::var("VLM_ENDPOINT")
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| DEFAULT_VLM_URL.to_string())
+        .find(|value| !value.is_empty());
+    match configured {
+        Some(value) if vlm_endpoint_is_off(value) => VLM_URL_OFF.to_string(),
+        Some(value) => value.to_string(),
+        None if built_in_default_disabled => VLM_URL_OFF.to_string(),
+        None => DEFAULT_VLM_URL.to_string(),
+    }
+}
+
+/// True for an endpoint value that switches the VLM off (`off`, `none`, `disabled`).
+pub fn vlm_endpoint_is_off(endpoint: &str) -> bool {
+    matches!(endpoint.trim().to_ascii_lowercase().as_str(), "off" | "none" | "disabled")
+}
+
+/// Demo mode: when neither `VLM_URL` nor `VLM_ENDPOINT` is set, use no VLM rather than
+/// [`DEFAULT_VLM_URL`]. A configured endpoint still wins.
+pub fn disable_built_in_vlm_url() {
+    BUILT_IN_VLM_URL_DISABLED.store(true, Ordering::Relaxed);
+}
+
+/// True when VLM requests for `options` would go nowhere: the resolved endpoint is off.
+pub fn vlm_is_off(options: &PlanOptions) -> bool {
+    vlm_endpoint_is_off(&resolve_vlm_url(options.endpoint_override.as_deref()))
 }
 
 /// Load a `VlmPlan` JSON fixture from disk.
@@ -950,6 +996,9 @@ pub(crate) async fn post_vlm_chat(
     options: &PlanOptions,
 ) -> Result<String, String> {
     let endpoint = resolve_vlm_url(options.endpoint_override.as_deref());
+    if vlm_endpoint_is_off(&endpoint) {
+        return Err(VLM_OFF_DETAIL.to_string());
+    }
     let model = options
         .model_override
         .clone()
@@ -1239,6 +1288,35 @@ pub async fn plan_map_with_fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vlm_url_resolution_order_and_off_switch() {
+        let custom = "http://localhost:11434/v1/chat/completions";
+        assert_eq!(resolve_vlm_url_from(None, None, None, false), DEFAULT_VLM_URL);
+        assert_eq!(resolve_vlm_url_from(None, None, None, true), VLM_URL_OFF);
+        assert_eq!(resolve_vlm_url_from(None, Some(" "), Some(custom), true), custom);
+        assert_eq!(resolve_vlm_url_from(Some(custom), Some("off"), None, false), custom);
+        assert_eq!(resolve_vlm_url_from(None, Some(" Disabled "), Some(custom), false), VLM_URL_OFF);
+        assert_eq!(resolve_vlm_url_from(Some("none"), None, None, false), VLM_URL_OFF);
+        assert!(vlm_endpoint_is_off("OFF"));
+        assert!(!vlm_endpoint_is_off(DEFAULT_VLM_URL));
+    }
+
+    #[tokio::test]
+    async fn switched_off_endpoint_fails_at_once_without_a_request() {
+        let options = PlanOptions {
+            endpoint_override: Some("off".into()),
+            ..Default::default()
+        };
+        assert!(vlm_is_off(&options));
+        let started = std::time::Instant::now();
+        let error = post_vlm_chat("data:image/jpeg;base64,AA", "read the map", &options).await.unwrap_err();
+        assert_eq!(error, VLM_OFF_DETAIL);
+        let outcome = plan_map_with_fallback("data:image/jpeg;base64,AA", 10.0, 10.0, &options).await;
+        assert_eq!(outcome.status, PlanSource::OfflineCvOnly);
+        assert_eq!(outcome.detail, VLM_OFF_DETAIL);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn every_vlm_request_switches_reasoning_off() {

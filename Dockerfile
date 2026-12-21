@@ -23,6 +23,8 @@ RUN groupadd --system --gid "${APP_GID}" trailgraph \
 WORKDIR /app
 COPY --from=builder /app/target/release/trailgraph /app/trailgraph
 COPY --from=builder /app/web /app/web
+# The maps a demo starts with (`TRAILGRAPH_DEMO=1`, see `src/server/demo.rs`); unused otherwise.
+COPY demo/trailgraph-20261211-1333.rl /app/demo/trailgraph-20261211-1333.rl
 # Two malloc arenas: a .rl import or export then returns most of its memory to the system
 # instead of keeping one arena per worker thread at its peak.
 ENV MALLOC_ARENA_MAX=2

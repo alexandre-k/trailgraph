@@ -5,6 +5,7 @@
   "license": "MIT",
   "scripts": {
     "serve": "npx serve web/",
+    "demo": "cargo run --release -- --demo",
     "build": "node scripts/build-web.mjs",
     "build:css": "tailwindcss -c tailwind.config.js -o web/css/tailwind.css --minify",
     "vendor:web": "node scripts/vendor-web.mjs",

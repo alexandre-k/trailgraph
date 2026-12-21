@@ -269,6 +269,17 @@ pub async fn plan_map_pois(
             sanitize_report: None,
         };
     }
+    if plan::vlm_is_off(options) {
+        return PoiPlanning {
+            outcome: PlanOutcome {
+                plan: plan::offline_plan(options),
+                status: PlanSource::OfflineCvOnly,
+                detail: plan::VLM_OFF_DETAIL.to_string(),
+            },
+            map_region,
+            sanitize_report: None,
+        };
+    }
 
     let mut label_failure = None;
     if let Some(region) = map_region.as_ref().filter(|_| stages.pois) {

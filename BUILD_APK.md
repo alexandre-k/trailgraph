@@ -40,7 +40,7 @@ There is no settings screen: external URLs are baked in when the web bundle or A
 
 | Variable | Default | Used by |
 |---|---|---|
-| `TRAILGRAPH_VLM_URL` | `http://192.168.8.176:9931/v1/chat/completions` (backend's `DEFAULT_VLM_URL`) | Android app: the llama-server its embedded TrailGraph server calls (server root, `/v1` or full chat URL accepted) |
+| `TRAILGRAPH_VLM_URL` | `http://192.168.8.176:9931/v1/chat/completions` (a LAN llama-server; set your own) | Android app: the llama-server its embedded TrailGraph server calls (server root, `/v1` or full chat URL accepted) |
 | `TRAILGRAPH_VLM_MODEL` | `gemma-3-12b-it-Q4_K_M` | Model name sent with those requests |
 | `TRAILGRAPH_BACKEND_URL` | empty: same origin in a browser, the server embedded in the app | An external TrailGraph server for the app instead of the embedded one |
 | `TRAILGRAPH_ANDROID_ABIS` | `arm64-v8a` | ABIs the embedded server is compiled for (`arm64-v8a`, `x86_64`) |
