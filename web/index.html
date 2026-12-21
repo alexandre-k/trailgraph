@@ -80,6 +80,16 @@
       background: #2DD4BF; border: 3px solid #FFFFFF;
       box-shadow: 0 0 0 6px rgba(45, 212, 191, 0.28), 0 4px 12px rgba(2, 6, 23, 0.45);
     }
+    .app-tab-hidden { display: none !important; }
+    #edge-mapper-view { position: relative; height: 100vh; height: 100dvh; width: 100%; overflow: hidden; }
+    #edge-map { position: absolute; inset: 0; z-index: 0; }
+    #edge-map.placing-feature.leaflet-container { cursor: crosshair; }
+    #edge-sheet.is-folded #edge-sheet-body { display: none; }
+    .app-tab-button[aria-selected="true"], .edge-panel-button[aria-selected="true"] { background: rgba(255, 255, 255, 0.22); color: #FFFFFF; box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35); }
+    .app-tab-button[aria-selected="false"], .edge-panel-button[aria-selected="false"] { color: #E2E8F0; }
+    .edge-record-pin { width: 16px; height: 16px; border-radius: 9999px; border: 2.5px solid #FFFFFF; box-shadow: 0 2px 8px rgba(2, 6, 23, 0.5); }
+    .edge-thumbnail { width: 72px; height: 72px; object-fit: cover; border-radius: 12px; border: 2px solid rgba(255, 255, 255, 0.25); flex-shrink: 0; }
+    .edge-thumbnail.is-main { border-color: #22D3EE; }
     #transpose-view { display: none; flex-direction: column; }
     #transpose-view.open { display: flex; flex-direction: column; }
     .glass-backdrop {
@@ -135,6 +145,10 @@
     <div id="main-map"></div>
 
     <header class="absolute top-0 left-0 right-0 z-[1000] px-3 pt-[max(12px,env(safe-area-inset-top))] flex flex-col gap-2 pointer-events-none">
+      <nav class="app-tabs ios-glass self-center inline-flex items-center p-0.5 rounded-full pointer-events-auto" aria-label="App sections">
+        <button type="button" data-app-tab="trailgraph" class="app-tab-button px-3.5 py-1 rounded-full font-label text-label-sm">TrailGraph</button>
+        <button type="button" data-app-tab="edge-mapper" class="app-tab-button px-3.5 py-1 rounded-full font-label text-label-sm">Edge Mapper</button>
+      </nav>
       <div class="ios-glass rounded-full pl-4 pr-1.5 py-1.5 flex items-center justify-between gap-2 pointer-events-auto">
         <div class="flex items-center gap-2 min-w-0">
           <span class="font-headline text-title-md text-ink-primary tracking-tight">TrailGraph</span>
@@ -209,7 +223,7 @@
       </div>
     </div>
 
-    <div id="toast" role="status" aria-live="polite" title="Tap to dismiss" class="cursor-pointer is-hidden absolute left-1/2 top-[max(118px,calc(env(safe-area-inset-top)+108px))] -translate-x-1/2 z-[1300] ios-glass-strong rounded-full px-4 py-2 font-label text-label-lg text-center max-w-[92vw]"></div>
+    <div id="toast" role="status" aria-live="polite" title="Tap to dismiss" class="cursor-pointer is-hidden absolute left-1/2 top-[max(158px,calc(env(safe-area-inset-top)+148px))] -translate-x-1/2 z-[1300] ios-glass-strong rounded-full px-4 py-2 font-label text-label-lg text-center max-w-[92vw]"></div>
 
     <div id="bottom-cypher-bar" class="flex flex-col gap-2">
       <div id="cypher-drawer" class="hidden ios-glass-strong p-3 rounded-3xl flex flex-col gap-2 max-h-[48dvh] overflow-y-auto" aria-label="RelateDB Cypher">
@@ -817,6 +831,287 @@
       </button>
       <button id="btn-reset-all" type="button" class="w-full py-1 text-center font-label text-label-sm text-ink-muted hover:text-ink-primary">Reset</button>
     </footer>
+  </div>
+
+  <!-- Edge Mapper tab: field mapping for OpenStreetMap (photos, tags, routes, GPS logs, upload). -->
+  <div id="edge-mapper-view" class="app-tab-hidden bg-slate-deep" aria-label="Edge Mapper">
+    <div id="edge-map"></div>
+
+    <header class="absolute top-0 left-0 right-0 z-[1000] px-3 pt-[max(12px,env(safe-area-inset-top))] flex flex-col gap-2 pointer-events-none">
+      <nav class="app-tabs ios-glass self-center inline-flex items-center p-0.5 rounded-full pointer-events-auto" aria-label="App sections">
+        <button type="button" data-app-tab="trailgraph" class="app-tab-button px-3.5 py-1 rounded-full font-label text-label-sm">TrailGraph</button>
+        <button type="button" data-app-tab="edge-mapper" class="app-tab-button px-3.5 py-1 rounded-full font-label text-label-sm">Edge Mapper</button>
+      </nav>
+      <div class="flex items-center justify-between gap-2 pointer-events-auto">
+        <div class="ios-glass inline-flex items-center p-0.5 rounded-full" role="group" aria-label="Edge Mapper background">
+          <button id="edge-layer-osm" type="button" class="ios-glass-pill-active px-3 py-1 font-label text-label-sm">OSM</button>
+          <button id="edge-layer-sat" type="button" class="px-3 py-1 rounded-full text-ink-secondary font-label text-label-sm">Sat</button>
+        </div>
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span id="edge-heading-pill" class="ios-glass rounded-full px-3 py-1 font-mono text-mono-sm ios-metric whitespace-nowrap text-ink-muted" title="Compass heading of the phone's camera">— °</span>
+          <button id="edge-gps-pill" type="button" class="ios-glass rounded-full px-3 py-1 font-mono text-mono-sm ios-metric whitespace-nowrap text-ink-muted" title="GPS quality: tap to centre the map on you">GPS —</button>
+        </div>
+      </div>
+      <p id="edge-gps-warning" class="hidden ios-glass-strong self-center rounded-2xl px-3 py-1.5 font-body text-body-sm text-coral-muted max-w-[92vw] pointer-events-auto" role="status" aria-live="polite"></p>
+    </header>
+
+    <div id="edge-toast" role="status" aria-live="polite" class="hidden absolute left-1/2 top-[max(112px,calc(env(safe-area-inset-top)+100px))] -translate-x-1/2 z-[1300] ios-glass-strong rounded-full px-4 py-2 font-label text-label-lg text-center max-w-[92vw]"></div>
+    <p id="edge-placement-hint" class="hidden absolute left-1/2 top-1/3 -translate-x-1/2 z-[1200] ios-glass-strong px-3.5 py-1.5 rounded-full border-amber-pin/60 font-label text-label-sm text-center">Tap the map where the feature stands</p>
+
+    <section id="edge-sheet" class="ios-glass-sheet absolute left-0 right-0 bottom-0 z-[1050] rounded-t-3xl px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))] flex flex-col gap-2.5 max-h-[60dvh]">
+      <button id="edge-sheet-grabber" type="button" class="ios-sheet-grabber" aria-label="Fold or unfold the panel"></button>
+      <nav class="ios-glass inline-flex self-stretch items-center p-0.5 rounded-full shrink-0" aria-label="Edge Mapper sections">
+        <button type="button" data-edge-panel-button="capture" class="edge-panel-button flex-1 px-2 py-1 rounded-full font-label text-label-sm">Capture</button>
+        <button type="button" data-edge-panel-button="routes" class="edge-panel-button flex-1 px-2 py-1 rounded-full font-label text-label-sm">Routes</button>
+        <button type="button" data-edge-panel-button="records" class="edge-panel-button flex-1 px-2 py-1 rounded-full font-label text-label-sm">Records</button>
+        <button type="button" data-edge-panel-button="guild" class="edge-panel-button flex-1 px-2 py-1 rounded-full font-label text-label-sm">Guild</button>
+      </nav>
+
+      <div id="edge-sheet-body" class="flex flex-col gap-2.5 overflow-y-auto min-h-0">
+        <!-- Capture -->
+        <div data-edge-panel="capture" class="flex flex-col gap-2.5">
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-label text-label-lg">Photos</span>
+              <label class="ios-glass-btn px-3 py-1 font-label text-label-sm cursor-pointer">
+                <span class="material-symbols-outlined text-[15px]" aria-hidden="true">add_a_photo</span>
+                <span>Add photos</span>
+                <input id="edge-capture-photos" type="file" accept="image/*" capture="environment" multiple class="hidden" />
+              </label>
+            </div>
+            <div id="edge-capture-thumbnails" class="flex gap-2 overflow-x-auto"></div>
+            <p class="font-body text-body-sm text-ink-muted">Point the phone at the feature: its heading and an estimated distance place it in front of you. A photo with GPS in its EXIF works without a live fix.</p>
+          </div>
+
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <span class="font-label text-label-lg">What is it?</span>
+            <div id="edge-presets" class="flex flex-wrap gap-1.5"></div>
+            <input id="edge-capture-hint" type="text" placeholder="Note, e.g. bench with backrest, free water" aria-label="Note about the feature" class="ios-glass-input px-3 py-2 font-body text-body-sm" />
+            <textarea id="edge-capture-sign" rows="2" placeholder="Sign text, one line per line of the sign" aria-label="Sign text" class="ios-glass-input px-3 py-2 font-body text-body-sm"></textarea>
+            <button id="edge-capture-suggest" type="button" class="ios-glass-btn self-start px-3 py-1.5 font-label text-label-sm">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">auto_awesome</span>
+              <span>Suggest tags</span>
+            </button>
+            <p id="edge-capture-summary" class="font-body text-body-sm text-ink-secondary"></p>
+          </div>
+
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-label text-label-lg">OSM tags</span>
+              <span id="edge-capture-tag-notice" class="font-body text-body-sm text-amber-pin"></span>
+            </div>
+            <textarea id="edge-capture-tags" rows="4" spellcheck="false" placeholder="amenity=bench" aria-label="OSM tags, one key=value per line" class="ios-glass-input px-3 py-2 font-mono text-mono-sm text-accent-cyan"></textarea>
+            <div class="flex gap-2">
+              <input id="edge-tag-search" type="search" placeholder="Find a tag" aria-label="Find a tag" class="ios-glass-input flex-1 min-w-0 px-3 py-1.5 font-body text-body-sm" />
+              <select id="edge-tag-category" aria-label="Tag category" class="ios-glass-input px-2 py-1.5 font-label text-label-sm"></select>
+            </div>
+            <div id="edge-tag-suggestions" class="flex flex-col gap-1 max-h-44 overflow-y-auto"></div>
+          </div>
+
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <label for="edge-capture-distance" class="font-label text-label-lg">Distance to the feature</label>
+              <span id="edge-capture-distance-value" class="font-mono text-mono-sm ios-metric text-accent-cyan">6 m</span>
+            </div>
+            <input id="edge-capture-distance" type="range" min="0" max="60" step="1" value="6" />
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="edge-capture-place" type="button" class="ios-glass-btn px-3 py-1 font-label text-label-sm">
+                <span class="material-symbols-outlined text-[15px]" aria-hidden="true">pin_drop</span>
+                <span>Place on map instead</span>
+              </button>
+              <span id="edge-capture-position" class="font-mono text-mono-sm ios-metric text-ink-muted">Waiting for GPS</span>
+            </div>
+            <label class="flex items-center gap-2 font-body text-body-sm text-ink-secondary">
+              <input id="edge-capture-on-route" type="checkbox" class="rounded" />
+              <span id="edge-capture-on-route-label">Attach to the route being recorded</span>
+            </label>
+          </div>
+
+          <button id="edge-capture-save" type="button" class="ios-glass-btn ios-glass-btn-primary w-full min-h-11 px-4 py-2.5 font-label text-label-lg">Save capture</button>
+          <p id="edge-capture-message" class="font-mono text-mono-sm ios-metric text-ink-muted min-h-[1.2em]" role="status" aria-live="polite"></p>
+        </div>
+
+        <!-- Routes -->
+        <div data-edge-panel="routes" class="hidden flex-col gap-2.5">
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <span class="font-label text-label-lg">Record a route</span>
+            <div class="grid grid-cols-2 gap-2">
+              <select id="edge-route-activity" aria-label="Activity" class="ios-glass-input px-2 py-2 font-label text-label-sm"></select>
+              <input id="edge-route-name" type="text" placeholder="Name (guessed if empty)" aria-label="Route name" class="ios-glass-input px-3 py-2 font-body text-body-sm" />
+            </div>
+            <div id="edge-route-recording" class="hidden flex-col gap-1.5">
+              <p id="edge-route-stats" class="font-mono text-mono-sm ios-metric text-accent-cyan"></p>
+              <div class="flex gap-2">
+                <button id="edge-route-capture-pin" type="button" class="ios-glass-btn flex-1 px-3 py-1.5 font-label text-label-sm">Capture pin</button>
+                <button id="edge-route-finish" type="button" class="ios-glass-btn ios-glass-btn-primary flex-1 px-3 py-1.5 font-label text-label-sm">Finish &amp; save route</button>
+              </div>
+            </div>
+            <button id="edge-route-start" type="button" class="ios-glass-btn ios-glass-btn-primary w-full px-3 py-2 font-label text-label-lg">Start</button>
+            <p class="font-body text-body-sm text-ink-muted">Keep this page open while you record: the browser only reports your position while it is shown.</p>
+          </div>
+
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <span class="font-label text-label-lg">Import external GPS track</span>
+            <p class="font-body text-body-sm text-ink-muted">NMEA, APRS (TNC2, Mic-E), GPX, KML or CSV, e.g. from a ham radio or a GPS logger.</p>
+            <div class="flex flex-wrap gap-2 items-center">
+              <label class="ios-glass-btn px-3 py-1 font-label text-label-sm cursor-pointer">
+                <span class="material-symbols-outlined text-[15px]" aria-hidden="true">upload_file</span>
+                <span>Choose file</span>
+                <input id="edge-import-file" type="file" accept=".nmea,.txt,.log,.aprs,.gpx,.kml,.csv,text/*,application/xml" class="hidden" />
+              </label>
+              <input id="edge-import-callsign" type="text" placeholder="APRS callsign (optional)" aria-label="APRS callsign filter" class="ios-glass-input flex-1 min-w-0 px-3 py-1.5 font-body text-body-sm" />
+            </div>
+            <p id="edge-import-preview" class="font-mono text-mono-sm ios-metric text-ink-secondary whitespace-pre-line"></p>
+            <button id="edge-import-save" type="button" disabled class="ios-glass-btn ios-glass-btn-primary self-start px-3 py-1.5 font-label text-label-sm">Import GPS</button>
+          </div>
+
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-label text-label-lg">Routes</span>
+            <div class="flex gap-1.5">
+              <button id="edge-routes-export" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Export GPX</button>
+              <button id="edge-routes-remove" type="button" class="ios-glass-btn ios-glass-btn-danger px-2.5 py-1 font-label text-label-sm">Remove (0)</button>
+            </div>
+          </div>
+          <div id="edge-routes-list" class="flex flex-col gap-1.5"></div>
+        </div>
+
+        <!-- Records -->
+        <div data-edge-panel="records" class="hidden flex-col gap-2.5">
+          <div id="edge-record-filters" class="flex flex-wrap gap-1.5"></div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="edge-records-select-all" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Select all</button>
+            <button id="edge-records-check" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Check OSM</button>
+            <select id="edge-records-export-format" aria-label="Export format" class="ios-glass-input px-2 py-1 font-label text-label-sm"></select>
+            <button id="edge-records-export" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Export</button>
+            <button id="edge-records-publish" type="button" class="ios-glass-btn ios-glass-btn-primary px-2.5 py-1 font-label text-label-sm">Publish to OSM</button>
+            <button id="edge-records-remove" type="button" class="ios-glass-btn ios-glass-btn-danger px-2.5 py-1 font-label text-label-sm">Remove (0)</button>
+          </div>
+          <div id="edge-duplicates" class="hidden ios-glass-card p-3 flex-col gap-1.5"></div>
+          <div id="edge-publish-form" class="hidden ios-glass-card p-3 flex-col gap-2">
+            <span class="font-label text-label-lg">Publish to OpenStreetMap</span>
+            <p class="font-body text-body-sm text-ink-muted">One changeset with the selected records (as nodes) and routes (as ways). The sandbox is for practice; the live map is what everyone sees.</p>
+            <select id="edge-publish-target" aria-label="Upload target" class="ios-glass-input px-2 py-1.5 font-label text-label-sm">
+              <option value="sandbox">OSM sandbox (master.apis.dev.openstreetmap.org)</option>
+              <option value="production">Live OpenStreetMap</option>
+            </select>
+            <label id="edge-publish-confirm-row" class="hidden items-center gap-2 font-body text-body-sm text-amber-pin">
+              <input id="edge-publish-confirm" type="checkbox" class="rounded" />
+              <span>I checked these features on the ground and want them on the live map</span>
+            </label>
+            <input id="edge-publish-token" type="password" autocomplete="off" spellcheck="false" placeholder="OAuth2 access token" aria-label="OpenStreetMap OAuth2 access token" class="ios-glass-input px-3 py-2 font-mono text-mono-sm" />
+            <input id="edge-publish-comment" type="text" placeholder="Changeset comment, e.g. Added benches surveyed on the river path" aria-label="Changeset comment" class="ios-glass-input px-3 py-2 font-body text-body-sm" />
+            <div class="flex gap-2">
+              <button id="edge-publish-cancel" type="button" class="ios-glass-btn flex-1 px-3 py-1.5 font-label text-label-sm">Cancel</button>
+              <button id="edge-publish-send" type="button" class="ios-glass-btn ios-glass-btn-primary flex-1 px-3 py-1.5 font-label text-label-sm">Upload</button>
+            </div>
+          </div>
+          <p id="edge-records-message" class="font-mono text-mono-sm ios-metric text-ink-muted min-h-[1.2em]" role="status" aria-live="polite"></p>
+          <div id="edge-records-list" class="flex flex-col gap-1.5"></div>
+        </div>
+
+        <!-- Guild -->
+        <div data-edge-panel="guild" class="hidden flex-col gap-2.5">
+          <div id="edge-profile" class="ios-glass-card p-3 flex flex-col gap-2"></div>
+          <div class="ios-glass-card p-3 flex flex-col gap-2">
+            <span class="font-label text-label-lg">Languages</span>
+            <p class="font-body text-body-sm text-ink-muted">Names are tagged in both, e.g. name:ja and name:en, when a sign shows them.</p>
+            <div class="grid grid-cols-2 gap-2">
+              <input id="edge-language-primary" type="text" maxlength="8" placeholder="Main, e.g. ja" aria-label="Main language code" class="ios-glass-input px-3 py-2 font-mono text-mono-sm" />
+              <input id="edge-language-secondary" type="text" maxlength="8" placeholder="Second, e.g. en" aria-label="Second language code" class="ios-glass-input px-3 py-2 font-mono text-mono-sm" />
+            </div>
+            <button id="edge-languages-save" type="button" class="ios-glass-btn self-start px-3 py-1.5 font-label text-label-sm">Save languages</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Record detail and AI review -->
+    <div id="edge-record-sheet" class="hidden absolute inset-0 z-[1150] bg-slate-deep/40 flex items-end" role="dialog" aria-modal="true" aria-label="Record">
+      <div class="ios-glass-sheet w-full max-h-[86dvh] rounded-t-3xl px-4 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col gap-3 overflow-y-auto">
+        <div class="ios-sheet-grabber" aria-hidden="true"></div>
+        <header class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <h2 id="edge-record-title" class="font-headline text-headline-md truncate"></h2>
+            <p id="edge-record-subtitle" class="font-mono text-mono-sm ios-metric text-ink-muted truncate"></p>
+          </div>
+          <button id="edge-record-close" type="button" aria-label="Close" class="ios-glass-btn w-9 h-9 shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>
+          </button>
+        </header>
+
+        <div class="ios-glass-card p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-label text-label-lg">Photos</span>
+            <label class="ios-glass-btn px-3 py-1 font-label text-label-sm cursor-pointer">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">add_a_photo</span>
+              <span>Add photo</span>
+              <input id="edge-record-add-photo" type="file" accept="image/*" capture="environment" class="hidden" />
+            </label>
+          </div>
+          <div id="edge-record-photos" class="flex gap-2 overflow-x-auto"></div>
+        </div>
+
+        <div class="ios-glass-card p-3 flex flex-col gap-2">
+          <span class="font-label text-label-lg">Position</span>
+          <p id="edge-record-position" class="font-mono text-mono-sm ios-metric text-ink-secondary whitespace-pre-line"></p>
+          <div class="flex items-center gap-2">
+            <label for="edge-record-distance" class="font-body text-body-sm text-ink-secondary shrink-0">Distance</label>
+            <input id="edge-record-distance" type="range" min="0" max="60" step="1" class="flex-1" />
+            <span id="edge-record-distance-value" class="font-mono text-mono-sm ios-metric text-accent-cyan w-12 text-right"></span>
+          </div>
+          <button id="edge-record-move-pin" type="button" class="ios-glass-btn self-start px-3 py-1 font-label text-label-sm">Correct position on the map</button>
+        </div>
+
+        <div class="ios-glass-card p-3 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-label text-label-lg">OSM tags</span>
+            <div class="flex gap-1.5">
+              <button id="edge-record-copy-tags" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Copy</button>
+              <button id="edge-record-autofix" type="button" class="ios-glass-btn px-2.5 py-1 font-label text-label-sm">Auto-Fix</button>
+            </div>
+          </div>
+          <div id="edge-record-notices" class="flex flex-col gap-1"></div>
+          <textarea id="edge-record-tags" rows="5" spellcheck="false" aria-label="OSM tags, one key=value per line" class="ios-glass-input px-3 py-2 font-mono text-mono-sm text-accent-cyan"></textarea>
+          <div id="edge-record-wiki" class="flex flex-wrap gap-x-3 gap-y-1 font-mono text-mono-sm"></div>
+          <input id="edge-record-summary" type="text" placeholder="Summary" aria-label="Summary" class="ios-glass-input px-3 py-2 font-body text-body-sm" />
+          <textarea id="edge-record-notes" rows="2" placeholder="Notes (kept on this device, not uploaded)" aria-label="Notes" class="ios-glass-input px-3 py-2 font-body text-body-sm"></textarea>
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="edge-record-status" aria-label="Status" class="ios-glass-input px-2 py-1.5 font-label text-label-sm">
+              <option value="draft_offline">Draft</option>
+              <option value="ai_enriched">Enriched</option>
+              <option value="ready_to_upload">Ready to upload</option>
+              <option value="uploaded">Submitted</option>
+            </select>
+            <button id="edge-record-save" type="button" class="ios-glass-btn ios-glass-btn-primary px-3 py-1.5 font-label text-label-sm">Save</button>
+          </div>
+        </div>
+
+        <div class="ios-glass-card p-3 flex flex-col gap-2">
+          <span class="font-label text-label-lg">Add / improve tags</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="edge-ai-mode" aria-label="How suggestions apply" class="ios-glass-input px-2 py-1.5 font-label text-label-sm">
+              <option value="enrich_merge">Add &amp; improve</option>
+              <option value="overwrite_all">Replace all</option>
+            </select>
+            <label class="flex items-center gap-1.5 font-body text-body-sm text-ink-secondary">
+              <input id="edge-ai-use-vlm" type="checkbox" checked class="rounded" />
+              <span>Use the VLM</span>
+            </label>
+            <button id="edge-ai-request" type="button" class="ios-glass-btn px-3 py-1.5 font-label text-label-sm">
+              <span class="material-symbols-outlined text-[15px]" aria-hidden="true">auto_awesome</span>
+              <span>Review suggestions</span>
+            </button>
+          </div>
+          <div id="edge-ai-review" class="hidden flex-col gap-2"></div>
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <button id="edge-record-export" type="button" class="ios-glass-btn px-3 py-1.5 font-label text-label-sm">Export .osm XML</button>
+          <button id="edge-record-remove" type="button" class="ios-glass-btn ios-glass-btn-danger px-3 py-1.5 font-label text-label-sm">Remove</button>
+        </div>
+        <p id="edge-record-message" class="font-mono text-mono-sm ios-metric text-ink-muted min-h-[1.2em]" role="status" aria-live="polite"></p>
+      </div>
+    </div>
   </div>
 
   <script src="vendor/leaflet/leaflet.js"></script>
