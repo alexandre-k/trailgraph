@@ -112,6 +112,8 @@ import {
   stopGpsTelemetry,
 } from "./gps-telemetry.js";
 import { initMapCompass } from "./map-compass.js";
+import { APP_TABS, APP_TAB_CHANGED_EVENT, initAppTabs } from "./app-tabs.js";
+import { initEdgeMapperTab } from "./edge-mapper.js";
 import { initSmartSearch, MAP_CHANGING_EVENT, refreshRecurringKeywords } from "./smart-search.js";
 import { initEdgeSelectionUi } from "./edge-selection-ui.js";
 import {
@@ -1613,6 +1615,12 @@ function boot() {
   map.on("contextmenu", handleMapLongPress);
   wireLongPressPinDrop(map);
   trackBottomOverlayHeight();
+  initEdgeMapperTab();
+  // Leaflet measures its container: the map needs a new size after its tab was hidden.
+  window.addEventListener(APP_TAB_CHANGED_EVENT, (event) => {
+    if (event.detail.tab === APP_TABS.TRAILGRAPH) map.invalidateSize();
+  });
+  initAppTabs();
 
   if (isBrowserStorageMode()) {
     applyBrowserStorageMode();
