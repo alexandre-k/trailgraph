@@ -5,6 +5,8 @@ dist/
 trailgraph.rl
 # Store of `trailgraph --demo` (DATA_DIR default in demo mode)
 demo-data/
+# Kept VLM replies (`$DATA_DIR/vlm-cache`, src/vlm_cache.rs)
+vlm-cache/
 # Local self-signed TLS certificate and private key (HTTPS_PORT)
 tls/
 # Julia notebook resolved manifest (generated per local Julia version from notebooks/Project.toml)

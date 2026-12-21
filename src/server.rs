@@ -59,6 +59,8 @@ pub struct AppState {
     pub credits: Arc<Mutex<i64>>,
     pub data_dir: PathBuf,
     pub static_dir: PathBuf,
+    /// VLM replies kept for reuse (`$DATA_DIR/vlm-cache`, `VLM_CACHE_DIR`; `None` with `VLM_CACHE=off`).
+    pub vlm_reply_cache_dir: Option<PathBuf>,
     /// Scans running in the background (`Prefer: respond-async`), by job id.
     map_jobs: Arc<Mutex<HashMap<String, MapJob>>>,
 }
@@ -106,6 +108,7 @@ impl AppState {
         Ok(Self {
             database,
             credits: Arc::new(Mutex::new(credits)),
+            vlm_reply_cache_dir: crate::vlm_cache::reply_cache_directory_from_env(&data_dir),
             data_dir,
             static_dir,
             map_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -1021,6 +1024,9 @@ async fn run_vlm_poi_refresh(
         timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
         // A POI refresh never needs the frame/legend answer.
         vlm_stages: crate::VlmStages::POIS_ONLY,
+        reply_cache_dir: app_state.vlm_reply_cache_dir.clone(),
+        // Refresh means "read again": a kept reply is replaced, not reused.
+        skip_cached_replies: true,
     };
     let mut plan_outcome = crate::plan_map_pois(&stored_rgb, &stored_image, &plan_options)
         .await
@@ -1808,6 +1814,7 @@ async fn handle_map_ingest(
         api_key: payload.api_key,
         vlm_url_override: payload.vlm_url,
         vlm_model_override: payload.vlm_model,
+        vlm_reply_cache_dir: app_state.vlm_reply_cache_dir.clone(),
         fixture_plan: payload.fixture_plan,
         snap_threshold_px: payload.snap_threshold_px,
         client_image_width: payload.client_image_width,

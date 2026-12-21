@@ -28,6 +28,7 @@ pub mod style;
 pub mod terminal_plot;
 pub mod trace;
 pub mod vlm;
+pub mod vlm_cache;
 
 pub use graph::{haversine, pixel_to_gps, AffineTransform, GeoBounds};
 pub use image;
@@ -63,6 +64,8 @@ pub struct ProcessMapRequest {
     pub vlm_url_override: Option<String>,
     /// Model to ask instead of `VLM_MODEL` (the person's own model, `vlm_model` on the wire).
     pub vlm_model_override: Option<String>,
+    /// Where VLM replies are kept and reused (`vlm_cache.rs`); `None` asks every time.
+    pub vlm_reply_cache_dir: Option<std::path::PathBuf>,
     pub fixture_plan: Option<VlmPlan>,
     pub snap_threshold_px: Option<f64>,
     pub client_image_width: Option<f64>,
@@ -182,6 +185,122 @@ pub fn encode_image_for_vlm(
 /// Longest side of the image labels are detected and cropped from: large enough for the
 /// VLM to read small map labels, independent of the CV working resolution.
 pub const LABEL_IMAGE_MAX_SIDE: u32 = 2048;
+
+/// Longest side of a whole-map image sent to the VLM (`VLM_MAX_IMAGE_SIDE` changes it): the size
+/// a scan's work image already has, so a POI refresh of a large stored photo sends no more.
+pub const DEFAULT_VLM_IMAGE_MAX_SIDE: u32 = 1280;
+/// JPEG quality of whole-map VLM images: the `image` crate's default, which these images were
+/// always sent at.
+pub const VLM_JPEG_QUALITY: u8 = 75;
+/// Context kept around the map artwork when the VLM image is cropped to it (of the longer side).
+const VLM_CROP_MARGIN_FRACTION: f64 = 0.02;
+/// Crop only when it removes at least this share of the image.
+const VLM_CROP_MIN_SAVING: f64 = 0.1;
+
+/// The whole-map image as sent to the VLM: cropped to the map artwork (title banner, facility
+/// table, board and margins left out) and scaled down to [`DEFAULT_VLM_IMAGE_MAX_SIDE`].
+/// Coordinates the VLM gives in this image go back to the full image with [`VlmImageView::uncrop_plan`].
+#[derive(Clone, Debug)]
+pub struct VlmImageView {
+    pub data_url: String,
+    pub width: usize,
+    pub height: usize,
+    /// The crop in `[0, 1]` UV of the full image: `[u_min, v_min, u_max, v_max]`.
+    pub crop_uv: [f64; 4],
+    /// Size of the JPEG sent, in bytes.
+    pub jpeg_bytes: usize,
+}
+
+impl VlmImageView {
+    /// A point in `[0, 1]` UV of the sent image → UV of the full image.
+    pub fn to_full_uv(&self, [u, v]: [f64; 2]) -> [f64; 2] {
+        let [u_min, v_min, u_max, v_max] = self.crop_uv;
+        [u_min + u * (u_max - u_min), v_min + v * (v_max - v_min)]
+    }
+
+    /// Move a plan the VLM gave for this image (POIs, you-are-here, map frame) to the full image.
+    pub fn uncrop_plan(&self, plan: &mut VlmPlan) {
+        for poi in &mut plan.pois {
+            [poi.x, poi.y] = self.to_full_uv([poi.x, poi.y]);
+        }
+        plan.you_are_here = plan.you_are_here.map(|point| self.to_full_uv(point));
+        plan.map_bbox = plan.map_bbox.map(|[x_min, y_min, x_max, y_max]| {
+            let [full_x_min, full_y_min] = self.to_full_uv([x_min, y_min]);
+            let [full_x_max, full_y_max] = self.to_full_uv([x_max, y_max]);
+            [full_x_min, full_y_min, full_x_max, full_y_max]
+        });
+    }
+
+    /// True when the image was cropped (not the whole frame).
+    pub fn is_cropped(&self) -> bool {
+        self.crop_uv != [0.0, 0.0, 1.0, 1.0]
+    }
+}
+
+/// `VLM_MAX_IMAGE_SIDE` when it is a number of at least 256, else [`DEFAULT_VLM_IMAGE_MAX_SIDE`].
+pub fn vlm_image_max_side_from_env() -> u32 {
+    std::env::var("VLM_MAX_IMAGE_SIDE")
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|side| *side >= 256)
+        .unwrap_or(DEFAULT_VLM_IMAGE_MAX_SIDE)
+}
+
+/// Crop `work_image` to the map artwork of `map_region` (when that saves at least 10 % of the
+/// image) with a small margin, scale it to `max_side`, and encode it as a JPEG data URL.
+pub fn prepare_vlm_image(work_image: &image::RgbImage, map_region: Option<&MapRegion>, max_side: u32) -> Result<VlmImageView, String> {
+    let (width, height) = (work_image.width().max(1) as f64, work_image.height().max(1) as f64);
+    let mut crop_uv = [0.0, 0.0, 1.0, 1.0];
+    if let Some(region) = map_region.filter(|region| region.width > 0 && region.height > 0) {
+        let [x_min, y_min, x_max, y_max] = region.label_bounds;
+        let (region_width, region_height) = (region.width as f64, region.height as f64);
+        let margin_u = VLM_CROP_MARGIN_FRACTION * width.max(height) / width;
+        let margin_v = VLM_CROP_MARGIN_FRACTION * width.max(height) / height;
+        let candidate = [
+            (x_min as f64 / region_width - margin_u).max(0.0),
+            (y_min as f64 / region_height - margin_v).max(0.0),
+            (x_max as f64 / region_width + margin_u).min(1.0),
+            (y_max as f64 / region_height + margin_v).min(1.0),
+        ];
+        let kept_share = (candidate[2] - candidate[0]) * (candidate[3] - candidate[1]);
+        if candidate[2] > candidate[0] && candidate[3] > candidate[1] && kept_share <= 1.0 - VLM_CROP_MIN_SAVING {
+            crop_uv = candidate;
+        }
+    }
+    // Whole pixels around the UV box (a hair of tolerance so 0.82 × 1000 stays 820, not 821).
+    let floor_pixel = |value: f64| (value + 1e-6).floor().max(0.0) as u32;
+    let ceil_pixel = |value: f64| (value - 1e-6).ceil().max(0.0) as u32;
+    let crop_x = floor_pixel(crop_uv[0] * width);
+    let crop_y = floor_pixel(crop_uv[1] * height);
+    let crop_width = ceil_pixel(crop_uv[2] * width).min(work_image.width()).saturating_sub(crop_x).max(1);
+    let crop_height = ceil_pixel(crop_uv[3] * height).min(work_image.height()).saturating_sub(crop_y).max(1);
+    // The UV box of the pixels actually kept, so coordinates map back exactly.
+    let crop_uv = [
+        crop_x as f64 / width,
+        crop_y as f64 / height,
+        (crop_x + crop_width) as f64 / width,
+        (crop_y + crop_height) as f64 / height,
+    ];
+    let cropped = DynamicImage::ImageRgb8(image::imageops::crop_imm(work_image, crop_x, crop_y, crop_width, crop_height).to_image());
+    let limit = max_side.max(128);
+    let sent = if cropped.width().max(cropped.height()) > limit {
+        cropped.resize(limit, limit, FilterType::Triangle)
+    } else {
+        cropped
+    };
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, VLM_JPEG_QUALITY)
+        .encode_image(&sent.to_rgb8())
+        .map_err(|error| format!("encode VLM image: {error}"))?;
+    let jpeg_bytes = jpeg.into_inner();
+    Ok(VlmImageView {
+        data_url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes)),
+        width: sent.width() as usize,
+        height: sent.height() as usize,
+        crop_uv,
+        jpeg_bytes: jpeg_bytes.len(),
+    })
+}
 
 /// Decode image bytes and apply their EXIF orientation, so every stage (calibration
 /// pins, VLM, CV) works on the photo upright, as a browser displays it, with the same
@@ -356,11 +475,8 @@ pub async fn plan_map_pois(
         }
     }
 
-    let image_data_url = match encode_jpeg_bytes(&DynamicImage::ImageRgb8(work_image.clone())) {
-        Ok(jpeg_bytes) => format!(
-            "data:image/jpeg;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&jpeg_bytes)
-        ),
+    let vlm_image = match prepare_vlm_image(work_image, map_region.as_ref(), vlm_image_max_side_from_env()) {
+        Ok(vlm_image) => vlm_image,
         Err(error) => {
             return PoiPlanning {
                 outcome: PlanOutcome {
@@ -373,13 +489,17 @@ pub async fn plan_map_pois(
             };
         }
     };
-    let mut outcome = plan_map_with_fallback(
-        &image_data_url,
-        work_image.width() as f64,
-        work_image.height() as f64,
-        options,
-    )
-    .await;
+    let mut outcome = plan_map_with_fallback(&vlm_image.data_url, vlm_image.width as f64, vlm_image.height as f64, options).await;
+    if outcome.status == PlanSource::Live {
+        vlm_image.uncrop_plan(&mut outcome.plan);
+        outcome.detail.push_str(&format!(
+            "; sent {}×{} px ({} KB){}",
+            vlm_image.width,
+            vlm_image.height,
+            vlm_image.jpeg_bytes / 1024,
+            if vlm_image.is_cropped() { ", cropped to the map" } else { "" }
+        ));
+    }
     let mut sanitize_report = None;
     if outcome.status == PlanSource::Live && stages.pois {
         let report = sanitize_plan_pois(&mut outcome.plan, map_region.as_ref());
@@ -459,6 +579,8 @@ pub async fn process_map_image(request: ProcessMapRequest) -> Result<ProcessedMa
         requested_map_type: request.requested_map_type.clone(),
         timeout_seconds: Some(crate::plan::DEFAULT_VLM_TIMEOUT_SECONDS),
         vlm_stages: request.vlm_stages,
+        reply_cache_dir: request.vlm_reply_cache_dir.clone(),
+        skip_cached_replies: false,
     };
     let poi_planning = plan_map_pois(&rgb_image, &decoded_image, &plan_options).await;
     let mut plan_outcome = poi_planning.outcome;
@@ -841,6 +963,7 @@ pub async fn reextract_map_network(
         api_key: None,
         vlm_url_override: None,
         vlm_model_override: None,
+        vlm_reply_cache_dir: None,
         fixture_plan: Some(empty_plan),
         snap_threshold_px: None,
         client_image_width: Some(width),
@@ -999,6 +1122,62 @@ pub async fn transpose_map_from_file<P: AsRef<std::path::Path>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn region_with_label_bounds(width: usize, height: usize, label_bounds: [usize; 4]) -> MapRegion {
+        MapRegion {
+            width,
+            height,
+            artwork: vec![false; width * height],
+            label_area: vec![false; width * height],
+            label_bounds,
+            fill_lab: [80.0, -20.0, 10.0],
+            fill_chroma_threshold: 12.0,
+        }
+    }
+
+    #[test]
+    fn vlm_image_is_cropped_to_the_map_and_answers_map_back() {
+        let work_image = image::RgbImage::from_pixel(1000, 500, image::Rgb([200, 210, 190]));
+        let region = region_with_label_bounds(1000, 500, [200, 100, 800, 400]);
+        let view = prepare_vlm_image(&work_image, Some(&region), 1280).expect("encode");
+        // 2 % of the longer side as margin: 20 px on each side.
+        assert_eq!(view.crop_uv, [0.18, 0.16, 0.82, 0.84]);
+        assert_eq!((view.width, view.height), (640, 340));
+        assert!(view.is_cropped());
+        assert!(view.data_url.starts_with("data:image/jpeg;base64,"));
+
+        let mut plan = VlmPlan {
+            map_bbox: Some([0.0, 0.0, 1.0, 1.0]),
+            you_are_here: Some([0.5, 0.5]),
+            pois: vec![VlmPoi {
+                id: "p1".into(),
+                name: "Gate".into(),
+                name_en: None,
+                category: "landmark".into(),
+                x: 0.25,
+                y: 1.0,
+            }],
+            ..Default::default()
+        };
+        view.uncrop_plan(&mut plan);
+        let close = |left: [f64; 2], right: [f64; 2]| (left[0] - right[0]).abs() < 1e-9 && (left[1] - right[1]).abs() < 1e-9;
+        assert!(close([plan.pois[0].x, plan.pois[0].y], [0.34, 0.84]));
+        assert!(close(plan.you_are_here.unwrap(), [0.5, 0.5]));
+        let bbox = plan.map_bbox.unwrap();
+        assert!(close([bbox[0], bbox[1]], [0.18, 0.16]) && close([bbox[2], bbox[3]], [0.82, 0.84]));
+    }
+
+    #[test]
+    fn vlm_image_keeps_the_frame_when_cropping_saves_little_and_shrinks_large_images() {
+        let work_image = image::RgbImage::from_pixel(2000, 1000, image::Rgb([200, 210, 190]));
+        let almost_everything = region_with_label_bounds(2000, 1000, [20, 10, 1990, 995]);
+        let view = prepare_vlm_image(&work_image, Some(&almost_everything), 1280).expect("encode");
+        assert_eq!(view.crop_uv, [0.0, 0.0, 1.0, 1.0]);
+        assert!(!view.is_cropped());
+        assert_eq!((view.width, view.height), (1280, 640));
+        let no_region = prepare_vlm_image(&work_image, None, 1280).expect("encode");
+        assert_eq!((no_region.width, no_region.height), (1280, 640));
+    }
 
     #[test]
     fn pixel_to_gps_inverse_and_bounds_round_trip() {
