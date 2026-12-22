@@ -276,18 +276,26 @@ export function updatePinSummaries() {
   updateCalibrationStatus();
 }
 
-/** Accent colour name of a pin: orange (1), cyan (2), amber (3+). */
-function pinAccent(pin) {
-  if (pin === 1) return "route-orange";
-  if (pin === 2) return "accent-cyan";
-  return "amber-300";
+/**
+ * Accent classes of a pin: orange (1), cyan (2), amber (3+). Full class names, not "bg-" + colour:
+ * the Tailwind build (`npm run build:css`) only emits classes it finds written out in
+ * web/index.html and web/js.
+ */
+const PIN_ACCENT_CLASSES = {
+  1: { dot: "bg-route-orange", border: "border-route-orange/70", text: "text-route-orange" },
+  2: { dot: "bg-accent-cyan", border: "border-accent-cyan/70", text: "text-accent-cyan" },
+  other: { dot: "bg-amber-300", border: "border-amber-300/70", text: "text-amber-300" },
+};
+
+function pinAccentClasses(pin) {
+  return PIN_ACCENT_CLASSES[pin] || PIN_ACCENT_CLASSES.other;
 }
 
 export function setPhotoActivePin(pin) {
   appState.activePhotoPin = pin;
-  const accent = pinAccent(pin);
+  const accentClasses = pinAccentClasses(pin);
   const dot = $("photo-step-dot");
-  if (dot) dot.className = "w-2 h-2 rounded-full shrink-0 bg-" + accent;
+  if (dot) dot.className = "w-2 h-2 rounded-full shrink-0 " + accentClasses.dot;
   const text = $("photo-step-text");
   if (text) text.textContent = "Active: Pin " + pin + " — pan photo under crosshair";
   const label = $("btn-set-photo-label");
@@ -295,10 +303,10 @@ export function setPhotoActivePin(pin) {
   const btn = $("btn-set-photo-pin");
   if (btn) {
     btn.className =
-      "ios-glass-btn w-full min-h-11 px-3 py-2 border-" + accent + "/70 font-label text-label-lg";
+      "ios-glass-btn w-full min-h-11 px-3 py-2 " + accentClasses.border + " font-label text-label-lg";
   }
   const icon = btn && btn.querySelector(".material-symbols-outlined");
-  if (icon) icon.className = "material-symbols-outlined text-[16px] text-" + accent;
+  if (icon) icon.className = "material-symbols-outlined text-[16px] " + accentClasses.text;
   const loupe = $("photo-loupe");
   if (loupe) {
     loupe.classList.toggle("border-route-orange", pin === 1);
