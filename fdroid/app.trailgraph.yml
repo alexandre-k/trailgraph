@@ -18,10 +18,10 @@ AntiFeatures:
     en-US: The satellite base map is loaded from Esri World Imagery, a proprietary tile service.
 
 Builds:
-  - versionName: 0.3.0
-    versionCode: 300
-    # The full hash of the commit that the v0.3.0 tag points to, as fdroiddata asks.
-    commit: 4da1f1e460266c738e7eecd678e379993510a699
+  - versionName: 0.3.1
+    versionCode: 301
+    # fdroiddata wants the full hash of the commit that the v0.3.1 tag points to.
+    commit: v0.3.1
     subdir: android/app
     sudo:
       - apt-get update
@@ -47,5 +47,5 @@ Builds:
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.3.0
-CurrentVersionCode: 300
+CurrentVersion: 0.3.1
+CurrentVersionCode: 301
