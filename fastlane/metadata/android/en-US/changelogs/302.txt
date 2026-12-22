@@ -1,0 +1,5 @@
+First F-Droid release.
+- Choose the vision model that reads map labels: llama.cpp, Ollama, LM Studio, OpenRouter, OpenAI or any OpenAI-compatible address, with your own key.
+- Scans send a smaller, cropped image to the model and reuse earlier replies for the same photo.
+- Satellite tiles you have seen stay on the phone and show offline.
+- Leaflet, the styles and the fonts ship inside the app: no CDN or Google Fonts requests.
