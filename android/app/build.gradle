@@ -10,8 +10,8 @@ android {
         // Keep these literal: F-Droid's update checker reads them from this file. versionCode =
         // major * 10000 + minor * 100 + patch of versionName, which matches the v<versionName> git tag,
         // package.json and Cargo.toml (fdroid/README.md → Releasing a new version).
-        versionCode 301
-        versionName "0.3.1"
+        versionCode 302
+        versionName "0.3.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

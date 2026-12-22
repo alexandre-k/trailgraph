@@ -30,7 +30,7 @@ Rules this follows: the [Inclusion Policy](https://f-droid.org/en/docs/Inclusion
   off (`-PtrailgraphLanHostsAutodetect=false`), and the server binary is built with remapped paths,
   one codegen unit, no build id and no `.comment` section. That makes it possible for F-Droid to
   publish an APK signed with your key (see "Signing" below).
-- **Versions.** `versionName` 0.3.1 and `versionCode` 301 in `android/app/build.gradle`, matching
+- **Versions.** `versionName` 0.3.2 and `versionCode` 302 in `android/app/build.gradle`, matching
   `package.json` and `Cargo.toml`. The rule is versionCode = major × 10000 + minor × 100 + patch.
 
 ## Anti-features
@@ -55,11 +55,11 @@ with a permissively licensed way to rotate the map.
 
 ## Releasing the first version
 
-1. Merge the pull request that sets version 0.3.1, then tag its merge commit and push the tag:
-   `git tag v0.3.1 && git push origin v0.3.1`. The tag must point at a commit whose
-   `android/app/build.gradle` says versionName 0.3.1 and versionCode 301.
-2. In `app.trailgraph.yml`, replace `commit: v0.3.1` with that commit's full hash
-   (`git rev-parse v0.3.1`).
+1. Merge the pull request that sets version 0.3.2, then tag its merge commit and push the tag:
+   `git tag v0.3.2 && git push origin v0.3.2`. The tag must point at a commit whose
+   `android/app/build.gradle` says versionName 0.3.2 and versionCode 302.
+2. In `app.trailgraph.yml`, replace `commit: v0.3.2` with that commit's full hash
+   (`git rev-parse v0.3.2`).
 3. Fork fdroiddata on GitLab, copy `app.trailgraph.yml` to `metadata/app.trailgraph.yml` on a
    new branch, and check it locally if you have fdroidserver:
    `fdroid readmeta && fdroid lint app.trailgraph && fdroid build -v -l app.trailgraph`.
