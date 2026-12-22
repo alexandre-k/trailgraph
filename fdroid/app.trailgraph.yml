@@ -20,8 +20,8 @@ AntiFeatures:
 Builds:
   - versionName: 0.3.0
     versionCode: 300
-    # fdroiddata wants the full hash of the commit that the v0.3.0 tag points to.
-    commit: v0.3.0
+    # The full hash of the commit that the v0.3.0 tag points to, as fdroiddata asks.
+    commit: 4da1f1e460266c738e7eecd678e379993510a699
     subdir: android/app
     sudo:
       - apt-get update
