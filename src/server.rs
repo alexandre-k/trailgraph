@@ -259,6 +259,7 @@ pub(crate) async fn serve_static_file(static_dir: &std::path::Path, uri: &Uri) -
                 "jpg" | "jpeg" => "image/jpeg",
                 "json" => "application/json",
                 "webmanifest" => "application/manifest+json",
+                "woff2" => "font/woff2",
                 _ => "application/octet-stream",
             };
             Response::builder()

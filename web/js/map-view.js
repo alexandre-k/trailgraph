@@ -21,6 +21,7 @@ import {
 import { describeOriginalMapView, fitOriginalImageZoom, northBearingOnImage } from "./original-image-projection.js";
 import { createOriginalImageCrs, originalPixelLatLng } from "./original-map-crs.js";
 import { clipLatLngsToImage, isLatLngOnImage } from "./original-map-clip.js";
+import { createCachedTileLayer } from "./cached-tile-layer.js";
 
 /** leaflet-rotate (loaded after Leaflet in index.html) adds `setBearing` / `getBearing`. */
 const ROTATION_PLUGIN_LOADED = typeof L.Map.prototype.setBearing === "function";
@@ -67,7 +68,9 @@ export function setMapBearing(targetMap, bearingDegrees) {
  */
 export const STABLE_ZOOM_TILE_OPTIONS = Object.freeze({ updateWhenZooming: false, keepBuffer: 4 });
 
-export const satLayer = L.tileLayer(
+// Every downloaded tile is kept on the device, so places you were still show offline (cached-tile-layer.js).
+export const satLayer = createCachedTileLayer(
+  L,
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
   { maxZoom: 19, attribution: "Esri World Imagery", ...STABLE_ZOOM_TILE_OPTIONS },
 );
