@@ -1,0 +1,60 @@
+# A.4 Glossary
+
+- **Affine transform**: a 6-parameter 2D linear warp plus shift ($\mathbf{x}' = A\mathbf{x} + \mathbf{t}$) that preserves straight lines and parallelism while adding shear and unequal axis stretch (3 pins, §7.2).
+- **Anchor / pin**: a pixel on the photo paired with its real-world GPS position.
+- **Anisotropic**: stretched unequally along different directions (like a rubber band pulled sideways; opposite of *isotropic*).
+- **Band**: a stroke of roughly constant width; a road or walkway on a map (§12).
+- **Bayes' rule**: the conditional-probability formula updating the chance of a hidden cause (a truly vanished trail) given imperfect evidence (a CV miss, §26.2).
+- **Bearing**: the map's rotation on screen, in degrees clockwise from north.
+- **B-tree**: a balanced multi-way search tree used by relational databases to index table keys in $O(\log E)$ time (§17).
+- **CEP**: circular error probable, the radius holding 50 % of 2D GPS fixes ($1.1774\,\sigma$, §21.1).
+- **CFAR**: constant false-alarm rate; a Cold War radar technique dividing a detector's strength by its local neighbourhood average (§13.2).
+- **Chamfer distance**: a fast integer-weighted approximation to Euclidean distance on a pixel grid (weights 3 orthogonal, 4 diagonal, within ±5.7 %, §14.1).
+- **Chebyshev distance ($\|\mathbf{p} - \mathbf{q}\|_\infty$)**: the chessboard king's-move distance $\max(|\Delta x|, |\Delta y|)$ (Part II Toolkit, §H.1).
+- **CIE $L^*a^*b^*$**: a perceptually uniform colour space separating lightness ($L^*$) from green–red ($a^*$) and blue–yellow ($b^*$) (§10.1).
+- **Closing**: morphological dilation followed by erosion; seals pinholes and fuses dashed strokes (§14.2).
+- **C/N₀**: carrier-to-noise density of a satellite radio signal, measured in dB-Hz (§21.2).
+- **Condition number ($\kappa$)**: ratio of a matrix's largest stretch to its smallest stretch; measures sensitivity to rounding and tap noise (§6, §7.3).
+- **Conformal**: angle-preserving; tiny circles on the ground remain circles on the map (Part II Toolkit, §5.1, §8.4).
+- **Convolution**: sliding a small grid of weights (a *kernel*) over an image, multiplying and summing neighbours to blur or measure curvature (Part III Toolkit).
+- **Dead end**: a path node connected to only one edge (degree 1).
+- **Dijkstra's algorithm**: greedy shortest-path search using a min-heap; guaranteed optimal when all edge weights are non-negative (§19.1).
+- **DLT (Direct Linear Transform)**: solving a $3\times 3$ homography from 4+ pin pairs by stacking linear equations $A\mathbf{h} = \mathbf{0}$ (§7.3).
+- **Eigenvalue / eigenvector**: a matrix's special stretch directions ($\mathbf{v}$) and stretch factors ($\lambda$); for the Hessian, they measure curvature across vs. along a trail (§13.1).
+- **Euclidean distance ($\|\mathbf{p} - \mathbf{q}\|_2$)**: ordinary straight-line crow-flies length $\sqrt{\Delta x^2 + \Delta y^2}$.
+- **GSD**: ground sample distance, real-world metres per photo pixel.
+- **Hartley normalization**: shifting points to $(0, 0)$ and scaling mean radius to $\sqrt{2}$ before running DLT so condition numbers stay tame (§7.3).
+- **Hausdorff distance**: the single worst-case distance between two shapes; brittle to a single outlier detour (§26.1).
+- **Haversine**: great-circle spherical distance formula on a round Earth (§8.3).
+- **HDOP**: Horizontal Dilution of Precision; how satellite sky geometry amplifies horizontal GPS noise (Part V Toolkit).
+- **Hessian matrix ($\mathbf{H}_\sigma$)**: the $2\times 2$ matrix of second partial derivatives measuring local ridge vs. blob curvature (§13.1).
+- **Homogeneous coordinates ($\tilde{\mathbf{x}}$)**: appending `1` to $(x, y)$ to form $(x, y, 1)$ so translation and perspective division fit in one $3\times 3$ matrix (§7.3).
+- **Homography**: an 8-DOF $3\times 3$ projective warp mapping a flat plane seen by an angled camera (§7.3).
+- **Hysteresis thresholding**: using a strict seed threshold plus a generous connected-growth threshold so trails survive shadows without background noise (§12.2).
+- **Idempotent**: safe to repeat without duplicating work or changing the outcome (Part VI Toolkit, §25).
+- **Index-free adjacency**: native graph storage where each node holds direct pointers to its incident relationships, giving $O(k \cdot d_{\text{avg}})$ traversal independent of total database size (§17).
+- **Jacobian matrix ($J_f$)**: the $2\times 2$ matrix of first partial derivatives of a 2D map; its determinant measures area stretch and catches fold-overs (§7.4).
+- **Junction**: a path node where three or more edges meet, or a POI split point.
+- **Kleene three-valued logic ($K_3$)**: truth algebra with `TRUE`, `FALSE`, and `NULL` ("unknown") used by SQL and Cypher; `WHERE` drops both `FALSE` and `NULL`, requiring `coalesce(...)` on optional properties (§20.1).
+- **Kruskal's algorithm**: greedy minimum-spanning-forest algorithm using Union–Find to reconnect broken trail islands without creating cycles (§15.3).
+- **Manhattan distance ($\|\mathbf{p} - \mathbf{q}\|_1$)**: city-block taxi distance $|\Delta x| + |\Delta y|$.
+- **Map view**: the original signboard photo displayed with live GPS, paths, and routes aligned directly on the artwork (§9.6).
+- **Medial axis**: the centre spine of a thick stroke—the ridge of its distance transform (§14.1).
+- **Morphology**: shape-based pixel operations (erosion, dilation, opening, closing, thinning; §14).
+- **Opening**: morphological erosion followed by dilation; erases skinny text whiskers while preserving wide roads (§14.2).
+- **Otsu's method**: automatic histogram cut maximizing between-class variance to separate ink from paper (§10.3).
+- **POI**: point of interest, a named place on the map (lodge, toilet, lift station).
+- **Procrustes problem**: closed-form least-squares fit of a rigid similarity across $n$ point pairs (§5).
+- **Ramer–Douglas–Peucker (RDP)**: recursive polyline simplifier keeping vertices farther than $\varepsilon$ from each chord (§14.5).
+- **Rayleigh distribution**: probability distribution of radial distance $\sqrt{e^2 + n^2}$ for two independent normal errors (§21.1).
+- **Rectification**: warping an oblique or hand-drawn signboard photo onto a flat north-up metric ground plane (§7).
+- **Similarity transform**: slide, spin, and uniform zoom (4 DOF, solved in one complex division from 2 pins; §5).
+- **Snap**: attach a place or GPS position perpendicularly to the nearest point of a path (§18).
+- **Standalone scan**: the on-device JavaScript pipeline that runs with zero server connectivity (§22.3).
+- **Tangent plane**: a flat local map sheet resting against the curved Earth at one central latitude/longitude (§4, §8.2).
+- **Thin-plate spline (TPS)**: minimum-bending-energy rubber-sheet interpolant ($U(r) = r^2\ln r$) passing exactly through every control pin (§7.4).
+- **Trail isomorphism**: openCypher's pattern-matching rule forbidding the same relationship ID from appearing twice in one matched path, while still permitting vertices (and separate `-rev` twins) to repeat (§17).
+- **Union–Find (Disjoint Set)**: near-$O(1)$ club-membership tracker used by Kruskal's algorithm to detect cycles (§15.3).
+- **VLM**: vision-language model; reads text labels, pictograms, and ski run badges (§16).
+- **WAL (Write-Ahead Log)**: append-only commit log embedded inside `trailgraph.rl` ensuring crash-safe ACID durability until folded into pages by `checkpoint()` (§17.6).
+- **Zhang–Suen thinning**: two-sub-iteration parallel skeletonization algorithm used on the phone (§14.3).
