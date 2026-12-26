@@ -1,0 +1,59 @@
+$schema: https://api.gitbook.com/gitbook-docs.yaml
+version: 1
+site:
+  title: TrailGraph Documentation
+  structure:
+    - type: section
+      key: section-guide
+      title: Guide
+      path: guide
+      default: true
+      children:
+        - type: space
+          key: space-complete-guide
+          title: "TrailGraph: The Complete Guide"
+          path: complete-guide
+          default: true
+          content:
+            directory: ./gitbook
+            language: en
+    - type: section
+      key: section-engineering
+      title: Engineering & Packaging
+      path: engineering
+      children:
+        - type: space
+          key: space-notebooks
+          title: Interactive Notebooks
+          path: notebooks
+          default: true
+          content:
+            directory: ./notebooks
+            language: en
+        - type: space
+          key: space-fdroid
+          title: F-Droid Packaging
+          path: fdroid
+          content:
+            directory: ./fdroid
+            language: en
+        - type: space
+          key: space-web-vendor
+          title: Web Vendor Assets
+          path: web-vendor
+          content:
+            directory: ./web/vendor
+            language: en
+    - type: section
+      key: section-research
+      title: Research
+      path: research
+      children:
+        - type: space
+          key: space-market-research
+          title: Market Research
+          path: market-research
+          default: true
+          content:
+            directory: ./docs/market-research
+            language: en
