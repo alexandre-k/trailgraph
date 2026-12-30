@@ -15,3 +15,5 @@ notebooks/Manifest.toml
 edge-photos/
 # Python bytecode (docs/assets figure scripts)
 __pycache__/
+# The book: generated pages, figures and LaTeX (book/build.py)
+book/build/
