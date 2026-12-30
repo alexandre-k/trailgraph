@@ -1,0 +1,161 @@
+# Index of the printed book. One entry per line: `Entry = phrase | other phrase`. Without `=`, the entry is
+# its own phrase. `!` makes a sub-entry, `sort key@shown form` files an entry elsewhere, and backquotes set code.
+# book.lua lists the first mention in each chapter, in bold where the guide defines the term.
+A* search = a* with haversine | a* bridging | a* visits | a* is dijkstra
+accuracy circle
+affine transform = affine map | affine transform | affine
+Alberti, Leon Battista = alberti
+anchor = anchors | anchor
+anisotropy = anisotropic | anisotropy
+B-tree
+Bayes, Thomas = thomas bayes
+Bayes' rule = bayes' rule | bayes' theorem
+bag semantics = bag semantics | bag (multiset) semantics
+Big-O notation
+binary heap = binary min-heap | binary heap | binaryheap | min-heap
+Bookstein, Fred = bookstein
+box blur = box blur | box blurs | box-blur
+Braille, trail maps in = braille
+breadth-first search = breadth-first search | bfs
+bridging of gaps = bridging solver | bridging the gaps | candidate bridge | bridge builder
+C/N0@C/N₀ = c/n₀
+Capacitor = capacitorhttp | capacitor
+CEP = cep | circular error probable
+CFAR = constant false-alarm rate | cfar
+chamfer distance = chamfer 3-4 | chamfer
+changeset, OpenStreetMap = changeset
+Chebyshev distance
+Chebyshev, Pafnuty = pafnuty
+chroma = chroma
+CIE Lab = cie lab
+closing, morphological = morphological closing | closing
+Codd, Edgar F. = codd
+coherence, orientation = coherence
+combinatorial explosion = combinatorial explosion | combinatorial path explosion | explodes
+complex conjugate
+complex numbers
+condition number
+conditioning = conditioning
+conformal map = conformal
+convolution
+coordinate systems = coordinate systems | coordinate space
+coverage = coverage fraction | coverage
+covariance
+Cypher = cypher
+`coalesce` = coalesce
+determinant
+Dijkstra, Edsger = edsger
+Dijkstra's algorithm = dijkstra's algorithm | dijkstra
+Direct Linear Transform = direct linear transform | dlt
+distance transform
+Doppler shift
+dot product
+ellipsoid
+eigenvalues = eigenvalues | eigenvalue
+embedded server = embedded server | embeddedserver.java
+erosion and dilation = erosion | erode
+Euler, Leonhard = leonhard euler
+F-Droid
+Frangi, Alejandro = frangi
+Gauss, Carl Friedrich = carl friedrich
+Gaussian blur = gaussian blur | gaussian
+GNSS = gnss
+graph, property = property graph | property-graph
+graph theory
+ground sample distance = ground sample distance | gsd
+haversine formula = haversine
+Hartley normalization = hartley normalization | hartley's fix
+Hartley, Richard = richard hartley | hartley, r.
+Hausdorff distance
+Hausdorff, Felix = felix hausdorff
+HDOP = hdop
+heading = heading | course over ground
+Hesse, Otto = hesse
+Hessian matrix = hessian
+homogeneous coordinates
+homography
+horizon = horizon guard | horizon line | horizon
+hysteresis
+idempotence = idempotent | idempotency
+index-free adjacency
+isomorphism, trail = trail isomorphism
+Jacobi, Carl Gustav = carl jacobi | jacobi
+Jacobian matrix = jacobian
+JSON repair = repair truncation | json repair
+Julia notebooks = julia
+junction clustering = cluster junctions | junction clustering
+Kleene, Stephen Cole = kleene
+Konigsberg@Königsberg, Seven Bridges of = königsberg
+Kruskal, Joseph = joseph bernard
+Kruskal's algorithm = kruskal's algorithm | kruskal's minimum | kruskal
+label strips = label strips | strips
+lattice of guessed positions = lattices | lattice
+Leaflet = leaflet
+least squares = least squares | least-squares
+Lindeberg, Tony = lindeberg
+long-press = long-press
+Manhattan distance
+map region = map region | map's artwork
+medial axis
+Mercator, Gerardus = gerardus
+Mercator projection = web mercator
+OpenStreetMap!merging with = osm merge | two-way openstreetmap merge | osm data merge
+morphology = morphology
+multipath
+Newton, Isaac = sir isaac newton
+Newton's method
+non-maximum suppression
+north, on the photo = own north | north-lock
+`NULL` = three-valued null | null
+numerical guards = numerical guards | numerical guard
+opening, morphological = morphological opening | opening
+OpenStreetMap = openstreetmap
+Otsu, Nobuyuki = nobuyuki
+Otsu's method = otsu's method | otsu
+overfitting
+Overpass API = overpass
+path filter
+Peucker, Thomas = thomas peucker
+pins, placing = pins far apart | where to put your pins | two pins
+POI (point of interest) = points of interest | poi
+Procrustes problem = procrustes
+Rayleigh distribution
+Ramer, Urs = urs ramer
+Ramer--Douglas--Peucker = ramer–douglas–peucker | rdp
+Rayleigh, Lord = lord rayleigh
+rectification = rectification
+RelateDB = relatedb
+ridge detection = ridge detector | ridge
+RMS error = rms
+Rust = rust
+satellites = satellites
+scale space = scale-normalized | six scales | six-scale
+similarity transform = similarity transform | similarity
+singular value = singular value
+skeleton = skeleton
+ski maps = ski map | ski maps
+Smart Search = smart search
+snapping = snapping
+speed bump, ridge as = speed bump
+sRGB = srgb
+standalone scan = standalone scan | standalone pipeline
+standard deviation
+step-free routes = step-free
+structure tensor
+tangent plane
+Taylor, Brook = brook taylor
+Taylor series
+thin-plate spline
+thinning = thinning
+tile seams = tile seams
+trilateration
+Umeyama, Shinji = umeyama
+union--find = union–find | disjoint set
+`UNWIND` = unwind
+vision-language model = vision-language model | vlm
+WAL = write-ahead log | embedded wal
+war stories = war stories
+Wessel, Caspar = caspar wessel
+WGS84 = wgs84
+whiteness = whiteness
+Zhang--Suen thinning = zhang–suen

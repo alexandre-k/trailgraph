@@ -1,0 +1,60 @@
+name: Publish the web edition of the book
+
+# Puts the web edition on GitHub Pages when the book changes on master. Until Pages is switched on
+# (Settings, Pages, Source: "GitHub Actions") the book is still built and the publishing is skipped.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "docs/**"
+      - "book/**"
+      - ".github/workflows/build-guide.yml"
+      - ".github/workflows/publish-book.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-guide.yml
+
+  check-pages:
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    outputs:
+      enabled: ${{ steps.lookup.outputs.enabled }}
+    steps:
+      - name: See whether GitHub Pages is switched on for GitHub Actions
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)
+          if [ "$source" = "workflow" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The web edition was built but not published: set Settings > Pages > Source to GitHub Actions."
+          fi
+
+  deploy:
+    needs: [build, check-pages]
+    if: needs.check-pages.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

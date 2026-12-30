@@ -1,147 +1,6 @@
 ---
 title: "TrailGraph: The Complete Guide"
 subtitle: "From a photo of a signboard to turn-by-turn directions: geometry, vision, graphs and GNSS, with every derivation shown"
-geometry:
-  - margin=0.85in
-header-includes: |
-  ```{=latex}
-  \emergencystretch=3em
-  \relpenalty=100
-  \binoppenalty=150
-  \directlua{
-    luaotfload.add_fallback("notoseriffallback", {
-      "Noto Serif CJK JP:mode=harf;",
-      "Noto Sans CJK JP:mode=harf;",
-      "Noto Sans Math:mode=harf;",
-      "Noto Sans Symbols:mode=harf;",
-      "Noto Sans Symbols 2:mode=harf;"
-    })
-    luaotfload.add_fallback("notosansfallback", {
-      "Noto Sans CJK JP:mode=harf;",
-      "Noto Sans Math:mode=harf;",
-      "Noto Sans Symbols:mode=harf;",
-      "Noto Sans Symbols 2:mode=harf;"
-    })
-    luaotfload.add_fallback("notomonofallback", {
-      "Noto Sans Mono CJK JP:mode=harf;",
-      "Noto Sans Math:mode=harf;",
-      "Noto Sans Symbols:mode=harf;",
-      "Noto Sans Symbols 2:mode=harf;"
-    })
-  }
-  \setmainfont[RawFeature={fallback=notoseriffallback}]{Noto Serif}
-  \setsansfont[RawFeature={fallback=notosansfallback}]{Noto Sans}
-  \setmonofont[RawFeature={fallback=notomonofallback}]{Noto Sans Mono}
-  \linespread{1.22}
-  \setlength{\parskip}{6pt}
-  \setlength{\parindent}{0pt}
-  \usepackage{microtype}
-  \usepackage{xurl}
-  \usepackage{titlesec}
-  \usepackage[most]{tcolorbox}
-  \usepackage{etoolbox}
-  \definecolor{headnavy}{HTML}{1B365D}
-  \definecolor{headteal}{HTML}{0E5A6D}
-  \definecolor{headrust}{HTML}{9B2C2C}
-  \titleformat{\section}{\Large\sffamily\bfseries\color{headnavy}}{\thesection}{0.6em}{}[\vspace{3pt}{\color{headnavy}\titlerule[0.8pt]}]
-  \titlespacing*{\section}{0pt}{20pt plus 4pt minus 2pt}{10pt plus 2pt}
-  \titleformat{\subsection}{\large\sffamily\bfseries\color{headteal}}{\thesubsection}{0.5em}{}
-  \titlespacing*{\subsection}{0pt}{16pt plus 3pt minus 2pt}{6pt plus 2pt}
-  \titleformat{\subsubsection}{\normalsize\sffamily\bfseries\color{headrust}}{\thesubsubsection}{0.5em}{}
-  \titlespacing*{\subsubsection}{0pt}{12pt plus 2pt minus 2pt}{4pt plus 1pt}
-  \definecolor{conceptbg}{HTML}{EEF6FF}
-  \definecolor{conceptbar}{HTML}{2B6CB0}
-  \definecolor{symbolbg}{HTML}{FFF8EB}
-  \definecolor{symbolbar}{HTML}{D97706}
-  \definecolor{storybg}{HTML}{F0FAF4}
-  \definecolor{storybar}{HTML}{2F855A}
-  \definecolor{profilebg}{HTML}{F8F5F0}
-  \definecolor{profilebar}{HTML}{7C5C3E}
-  \definecolor{exercisebg}{HTML}{F3F0FF}
-  \definecolor{exercisebar}{HTML}{6D28D9}
-  \definecolor{solutionbg}{HTML}{F0FDFA}
-  \definecolor{solutionbar}{HTML}{0F766E}
-  \definecolor{vscodebg}{HTML}{1E1E1E}
-  \definecolor{vscodeborder}{HTML}{3C3C3C}
-  \definecolor{vscodefg}{HTML}{D4D4D4}
-  \newtcolorbox{conceptbox}{
-    enhanced, breakable,
-    colback=conceptbg, colframe=conceptbg,
-    borderline west={3.5pt}{0pt}{conceptbar},
-    boxrule=0pt, arc=3pt,
-    left=14pt, right=14pt, top=12pt, bottom=12pt,
-    before skip=14pt, after skip=14pt,
-    before upper={\tcbset{breakable=false}\setlength{\parskip}{6pt}}
-  }
-  \newtcolorbox{symbolbox}{
-    enhanced, breakable,
-    colback=symbolbg, colframe=symbolbg,
-    borderline west={3.5pt}{0pt}{symbolbar},
-    boxrule=0pt, arc=3pt,
-    left=14pt, right=14pt, top=12pt, bottom=12pt,
-    before skip=14pt, after skip=14pt,
-    before upper={\tcbset{breakable=false}\setlength{\parskip}{6pt}}
-  }
-  \newtcolorbox{storybox}{
-    enhanced, breakable,
-    colback=storybg, colframe=storybg,
-    borderline west={3.5pt}{0pt}{storybar},
-    boxrule=0pt, arc=3pt,
-    left=14pt, right=14pt, top=12pt, bottom=12pt,
-    before skip=14pt, after skip=14pt,
-    before upper={\tcbset{breakable=false}\setlength{\parskip}{6pt}}
-  }
-  \newtcolorbox{profilebox}{
-    enhanced, breakable,
-    colback=profilebg, colframe=profilebg,
-    borderline west={3.5pt}{0pt}{profilebar},
-    boxrule=0pt, arc=3pt,
-    left=14pt, right=14pt, top=12pt, bottom=12pt,
-    before skip=14pt, after skip=14pt,
-    before upper={\tcbset{breakable=false}\setlength{\parskip}{6pt}}
-  }
-  \newtcolorbox{exercisebox}{
-    enhanced, breakable,
-    colback=exercisebg, colframe=exercisebg,
-    borderline west={3.5pt}{0pt}{exercisebar},
-    boxrule=0pt, arc=3pt,
-    left=14pt, right=14pt, top=12pt, bottom=12pt,
-    before skip=14pt, after skip=14pt,
-    before upper={\tcbset{breakable=false}\setlength{\parskip}{6pt}}
-  }
-  \newtcolorbox{solutionbox}{
-    enhanced, breakable,
-    colback=solutionbg, colframe=solutionbg,
-    borderline west={3.5pt}{0pt}{solutionbar},
-    boxrule=0pt, arc=3pt,
-    left=14pt, right=14pt, top=12pt, bottom=12pt,
-    before skip=14pt, after skip=14pt,
-    before upper={\tcbset{breakable=false}\setlength{\parskip}{6pt}}
-  }
-  \newtcolorbox{vscodebox}{
-    enhanced, breakable,
-    colback=vscodebg, colframe=vscodeborder,
-    colupper=vscodefg,
-    boxrule=0.6pt, arc=3pt,
-    left=10pt, right=10pt, top=8pt, bottom=8pt,
-    before skip=10pt, after skip=10pt
-  }
-  \AtBeginDocument{%
-    \ifdef{\Shaded}{%
-      \renewenvironment{Shaded}{\begin{vscodebox}}{\end{vscodebox}}%
-    }{}%
-  }
-  \usepackage{fvextra}
-  \AtBeginDocument{%
-    \DefineVerbatimEnvironment{Highlighting}{Verbatim}{%
-      breaklines=true,
-      breakanywhere=true,
-      breaksymbolleft={},
-      commandchars=\\\{\},
-      fontsize=\small
-    }%
-  }
-  ```
 ---
 
 # TrailGraph: The Complete Guide
@@ -154,7 +13,7 @@ This is the one document about how TrailGraph works. It replaces the five earlie
 
 You can read this book straight through from cover to cover, or jump directly to the chapter you need. **Zero prior background in linear algebra, complex numbers, computer vision, graph theory, or geodesy is assumed**: every technical word, Greek letter, hat, bar, and bracket is unpacked in plain English the very first time it appears.
 
-To keep the book effortless to navigate, six color-coded callout boxes and dark-themed code panels act as visual signposts:
+To keep the book effortless to navigate, six color-coded callout boxes and shaded code panels act as visual signposts:
 
 ::: {.concept}
 **Blue Concept Boxes (`conceptbox`).** Plain-English mental models, etymologies, and everyday metaphors (rubber bands, speed bumps, chess kings, onions) *before* any equation appears.
@@ -180,7 +39,7 @@ To keep the book effortless to navigate, six color-coded callout boxes and dark-
 **Teal Worked Solutions (`solutionbox`).** Every single exercise across all three difficulty levels is followed immediately by a complete, line-by-line worked solution showing every intermediate number, unit conversion, and *"Why it matters in TrailGraph"* takeaway.
 :::
 
-All Rust, JavaScript, SQL/Cypher, and shell snippets are rendered in a **Visual Studio Code Dark+ (`#1E1E1E`)** theme so code stands out cleanly from prose. In addition, the original three depth markers remain intact:
+All Rust, JavaScript, SQL/Cypher, and shell snippets sit on a tinted panel with quiet syntax colours so code stands out cleanly from prose. In addition, the original three depth markers remain intact:
 
 > **The Big Picture.** Plain words, no formulas. If you have ever stretched a sticker over a globe, you can follow these. Read only these boxes and you will still know how a photo turns into directions.
 
@@ -4057,7 +3916,7 @@ for cell_x in min_cell.0..=max_cell.0 {
 :::
 
 **Going further / potential improvements.**
-- *Direction-aware (oriented) coverage*: at a tight switchback or parallel road, a sample might lie within $\tau$ of the *wrong* way running perpendicularly. Requiring the local tangent of $P$ and $W$ to agree within e.g. $45°$ (`|\cos\Delta\theta| \ge 0.707`) would prevent false matches at crossings without losing tolerance to curved bends.
+- *Direction-aware (oriented) coverage*: at a tight switchback or parallel road, a sample might lie within $\tau$ of the *wrong* way running perpendicularly. Requiring the local tangent of $P$ and $W$ to agree within e.g. $45°$ ($|\cos\Delta\theta| \ge 0.707$) would prevent false matches at crossings without losing tolerance to curved bends.
 
 ### 26.2 Why a missing feature is only a candidate
 
@@ -4321,18 +4180,17 @@ python3 docs/assets/generate_figures.py
 
 `generate_figures.py` needs Python 3 with NumPy and Matplotlib, writes the PNGs next to itself in `docs/assets/`, and produces identical images on every run (every random draw is seeded).
 
-## A.2 Building a PDF
+## A.2 Building the book
 
-The guide is Markdown with LaTeX mathematics, O'Reilly-style book typography (`Noto Serif` + `Noto Sans` + `Noto Sans Mono` with full CJK/Math/Symbols HarfBuzz fallbacks), colored `titlesec` headings, six spacious `tcolorbox` environments (`docs/callout-boxes.lua` with automatic table-width balancing and breakable inline code), and Visual Studio Code Dark+ (`#1E1E1E`) syntax highlighting (`docs/vscode-dark.theme`). Build into `/tmp/trailgraph-guide.pdf` with:
+This file is the only source of the book. `book/build.py` typesets it twice: as a printed book (PDF, set with LuaLaTeX) and as a website with the same chapters, figures and colours.
 
 ```bash
-pandoc docs/TRAILGRAPH_GUIDE.md -o /tmp/trailgraph-guide.pdf \
-  --pdf-engine=lualatex --resource-path=docs \
-  --lua-filter=docs/callout-boxes.lua \
-  --highlight-style=docs/vscode-dark.theme
+python3 book/build.py        # the PDF and the website
+python3 book/build.py pdf    # book/build/trailgraph-guide.pdf
+python3 book/build.py web    # book/build/site/index.html
 ```
 
-The `Noto Serif CJK JP` / `Noto Sans CJK JP` fallback fonts ensure Japanese signboard labels render seamlessly. Without LaTeX, running pandoc with `-s --mathml --resource-path=docs --lua-filter=docs/callout-boxes.lua --highlight-style=docs/vscode-dark.theme -o /tmp/guide.html` produces a standalone HTML book with matching colored boxes and Dark+ code panels.
+`book/README.md` lists the fonts and packages it needs, and where the author's name, a publisher and an ISBN go. The figures are redrawn as vector art at page size from the same `generate_figures.py`, so the numbers in print and on screen cannot drift apart.
 
 ## A.3 Symbol & Notation Decoder
 
