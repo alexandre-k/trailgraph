@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
+from PIL import Image, ImageDraw, ImageFont
 
 from build import BOOK_DIRECTORY, BUILD_DIRECTORY, PDF_NAME, SOURCE_ASSETS, draw_images, pandoc, shrink
 
@@ -213,7 +214,7 @@ def write_pages(site: Path, pages: list[Page], edition: dict[str, str], title: s
     download = f'<a class="button quiet" href="{edition["pdf"]}">Download the PDF</a>' if edition["pdf"] else ""
     author = f'<p class="author">{html.escape(edition["author"])}</p>' if edition["author"] else ""
     main = f"""<main class="front">
-<section class="hero"><img src="cover.jpg" alt="Cover of the book: trails over contour lines" width="600" height="740">
+<section class="hero"><img src="cover.jpg" alt="Cover of {html.escape(title, quote=True)}" width="600" height="740">
 <div><h1>{html.escape(name)}<span>{html.escape(kind)}</span></h1><p class="subtitle">{html.escape(subtitle)}</p>{author}
 <p class="actions"><a class="button" href="{pages[0].file_name}">Start reading</a> {download}</p>
 <p class="edition">Describes TrailGraph {edition["version"]}, revision {edition["commit"]}, {edition["date"]}. Copyright © {html.escape(edition["copyright"])}, released under the MIT License.</p></div></section>
@@ -256,6 +257,41 @@ def copy_fonts(site: Path) -> str:
     return "\n".join(rules)
 
 
+def print_cover(artwork: Path, target: Path, title: str, subtitle: str, author: str) -> None:
+    """Set the title on the cover drawing, placed as on the cover of the PDF (sizes in points)."""
+    with Image.open(artwork) as image:
+        cover = image.convert("RGB")
+    pixels_per_point = cover.width / (7.5 * 72)
+    pen = ImageDraw.Draw(cover)
+    left, baseline = 0.72 * 72, 0.95 * 72
+
+    def write(text: str, weight: str, size: float, leading: float, width: float) -> None:
+        nonlocal baseline
+        font = ImageFont.truetype(str(FONT_ROOT / f"adobe/sourcesanspro/SourceSansPro-{weight}.otf"), size * pixels_per_point)
+        lines = [""]
+        for word in text.split():
+            longer = f"{lines[-1]} {word}".strip()
+            if font.getlength(longer) > width * pixels_per_point:
+                lines.append(word)
+            else:
+                lines[-1] = longer
+        for line in lines:
+            baseline += leading
+            pen.text((left * pixels_per_point, baseline * pixels_per_point), line, "white", font, anchor="ls")
+
+    name, _, kind = title.partition(": ")
+    write(name, "Semibold", 57, 41, 6.1 * 72)
+    baseline += 8
+    write(kind, "Light", 26, 33, 4.6 * 72)
+    rule_top = (baseline + 22) * pixels_per_point
+    pen.rectangle((left * pixels_per_point, rule_top, (left + 45) * pixels_per_point, rule_top + 1.6 * pixels_per_point), "white")
+    baseline += 24 + 8
+    write(subtitle, "Regular", 12.2, 16.8, 3.7 * 72)
+    baseline = (9.25 - 0.42) * 72 - 17
+    write(author, "Semibold", 14, 17, 6.1 * 72)
+    cover.save(target, quality=90, optimize=True)
+
+
 def build_site(edition: dict[str, str], markdown: Path, title: str, subtitle: str) -> Path:
     draw_images("svg")
     single_page = BUILD_DIRECTORY / "guide.html"
@@ -275,6 +311,7 @@ def build_site(edition: dict[str, str], markdown: Path, title: str, subtitle: st
         shrink(portrait, site / "portraits" / f"{portrait.stem}.jpg", 420)
     for artwork in sorted((BUILD_DIRECTORY / "artwork-png").glob("*.png")):
         shrink(artwork, site / f"{artwork.stem}.jpg", 1400)
+    print_cover(BUILD_DIRECTORY / "artwork-png" / "cover.png", site / "cover.jpg", title, subtitle, edition["author"])
     style = (BOOK_DIRECTORY / "web" / "book.css").read_text(encoding="utf-8")
     (site / "book.css").write_text(f"{copy_fonts(site)}\n{code_colours}\n{style}", encoding="utf-8")
     for name in ("search.js", "icon.svg"):

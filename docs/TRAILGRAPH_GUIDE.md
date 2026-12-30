@@ -1,11 +1,11 @@
 ---
-title: "TrailGraph: The Complete Guide"
-subtitle: "From a photo of a signboard to turn-by-turn directions: geometry, vision, graphs and GNSS, with every derivation shown"
+title: "TrailGraph: From Signboard Maps to Turn-by-Turn Navigation"
+subtitle: "Geometry, computer vision, graph algorithms and satellite positioning, derived step by step"
 ---
 
-# TrailGraph: The Complete Guide
+# TrailGraph: From Signboard Maps to Turn-by-Turn Navigation
 
-*From a photo of a signboard to turn-by-turn directions: geometry, vision, graphs and GNSS, with every derivation shown.*
+*Geometry, computer vision, graph algorithms and satellite positioning, derived step by step.*
 
 This is the one document about how TrailGraph works. It replaces the five earlier notes: `transposition-math.md`, `MATH_FOR_10YO.md`, `MATH_FOR_DEVELOPERS.md`, `MATH_FOR_UNDERGRAD.md` and `skeleton.md`. Everything they said is here. Where the code has moved on since they were written, the guide describes the code as it is today and records what changed in the [History](#history-the-roads-not-taken) chapter, so nothing is silently lost. [`ARCHITECTURE.md`](../ARCHITECTURE.md) remains the module-by-module reference and [`STATUS.md`](../STATUS.md) the dated change log; this guide explains *why* the modules do what they do.
 

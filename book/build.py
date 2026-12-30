@@ -116,8 +116,8 @@ def cover_and_front_matter(edition: dict[str, str], title: str, subtitle: str) -
   \node[inner sep=0] at (current page.center) {{\includegraphics[width=\paperwidth,height=\paperheight]{{cover}}}};
   \node[anchor=north west,text width=6.1in,align=left,white,inner sep=0]
     at ([xshift=0.72in,yshift=-0.95in]current page.north west)
-    {{{{\sffamily\bfseries\fontsize{{57}}{{60}}\selectfont {tex(name)}\par}}\vspace{{3pt}}
-     {{\sanslight\fontsize{{26}}{{31}}\selectfont {tex(kind)}\par}}\vspace{{17pt}}
+    {{{{\sffamily\bfseries\fontsize{{57}}{{60}}\selectfont {tex(name)}\par}}\vspace{{11pt}}
+     {{\parbox{{4.6in}}{{\raggedright\sanslight\fontsize{{26}}{{31}}\selectfont {tex(kind)}}}\par}}\vspace{{17pt}}
      {{\color{{white}}\rule{{0.62in}}{{1.6pt}}\par}}\vspace{{13pt}}
      {{\parbox{{3.7in}}{{\raggedright\sffamily\fontsize{{12.2}}{{16.8}}\selectfont {tex(subtitle)}}}\par}}}};
   \node[anchor=south west,white,inner sep=0] at ([xshift=0.72in,yshift=0.42in]current page.south west)
@@ -145,8 +145,8 @@ def cover_and_front_matter(edition: dict[str, str], title: str, subtitle: str) -
     front_matter = rf"""
 \thispagestyle{{empty}}\begingroup\raggedright\parindent0pt
 \vspace*{{1.15in}}
-{{\sffamily\bfseries\fontsize{{44}}{{47}}\selectfont\color{{pine}}{tex(name)}\par}}\vspace{{3pt}}
-{{\sanslight\fontsize{{22}}{{27}}\selectfont\color{{pine}}{tex(kind)}\par}}\vspace{{20pt}}
+{{\sffamily\bfseries\fontsize{{44}}{{47}}\selectfont\color{{pine}}{tex(name)}\par}}\vspace{{9pt}}
+{{\begin{{minipage}}{{4.1in}}\raggedright\sanslight\fontsize{{22}}{{27}}\selectfont\color{{pine}}{tex(kind)}\end{{minipage}}\par}}\vspace{{20pt}}
 {{\color{{trail}}\rule{{0.62in}}{{1.6pt}}\par}}\vspace{{14pt}}
 {{\begin{{minipage}}{{3.9in}}\raggedright\itshape\fontsize{{12.5}}{{17.5}}\selectfont {tex(subtitle)}\end{{minipage}}\par}}
 \vspace{{34pt}}{title_page_author}\vfill {title_page_publisher}\trailstrip{{0}}\par
