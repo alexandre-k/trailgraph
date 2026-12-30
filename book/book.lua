@@ -376,8 +376,8 @@ local LATEX_HEADINGS = {
   section = "booksection", mathroom = "bookmathroom", plainsection = "bookplainsection", subsection = "booksubsection"
 }
 
--- Chapters set a hair closer, because at the normal leading two lines spill onto a page of their own.
-local CLOSER_SET = { ["19"] = true }
+-- Chapters set a hair closer, because at the normal leading a few lines spill onto a page of their own.
+local CLOSER_LEADING = { ["1"] = "1.05", ["6"] = "1.07", ["19"] = "1.07" }
 
 local function html_heading(heading)
   local levels = { part = 1, chapter = 1, opening = 1, toolkit = 1, section = 2, mathroom = 2, plainsection = 2, subsection = 3 }
@@ -411,7 +411,7 @@ local function render_heading(heading)
   local command = heading.kind == "chapter" and heading.label == "A" and "bookappendix" or LATEX_HEADINGS[heading.kind]
   local opening = heading_command(command, heading.label, heading.title, extra)
   if heading.kind ~= "chapter" and heading.kind ~= "toolkit" then return { opening } end
-  return { latex_block("\\setleading{" .. (CLOSER_SET[heading.label] and "1.07" or "1.09") .. "}"), opening }
+  return { latex_block("\\setleading{" .. (CLOSER_LEADING[heading.label] or "1.09") .. "}"), opening }
 end
 
 ---------------------------------------------------------------------------------------------------
