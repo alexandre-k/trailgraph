@@ -145,35 +145,6 @@ Before we go one step further, let's unpack six everyday computing words you jus
 **A:** Nope! A "server" is just a program that listens for HTTP questions and sends back JSON answers. Running the exact same Rust server *locally* on `127.0.0.1` inside the Android app means TrailGraph needs zero cell reception on the mountain—and we only have to write and test the core routing/CV brain *once* for desktop, server, and phone!
 :::
 
-::: {.exercise}
-**Chapter 1–3 Workshop — Sharpen Your Pencil! (3-Tier Ladder)**
-
-- **Level 1 — Warm-Up (Simple):** You photograph a park signboard at `4000 × 3000` pixels. TrailGraph shrinks the longer side to `1280` pixels to create the "work image" before running computer vision. Keeping the same aspect ratio, what are the width and height of the work image?
-- **Level 2 — Field Practice (Intermediate):** How many *times fewer* pixels does the computer-vision pipeline inspect on that `1280 × 960` work image compared to the raw `4000 × 3000` photo? And during a 330-second scan where the app polls `GET /api/jobs/{id}` every 2 seconds, how many status polls happen?
-- **Level 3 — Deep Dive (Difficult):** A teammate proposes two "clever shortcuts": (A) skip peeling wide green ski slopes down to a 1-pixel spine and just route along the green blob's outer border; (B) skip splitting a 400 m trail edge when snapping a toilet sitting 8 m off its midpoint, and connect the toilet straight to the trail's far endpoint instead. Diagnose *exact* failure modes for both shortcuts!
-:::
-
-::: {.solution}
-**Complete Step-by-Step Solutions:**
-
-- **Level 1 (Warm-Up):**
-  1. The shrink factor is $\text{scale} = 1280 / 4000 = 0.32$.
-  2. Multiply the shorter side by the exact same factor: $3000 \times 0.32 = \mathbf{960\text{ px}}$.
-  3. Work image size: **`1280 × 960` pixels**.
-  *Why it matters in TrailGraph:* Keeping the aspect ratio identical ensures a circle on the photo stays a circle in the work image—no accidental anisotropic stretching!
-
-- **Level 2 (Field Practice):**
-  1. Raw pixels: $4000 \times 3000 = 12\,000\,000$ px. Work pixels: $1280 \times 960 = 1\,228\,800$ px.
-  2. Ratio: $12\,000\,000 / 1\,228\,800 = 1 / 0.32^2 \approx \mathbf{9.77\times}$ fewer pixels—cutting CPU time and battery drain by nearly $10\times$!
-  3. Over $330\text{ s}$ at 1 poll per $2\text{ s}$: $330 / 2 = \mathbf{165}$ tiny HTTP polls (each taking milliseconds, cleanly bypassing the 120-second browser HTTP timeout!).
-  *Why it matters in TrailGraph:* Shrinking and async polling (`202 Accepted`) are what let an offline phone scan a giant ski panorama without freezing or timing out.
-
-- **Level 3 (Deep Dive):**
-  1. **Shortcut A fails**: Tracing the *border* of a 20-px wide slope produces **two parallel rails** (left bank and right bank) separated by empty space—and at crossroads, their outlines form an empty ring instead of a 4-way junction dot!
-  2. **Shortcut B fails**: A hiker approaching from Junction A passes the midpoint toilet at $200\text{ m}$, keeps walking another $200\text{ m}$ to Junction B, and doubles back $200\text{ m}$ to the toilet—a **$600\text{ m}$ detour** for a $208\text{ m}$ walk!
-  *Why it matters in TrailGraph:* Medial-axis thinning (§14) and perpendicular edge splitting (§18) guarantee clean topology and accurate turn-by-turn distances.
-:::
-
 ## 2. Six tricks, explained with stickers and LEGO
 
 This chapter is the friendly tour: the same six ideas the rest of the guide proves, told without a single formula. (It was once a separate note "for 10-year-olds". Grown-ups read it too.)
@@ -270,7 +241,7 @@ Why split the trail in two halves? Because now the place isn't floating beside t
 And that's how a folded paper sign becomes turn-by-turn directions on your phone.
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #2 — The 60-Second Mental Experiment!**
+**Pattern-Interrupt Challenge #1 — The 60-Second Mental Experiment!**
 Look back at the six tricks in Chapter 2. Imagine you are designing TrailGraph from scratch and a teammate proposes two "clever shortcuts":
 - **Shortcut A**: *"Skip Trick 4 (peeling wide green slopes to a 1-pixel spine). Just trace the outline of the green blob and route along it!"*
 - **Shortcut B**: *"Skip Trick 6's edge split. Leave the toilet POI floating 8 m off the trail and just draw a straight dotted line to the trail's far endpoint."*
@@ -312,7 +283,7 @@ The rest of the guide follows one realistic scene; here it is in full, so the la
 > **The Big Picture.** Every step above is either *geometry* (pins, warping, North), *vision* (finding runs and labels), *graphs* (snapping and routing) or *radio* (GPS). Parts II–V take them in that order; Part VI is about the engineering that keeps it all running on a phone in the cold.
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #3 — The Cold-Mountain Pipeline Audit**
+**Pattern-Interrupt Challenge #2 — The Cold-Mountain Pipeline Audit**
 Look at Mai's Togakushi scan in Chapter 3: the phone spends ~180 seconds on classical computer vision and ~150 seconds waiting for VLM label strips, totaling ~330 seconds.
 1. If a browser's default HTTP request timeout is 120 seconds, what happens if `POST /api/maps` blocks until the entire scan finishes?
 2. How does returning HTTP `202 Accepted` with a job ID and polling `GET /api/jobs/{id}` every 2 seconds solve the problem—and how many status polls happen during a 330-second scan?
@@ -322,6 +293,35 @@ Look at Mai's Togakushi scan in Chapter 3: the phone spends ~180 seconds on clas
 **Step-by-Step Solution:**
 1. At the 120-second mark, the browser or Android WebView slams the phone down with a network timeout error—even though the Rust server is happily halfway through the scan! The user sees a failure screen and taps *Scan* again, queuing a second 5-minute scan on top of the first.
 2. With `202 Accepted` (RFC 7240 `Prefer: respond-async`, §22.4), `POST /api/maps` finishes in milliseconds and hands back `{"job_id": "..."}`. Each `GET /api/jobs/{id}` poll takes a few milliseconds and stays well under any timeout. Over 330 seconds, polling every 2 seconds makes $330 / 2 = \mathbf{165}$ lightweight status checks (and displays live progress phases so Mai knows the phone hasn't frozen!).
+:::
+
+::: {.exercise}
+**Chapters 1–3 Workshop — Sharpen Your Pencil! (3-Tier Ladder)**
+
+- **Level 1 — Warm-Up (Simple):** You photograph a park signboard at `4000 × 3000` pixels. TrailGraph shrinks the longer side to `1280` pixels to create the "work image" before running computer vision. Keeping the same aspect ratio, what are the width and height of the work image?
+- **Level 2 — Field Practice (Intermediate):** How many *times fewer* pixels does the computer-vision pipeline inspect on that `1280 × 960` work image compared to the raw `4000 × 3000` photo? And during a 330-second scan where the app polls `GET /api/jobs/{id}` every 2 seconds, how many status polls happen?
+- **Level 3 — Deep Dive (Difficult):** A teammate proposes two "clever shortcuts": (A) skip peeling wide green ski slopes down to a 1-pixel spine and just route along the green blob's outer border; (B) skip splitting a 400 m trail edge when snapping a toilet sitting 8 m off its midpoint, and connect the toilet straight to the trail's far endpoint instead. Diagnose *exact* failure modes for both shortcuts!
+:::
+
+::: {.solution}
+**Complete Step-by-Step Solutions:**
+
+- **Level 1 (Warm-Up):**
+  1. The shrink factor is $\text{scale} = 1280 / 4000 = 0.32$.
+  2. Multiply the shorter side by the exact same factor: $3000 \times 0.32 = \mathbf{960\text{ px}}$.
+  3. Work image size: **`1280 × 960` pixels**.
+  *Why it matters in TrailGraph:* Keeping the aspect ratio identical ensures a circle on the photo stays a circle in the work image—no accidental anisotropic stretching!
+
+- **Level 2 (Field Practice):**
+  1. Raw pixels: $4000 \times 3000 = 12\,000\,000$ px. Work pixels: $1280 \times 960 = 1\,228\,800$ px.
+  2. Ratio: $12\,000\,000 / 1\,228\,800 = 1 / 0.32^2 \approx \mathbf{9.77\times}$ fewer pixels—cutting CPU time and battery drain by nearly $10\times$!
+  3. Over $330\text{ s}$ at 1 poll per $2\text{ s}$: $330 / 2 = \mathbf{165}$ tiny HTTP polls (each taking milliseconds, cleanly bypassing the 120-second browser HTTP timeout!).
+  *Why it matters in TrailGraph:* Shrinking and async polling (`202 Accepted`) are what let an offline phone scan a giant ski panorama without freezing or timing out.
+
+- **Level 3 (Deep Dive):**
+  1. **Shortcut A fails**: Tracing the *border* of a 20-px wide slope produces **two parallel rails** (left bank and right bank) separated by empty space—and at crossroads, their outlines form an empty ring instead of a 4-way junction dot!
+  2. **Shortcut B fails**: A hiker approaching from Junction A passes the midpoint toilet at $200\text{ m}$, keeps walking another $200\text{ m}$ to Junction B, and doubles back $200\text{ m}$ to the toilet—a **$600\text{ m}$ detour** for a $208\text{ m}$ walk!
+  *Why it matters in TrailGraph:* Medial-axis thinning (§14) and perpendicular edge splitting (§18) guarantee clean topology and accurate turn-by-turn distances.
 :::
 
 \newpage
@@ -402,7 +402,7 @@ Forget any school anxiety about *"the imaginary square root of $-1$."* For a map
   $$\frac{u}{v} = \frac{u \cdot \bar v}{v \cdot \bar v} = \frac{u \cdot \bar v}{|v|^2}.$$
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #4 — Race a Taxi, a Crow, and a Chess King!**
+**Pattern-Interrupt Challenge #3 — Race a Taxi, a Crow, and a Chess King!**
 Two junctions on a park map sit at pixels $\mathbf{p} = (10, 12)$ and $\mathbf{q} = (16, 20)$.
 1. Compute all three distances between $\mathbf{p}$ and $\mathbf{q}$: Manhattan $\|\mathbf{p} - \mathbf{q}\|_1$, Euclidean $\|\mathbf{p} - \mathbf{q}\|_2$, and Chebyshev $\|\mathbf{p} - \mathbf{q}\|_\infty$.
 2. Bonus complex warm-up: compute $(2 + i) \cdot (3 - 4i)$ by hand, and verify that $|(2+i)(3-4i)| = |2+i|\cdot|3-4i|$.
@@ -830,7 +830,7 @@ if (pixel_2.0 - pixel_1.0).hypot(pixel_2.1 - pixel_1.1) < 1e-3 {
 
 - **Level 1 — Warm-Up (Simple):** Using the lever multiplier $M(t) = \sqrt{|1 - t|^2 + |t|^2}$, evaluate $M(t)$ at three landmarks: Pin 1 ($t = 0$), Pin 2 ($t = 1$), and their exact midpoint ($t = \tfrac{1}{2}$). Why is the midpoint *more* accurate than either pin itself?!
 - **Level 2 — Field Practice (Intermediate):** Suppose $\mathrm{GSD} = 1.0\text{ m/px}$ and your tap jitter is $\sigma = 3\text{ px}$ per axis. Compute the lever multiplier $M(t)$ and the RMS ground error $\sqrt{2}\,\sigma\,\mathrm{GSD}\,M(t)$ at a lodge standing collinear with the pins, one full pin-spacing past Pin 2 ($t = 2$).
-- **Level 3 — Deep Dive (Difficult):** Expand $|1 - t|^2 + |t|^2$ algebraically (for any complex number $t \in \mathbb{C}$) to prove it equals $2|t - \tfrac{1}{2}|^2 + \tfrac{1}{2}$. Explain why this proves the error contours in `anchor_conditioning.png` are **exact concentric circles** centred at the midpoint—and derive the maximum distance $|z - \bar z|$ from the midpoint where RMS error stays under $5\text{ m}$ when pins are $500\text{ px}$ apart ($\mathrm{GSD} = 0.5\text{ m/px}$, $\sigma = 3\text{ px}$).
+- **Level 3 — Deep Dive (Difficult):** Expand $|1 - t|^2 + |t|^2$ algebraically (for any complex number $t \in \mathbb{C}$) to prove it equals $2|t - \tfrac{1}{2}|^2 + \tfrac{1}{2}$. Explain why this proves that the lines of equal error around two pins are **exact concentric circles** centred at the midpoint, and why the far-corner error in `anchor_conditioning.png` falls as the pins move apart. Then derive the maximum distance $|z - \bar z|$ from the midpoint where RMS error stays under $5\text{ m}$ when pins are $500\text{ px}$ apart ($\mathrm{GSD} = 0.5\text{ m/px}$, $\sigma = 3\text{ px}$).
 :::
 
 ::: {.solution}
@@ -853,7 +853,8 @@ if (pixel_2.0 - pixel_1.0).hypot(pixel_2.1 - pixel_1.1) < 1e-3 {
   1. Let $u = t - \tfrac{1}{2}$, so $t = \tfrac{1}{2} + u$ and $1 - t = \tfrac{1}{2} - u$. Using $|A \pm B|^2 = |A|^2 \pm 2\operatorname{Re}(\bar A B) + |B|^2$:
      $$|1 - t|^2 + |t|^2 = \left(\tfrac{1}{4} - \operatorname{Re}(u) + |u|^2\right) + \left(\tfrac{1}{4} + \operatorname{Re}(u) + |u|^2\right) = 2\left|t - \tfrac{1}{2}\right|^2 + \tfrac{1}{2}.$$
      Because this depends *only* on the radius $|t - \tfrac{1}{2}|$, every equal-error contour is a perfect circle around the midpoint!
-  2. Solve $\sqrt{2}(3)(0.5)\sqrt{2|u|^2 + 0.5} \le 5$:
+  2. In the figure, the far corner stays a fixed distance $R$ from the midpoint while the spacing $d$ grows. So $|t - \tfrac{1}{2}| = R/d$ shrinks, and the multiplier $\sqrt{2R^2/d^2 + \tfrac{1}{2}}$ falls towards $1/\sqrt{2}$.
+  3. Solve $\sqrt{2}(3)(0.5)\sqrt{2|u|^2 + 0.5} \le 5$:
      $$\sqrt{2|u|^2 + 0.5} \le \frac{5}{2.1213} = 2.357 \implies 2|u|^2 + 0.5 \le 5.556 \implies |u| \le 1.590.$$
      Since $|u| = |z - \bar z| / 500\text{ px}$, error stays under $5\text{ m}$ anywhere within $1.590 \times 500 = \mathbf{795\text{ px}}$ of the midpoint!
   *Why it matters in TrailGraph:* Gives an exact geometric radius inside which two pins stay rock-solid.
@@ -867,7 +868,7 @@ if (pixel_2.0 - pixel_1.0).hypot(pixel_2.1 - pixel_1.1) < 1e-3 {
 - Pins **100 px apart**: $t = 0.5 + 6i$, factor $\sqrt{0.25 + 36 + 0.25 + 36} = 8.51$, RMS error $\sqrt{2}\cdot 3\cdot 0.78\cdot 8.51 = 28.2$ m. You could miss the trailhead.
 - Pins **800 px apart**: $t = 0.5 + 0.75i$, factor $1.275$, RMS error 4.2 m.
 
-![Spread your pins. Left: the error multiplier √(|1−t|² + |t|²) over a board for two pin placements. Right: why — a rigid lever pivoting on two noisy pins swings far at its ends.](assets/anchor_conditioning.png)
+![Spread your pins. Left: RMS error at the far corner of the map as the pins move apart (log scale); lines are the formula, dots a Monte Carlo check. Right: why — a rigid lever pivoting on two noisy pins swings far at its ends.](assets/anchor_conditioning.png)
 
 > **The Big Picture.** Put your two pins far apart, on opposite sides of the area you care about, and on things you can identify precisely on the satellite view (a building corner, a bridge, a lift station). Two pins close together are like holding a long plank by two fingers in the middle: a tiny wobble of your fingers swings the ends wildly.
 
@@ -1001,7 +1002,7 @@ let h = multiply_3x3(
 The figure generator in `docs/assets/generate_figures.py` re-implements the exact same algorithm in NumPy (`hartley_normalization`, `fit_homography_dlt`).
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #8 — Homogeneous Coordinates by Hand!**
+**Pattern-Interrupt Challenge #4 — Homogeneous Coordinates by Hand!**
 1. Why did Hartley pick $\sqrt{2}$ as the target average distance from the origin instead of $1$? (*Hint*: where does the typical corner point $(1, 1)$ sit?)
 2. Show that if $H$ maps $\tilde{\mathbf{x}} = (x, y, 1)^\top$ to $\tilde{\mathbf{w}} = (w_1, w_2, w_3)^\top$, multiplying every entry of $H$ by any nonzero number $\alpha$ (say $\alpha = 7$) produces the *exact same* 2D output pixel $(u, v)$.
 :::
@@ -1039,7 +1040,7 @@ $$
 
 with the side conditions $\sum_k \mathbf{c}_k = 0$ and $\sum_k \mathbf{c}_k\,\mathbf{p}_k^\top = 0$, solved as one $(n+3)\times(n+3)$ linear system per output coordinate. The spline passes exactly through every pin and, among all interpolants, minimizes the bending energy $\iint (f_{xx}^2 + 2f_{xy}^2 + f_{yy}^2)\,dx\,dy$, the energy of a thin steel plate pinned at the control points (Bookstein 1989). Its kernel is `thin_plate_kernel` in `src/rectify.rs` ($r^2\ln r$, with $U(0) = 0$).
 
-![The backward model of `src/rectify.rs` on a synthetic panorama (perspective plus a mountain bulge), 13 pins. A homography alone leaves pin errors of tens of pixels; homography + thin-plate spline passes through every pin and bends smoothly between them.](assets/rectification.png)
+![The backward model of `src/rectify.rs` on a synthetic panorama (perspective plus a mountain bulge), 13 pins. On this gentle bulge a homography alone misses the pins by 1.5 px RMS and 4.3 px at most (on the real Togakushi board, 32 px RMS and 64 px at most); homography + thin-plate spline passes through every pin and bends smoothly between them.](assets/rectification.png)
 
 ### Math Room: Backward models and Newton's method
 
@@ -1544,7 +1545,7 @@ let (fx, fy, fz) = (transfer(x), transfer(y), transfer(z));
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #12 — Check the Pure-Black & Pure-White Endpoints!**
+**Pattern-Interrupt Challenge #5 — Check the Pure-Black & Pure-White Endpoints!**
 1. Plug pure black ($t = 0$) and pure white ($t = 1$) into CIE Lab's formula $L^* = 116\,f(t) - 16$ using $f(t) = 7.787\,t + 16/116$ for $t \le 0.008856$ and $f(t) = t^{1/3}$ for $t > 0.008856$. Verify that they land cleanly on $L^* = 0$ and $L^* = 100$.
 2. Show that the fraction `16.0 / 116.0` in `src/classical.rs` reduces to `4 / 29`—the exact intercept from our calculus derivation!
 :::
@@ -1838,7 +1839,7 @@ From the Gaussian bell curve to least-squares fitting and the geometry of curved
 :::
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #14 — Build TrailGraph's Six-Scale Blur Pyramid!**
+**Pattern-Interrupt Challenge #6 — Build TrailGraph's Six-Scale Blur Pyramid!**
 Using $r = \operatorname{round}\!\left(\frac{\sqrt{1 + 4\sigma^2} - 1}{2}\right)$ (clamped to $\ge 1$) and effective standard deviation $\sigma_{\text{eff}} = \sqrt{r(r+1)}$:
 1. Compute the integer box radius $r$ and $\sigma_{\text{eff}}$ for $\sigma = 1.2$, $\sigma = 5.0$, and $\sigma = 12.0$ px.
 2. Why does `gauss` in `src/classical.rs` clamp `r` with `.max(1.0)`? What would happen if `r` rounded down to `0`?
@@ -2032,7 +2033,7 @@ d[i] = d[i].min(v);
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #16 — Chessboard vs. Chamfer 3-4 & Integer Overflow!**
+**Pattern-Interrupt Challenge #7 — Chessboard vs. Chamfer 3-4 & Integer Overflow!**
 1. If you used "chamfer 1-1" (straight step $= 1$, diagonal step $= 1$—which is just **Chebyshev distance**!), what would the relative error be along a $45^\circ$ diagonal? Compare that with chamfer 3-4's $-5.7\%$!
 2. Look at `src/trace.rs`: why does `chamfer_edt` initialize foreground pixels to `const INF: u32 = u32::MAX / 4;` instead of `u32::MAX`?
 :::
@@ -2111,7 +2112,7 @@ while let Some(Reverse((_, i))) = heap.pop() {
 Zhang–Suen runs on the phone in `thinMask` (`web/js/skeleton-graph.js`), where a simple two-pass loop over typed arrays is fast in JavaScript.
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #17 — Be the Thinning Algorithm!**
+**Pattern-Interrupt Challenge #8 — Be the Thinning Algorithm!**
 1. Sketch two $3\times 3$ neighbourhoods around a centre pixel $p_1$ that both have $B(p_1) = 3$ foreground neighbours: one with $A(p_1) = 1$ (one connected clump) and one with $A(p_1) = 2$ (two disconnected clumps). Which centre pixel is safe to peel, and which one acts as a bridge?
 2. Why does `thin` in `src/trace.rs` skip pixels with `count <= 1` foreground neighbours?
 :::
@@ -2808,7 +2809,7 @@ For $R = 1\,000$ rows, that is just **8,516** edge inspections instead of **8,51
 (See Panel 3 of `math_cypher_explosion.png` above, and `write_by_id` in `src/graph/osm_store.rs` §26.4!)
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #22 — Be the Query Planner!**
+**Pattern-Interrupt Challenge #9 — Be the Query Planner!**
 A teammate writes a batch cleanup query to mark 1,500 edges on Niseko (`map-1796960290-2`, inside `demo/trailgraph-20261211-1333.rl` with $E_{\text{SKI\_RUN}} = 2\,170$ ski-run edges):
 ```sql
 UNWIND $ids AS eid
@@ -2945,7 +2946,7 @@ Every exercise below uses the real 3-map dataset in `demo/trailgraph-20261211-13
 
 - **Level 2 (Field Practice):**
   1. Scaling from $d = 9$ (`3,946` trails) by 11 more hops at $b = 2.65$:
-     $$2.65^{11} \approx 45\,382 \implies 3\,946 \times 45\,382 \approx \mathbf{1.79 \times 10^8\text{ trails}} \text{ (179 million!)}.$$
+     $$2.65^{11} \approx 45\,259 \implies 3\,946 \times 45\,259 \approx \mathbf{1.79 \times 10^8\text{ trails}} \text{ (179 million!)}.$$
      At $4\,800\text{ trails/s}$: $1.79 \times 10^8 / 4\,800 \approx 37\,300\text{ s} \approx \mathbf{10.4\text{ hours}}$—for a tiny 254-junction park! (Meanwhile `shortestPath` settles all 60 POIs in **18.9 ms**.)
   2. Edge inspections:
      - `UNWIND`: $2\,000 \times 8\,516 = \mathbf{17\,032\,000}$ inspections (~28.4 s at RelateDB's measured scan rate).
@@ -3176,7 +3177,7 @@ for (next_id, edge_index, step_weight) in
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #23 — Stale Heap Tickets & Paved-Path Bonuses!**
+**Pattern-Interrupt Challenge #10 — Stale Heap Tickets & Paved-Path Bonuses!**
 1. In `route_with_options` (`src/graph/routing.rs`), why does the loop immediately skip entries where `cost_meters > distances[node_id] + 1e-6`? (*Hint*: Rust's standard `BinaryHeap` has no `decrease_key` method!)
 2. Suppose you want TrailGraph to prefer paved paths over muddy dirt trails by $20\%$. Should you subtract $20\text{ m}$ from paved paths or multiply dirt trail weights by $1.25$? Why?
 :::
@@ -3393,7 +3394,7 @@ export function buildPoiSearchCypher(criteria) {
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #24 — Be Kleene's Truth Evaluator!**
+**Pattern-Interrupt Challenge #11 — Be Kleene's Truth Evaluator!**
 Evaluate these four Cypher predicates on Gyoda park's `行田天満宮` (`{name: '行田天満宮', name_en: NULL, category: 'landmark'}`), stating whether each produces `TRUE`, `FALSE`, or `NULL`—and whether `WHERE` keeps or drops the shrine:
 1. `toLower(p.name) CONTAINS '行田' OR toLower(p.name_en) CONTAINS '行田'`
 2. `toLower(p.name) CONTAINS 'shrine' OR toLower(p.name_en) CONTAINS 'shrine'`
@@ -3490,7 +3491,7 @@ Roughly 20,200 km above your head, dozens of satellites (GPS, Galileo, GLONASS, 
 
 ::: {.story}
 **History: Lord Rayleigh's Random Walks & The 2D Bullseye Trap (1880).**
-In the late 19th century, British physicist Lord Rayleigh studied what happens when you add up many random, overlapping sound waves—or take random steps east and north on a flat field. He discovered that the resulting distance from the centre follows a skewed curve (now called the **Rayleigh distribution**) where a "1-sigma" circle holds far fewer darts than a 1D bell curve. Two centuries later, that exact 1880 math explains why Android's "$\pm 6\text{ m}$" circle and a web browser's "$\pm 6\text{ m}$" circle actually mean two different things!
+In the late 19th century, British physicist Lord Rayleigh studied what happens when you add up many random, overlapping sound waves—or take random steps east and north on a flat field. He discovered that the resulting distance from the centre follows a skewed curve (now called the **Rayleigh distribution**) where a "1-sigma" circle holds far fewer darts than a 1D bell curve. More than a century later, that exact 1880 math explains why Android's "$\pm 6\text{ m}$" circle and a web browser's "$\pm 6\text{ m}$" circle actually mean two different things!
 :::
 
 ::: {.profile}
@@ -3614,7 +3615,7 @@ Meanwhile, the simulation in [`docs/assets/generate_figures.py`](file:///home/al
 **Going further / potential improvements.**
 - *Elliptical (anisotropic) error*: near tall cliffs or urban canyons, satellites are blocked in one direction, making $\sigma_{\text{east}} \ne \sigma_{\text{north}}$ (horizontal dilution of precision, HDOP, becomes an ellipse rather than a circle). Using a Kalman filter with $2\times 2$ covariance $\Sigma$ and snapping onto the trail network's direction can reduce cross-trail jitter.
 
-![1500 simulated fixes with σ = 5 m per axis, the Rayleigh radii (CEP, 68 %, 95 %), and an illustrative GnssStatus payload: satellites used / in view and mean C/N₀ per constellation.](assets/gnss_accuracy.png)
+![1500 simulated fixes with σ = 4 m per axis, the Rayleigh radii (CEP, 68 %, 95 %), and an illustrative GnssStatus payload: satellites used / in view and mean C/N₀ per constellation.](assets/gnss_accuracy.png)
 
 ### 21.2 Satellites: used, in view, and C/N₀
 
@@ -3902,7 +3903,7 @@ for cell_x in min_cell.0..=max_cell.0 {
 ```
 
 ::: {.exercise}
-**Pattern-Interrupt Challenge #27 — Count the Grid Cells in `SegmentIndex`!**
+**Pattern-Interrupt Challenge #12 — Count the Grid Cells in `SegmentIndex`!**
 1. Look at `SegmentIndex::lines_within` (`src/osm_diff.rs`): why does it query every grid cell from `cell_of(point - radius_m)` through `cell_of(point + radius_m)` rather than checking only the single cell containing `point`?
 2. When `cell_size_m == radius_m` (say both are $25\text{ m}$), what is the **maximum** number of grid cells visited by one `lines_within` lookup?
 :::
