@@ -179,12 +179,15 @@ local function render_code(element)
   if is_latex then return latex("\\bookcode{" .. breakable_code(element.text) .. "}") end
 end
 
+-- The one link of the guide to its own heading. The links that this filter makes are already right.
+local GUIDE_HISTORY_ANCHOR = "#history-the-roads-not-taken"
+
 local function render_link(element)
   local target = element.target
   local path = target:match("^file:///home/%w+/Documents/trailgraph/([^#]+)") or target:match("^%.%./([^#]+)")
   if path then
     element.target = REPOSITORY_FILE_URL .. path -- without the line numbers, which move
-  elseif target:match("^#") then
+  elseif target == GUIDE_HISTORY_ANCHOR then
     if is_latex then
       return latex("\\hyperref[sec:History]{" .. to_latex(element.content) .. "}")
     end
