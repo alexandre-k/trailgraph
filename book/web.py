@@ -213,11 +213,12 @@ def write_pages(site: Path, pages: list[Page], edition: dict[str, str], title: s
     name, _, kind = title.partition(": ")
     download = f'<a class="button quiet" href="{edition["pdf"]}">Download the PDF</a>' if edition["pdf"] else ""
     author = f'<p class="author">{html.escape(edition["author"])}</p>' if edition["author"] else ""
+    portrait_credit = f'<p class="edition">{html.escape(edition["portrait_credit"])}</p>' if edition["portrait_credit"] else ""
     main = f"""<main class="front">
 <section class="hero"><img src="cover.jpg" alt="Cover of {html.escape(title, quote=True)}" width="600" height="740">
 <div><h1>{html.escape(name)}<span>{html.escape(kind)}</span></h1><p class="subtitle">{html.escape(subtitle)}</p>{author}
 <p class="actions"><a class="button" href="{pages[0].file_name}">Start reading</a> {download}</p>
-<p class="edition">Describes TrailGraph {edition["version"]}, revision {edition["commit"]}, {edition["date"]}. Copyright © {html.escape(edition["copyright"])}, released under the MIT License.</p></div></section>
+<p class="edition">Describes TrailGraph {edition["version"]}, revision {edition["commit"]}, {edition["date"]}. Copyright © {html.escape(edition["copyright"])}, released under the MIT License.</p>{portrait_credit}</div></section>
 <h2>Contents</h2>{contents(pages, None, True)}</main>"""
     (site / "index.html").write_text(page_document(edition, title, title, "", main, subtitle, "front"), encoding="utf-8")
 
