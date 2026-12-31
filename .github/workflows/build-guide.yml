@@ -10,6 +10,7 @@ on:
     paths:
       - "docs/**"
       - "book/**"
+      - "LICENSE" # the copyright line of the book
       - ".github/workflows/build-guide.yml"
   workflow_call:
   workflow_dispatch:
