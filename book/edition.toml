@@ -4,4 +4,6 @@ publisher = ""   # on the title page and the copyright page
 isbn = ""        # on the copyright page
 # on the copyright page and on the front page of the web edition
 portrait_credit = "The portraits were made with AI. They are illustrations, not authentic likenesses. The one exception is the cameo of Caspar Wessel, which a script in the source repository draws."
+map_data_credit = "The worked examples use map data © OpenStreetMap contributors, available under the Open Database License (openstreetmap.org/copyright)."
+website = "https://alexandre-k.github.io/trailgraph/"  # in the line that shows how to credit the book
 dedication = ""  # on a page of its own before the contents

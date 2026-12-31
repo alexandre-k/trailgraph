@@ -714,3 +714,5 @@ In Kitty, `kitten icat` in place of `chafa -` shows the photo at full resolution
 ## License
 
 TrailGraph is released under the [MIT License](LICENSE).
+
+The book is licensed separately: the text and the figures of [`docs/TRAILGRAPH_GUIDE.md`](docs/TRAILGRAPH_GUIDE.md), `docs/assets/`, the drawings of `book/`, and the PDF and website made from them are under [CC BY-SA 4.0](book/LICENSE). Copy, share and adapt them, credit Alexandre Krispin with a link to <https://alexandre-k.github.io/trailgraph/>, and share your version under the same license. The code in the book and the scripts that build it are also under MIT.

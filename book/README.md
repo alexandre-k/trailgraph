@@ -47,6 +47,10 @@ pip install matplotlib numpy pillow fonttools   # Python 3.11 or newer
 - **PDF:** `.github/workflows/build-guide.yml` builds it on every pull request that touches the book. A version tag attaches it to the GitHub Release.
 - **Web:** `.github/workflows/publish-book.yml` puts it on GitHub Pages when `master` changes, once Settings → Pages → Source is set to **GitHub Actions**.
 
+## Licence
+
+The text and the figures are under CC BY-SA 4.0, whose text is in [`LICENSE`](LICENSE). The code in the book and the scripts in this folder are also under the MIT License of the repository. `build.py` holds the licence's name and address, and `edition.toml` the credit for the map data.
+
 ## Fonts and pictures
 
-XCharter and its mathematics font, Source Sans, Inconsolata and Noto are all free to embed and to share. The cover and the part openers are original drawings made by `artwork.py`.
+XCharter and its mathematics font, Source Sans, Inconsolata and Noto are all free to embed and to share, under licences of their own. The cover and the part openers are original drawings made by `artwork.py`.

@@ -17,7 +17,9 @@ from pathlib import Path
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-from build import BOOK_DIRECTORY, BUILD_DIRECTORY, PDF_NAME, SOURCE_ASSETS, draw_images, pandoc, shrink
+from build import (
+    BOOK_DIRECTORY, BUILD_DIRECTORY, LICENSE_SHORT_NAME, LICENSE_URL, PDF_NAME, SOURCE_ASSETS, describe_credit, draw_images, pandoc, shrink,
+)
 
 FONT_ROOT = Path("/usr/share/texlive/texmf-dist/fonts/opentype")
 FONTS = {  # file -> CSS family, weight, style
@@ -176,6 +178,7 @@ def page_document(edition: dict[str, str], site_title: str, heading: str, menu: 
 <meta name="description" content="{html.escape(description, quote=True)}">
 <meta property="og:title" content="{html.escape(heading, quote=True)}">
 <meta property="og:image" content="cover.jpg">
+<link rel="license" href="{LICENSE_URL}">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="book.css">
 <script src="search.js" defer></script>
@@ -213,12 +216,15 @@ def write_pages(site: Path, pages: list[Page], edition: dict[str, str], title: s
     name, _, kind = title.partition(": ")
     download = f'<a class="button quiet" href="{edition["pdf"]}">Download the PDF</a>' if edition["pdf"] else ""
     author = f'<p class="author">{html.escape(edition["author"])}</p>' if edition["author"] else ""
-    portrait_credit = f'<p class="edition">{html.escape(edition["portrait_credit"])}</p>' if edition["portrait_credit"] else ""
+    source_credits = " ".join(filter(None, (edition["portrait_credit"], edition["map_data_credit"])))
     main = f"""<main class="front">
 <section class="hero"><img src="cover.jpg" alt="Cover of {html.escape(title, quote=True)}" width="600" height="740">
 <div><h1>{html.escape(name)}<span>{html.escape(kind)}</span></h1><p class="subtitle">{html.escape(subtitle)}</p>{author}
 <p class="actions"><a class="button" href="{pages[0].file_name}">Start reading</a> {download}</p>
-<p class="edition">Describes TrailGraph {edition["version"]}, revision {edition["commit"]}, {edition["date"]}. Copyright © {html.escape(edition["copyright"])}, released under the MIT License.</p>{portrait_credit}</div></section>
+<p class="edition">Describes TrailGraph {edition["version"]}, revision {edition["commit"]}, {edition["date"]}. Copyright © {html.escape(edition["copyright"])}.</p>
+<p class="edition">Free to copy, share and adapt under <a href="{LICENSE_URL}">{LICENSE_SHORT_NAME}</a>: credit the author, say what you changed, and share your version under the same licence. The program code is also under the MIT License.</p>
+<p class="edition">To credit it: {html.escape(describe_credit(edition, title))}</p>
+<p class="edition">{html.escape(source_credits)}</p></div></section>
 <h2>Contents</h2>{contents(pages, None, True)}</main>"""
     (site / "index.html").write_text(page_document(edition, title, title, "", main, subtitle, "front"), encoding="utf-8")
 

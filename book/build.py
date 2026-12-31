@@ -36,6 +36,9 @@ BUILD_DIRECTORY = BOOK_DIRECTORY / "build"
 PDF_NAME = "trailgraph-guide"
 MARKDOWN_READER = "markdown+smart+tex_math_dollars-citations-example_lists-subscript-superscript-fancy_lists"
 MAXIMUM_LATEX_RUNS = 5
+LICENSE_NAME = "Creative Commons Attribution-ShareAlike 4.0 International"  # its text is in book/LICENSE
+LICENSE_SHORT_NAME = "CC BY-SA 4.0"
+LICENSE_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
 
 
 def run(command: list[str], **options) -> subprocess.CompletedProcess:
@@ -62,6 +65,12 @@ def describe_edition() -> dict[str, str]:
         copyright=re.search(r"Copyright \(c\) (.+)", license_text).group(1).strip(),
     )
     return edition
+
+
+def describe_credit(edition: dict[str, str], title: str) -> str:
+    """The line that someone who reuses the book can copy."""
+    by_author = f" by {edition['author']}" if edition["author"] else ""
+    return f"“{title}”{by_author}, {edition['website']}, {LICENSE_SHORT_NAME}."
 
 
 def is_current(stamp: Path, sources: list[Path]) -> bool:
@@ -129,9 +138,14 @@ def cover_and_front_matter(edition: dict[str, str], title: str, subtitle: str) -
         rf"This edition describes TrailGraph {edition['version']}. It was typeset from revision "
         rf"\bookcode{{{edition['commit']}}} of the text, dated {edition['date']}.",
         rf"Copyright \textcopyright\ {tex(edition['copyright'])}",
-        r"The text and the code in this book are released under the MIT License: you may use, copy, change and "
-        r"share them as long as the copyright notice and the licence stay with them. The full licence is in the "
-        r"file \bookcode{LICENSE} of the source repository. The software and this book come without warranty of any kind.",
+        rf"The text and the figures of this book are licensed under the {LICENSE_NAME} License ({LICENSE_SHORT_NAME}): "
+        r"you may copy, share and adapt them for any purpose, as long as you credit the author, link to the licence, say "
+        r"what you changed, and share your version under the same licence. "
+        rf"\url{{{LICENSE_URL}}}",
+        rf"To credit it: {tex(describe_credit(edition, title))}",
+        r"The program code in the book is also available under the MIT License of the TrailGraph software, in the file "
+        r"\bookcode{LICENSE} of the source repository. The software and this book come without warranty of any kind.",
+        tex(edition["map_data_credit"]),
         r"Source, issues and new editions: \url{https://github.com/alexandre-k/trailgraph}",
     ]
     if edition["portrait_credit"]:
