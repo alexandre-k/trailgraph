@@ -46,7 +46,6 @@ pip install matplotlib numpy pillow fonttools   # Python 3.11 or newer
 
 - **PDF:** `.github/workflows/build-guide.yml` builds it on every pull request that touches the book. A version tag attaches it to the GitHub Release.
 - **Web:** `.github/workflows/publish-book.yml` puts it on GitHub Pages when `master` changes, once Settings → Pages → Source is set to **GitHub Actions**.
-- **GitBook:** `gitbook/`, `.gitbook.yaml` and `gitbook-docs.yaml` are the last export, left in place because GitBook's Git Sync still reads them. Disconnect the sync on GitBook first and delete the three afterwards: without `.gitbook.yaml` a connected GitBook would publish the whole repository.
 
 ## Fonts and pictures
 
