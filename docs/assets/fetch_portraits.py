@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Verify (and regenerate where procedural) the 16 historical portrait plates
+"""Verify (and regenerate where procedural) the 16 portrait plates
 used by docs/TRAILGRAPH_GUIDE.md in docs/assets/portraits/.
+
+Fifteen of them were made with AI: illustrations, not authentic likenesses.
+Caspar Wessel's cameo is drawn by generate_figures.py.
 
 Usage (from the repository root):
 

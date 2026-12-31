@@ -28,7 +28,7 @@ To keep the book effortless to navigate, six color-coded callout boxes and shade
 :::
 
 ::: {.profile}
-**Parchment Pioneer Plates (`profilebox`).** Illustrated portrait plates and mini-biographies of the mathematicians, cartographers, and computer scientists whose ideas power TrailGraph.
+**Parchment Pioneer Plates (`profilebox`).** Illustrated portrait plates and mini-biographies of the mathematicians, cartographers, and computer scientists whose ideas power TrailGraph. The portraits were made with AI (all but Caspar Wessel's cameo): they are illustrations, not authentic likenesses.
 :::
 
 ::: {.exercise}
@@ -4172,7 +4172,7 @@ A grid A\* with the Euclidean heuristic $h(\mathbf{x}) = \|v - \mathbf{x}\|$ the
 
 ## A.1 Regenerating the figures and portraits
 
-Every mathematical diagram and visual concept plate in this guide (35 figures in `docs/assets/`, plus Caspar Wessel's engraved cameo in `docs/assets/portraits/wessel.png`) is drawn reproducibly by one Python script, and all 16 historical portrait plates in `docs/assets/portraits/` are verified by `fetch_portraits.py`:
+Every mathematical diagram and visual concept plate in this guide (35 figures in `docs/assets/`, plus Caspar Wessel's engraved cameo in `docs/assets/portraits/wessel.png`) is drawn reproducibly by one Python script. The other 15 portrait plates in `docs/assets/portraits/` were made with AI and are kept as files; `fetch_portraits.py` checks that all 16 are there:
 
 ```bash
 python3 docs/assets/fetch_portraits.py

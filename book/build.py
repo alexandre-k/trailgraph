@@ -134,6 +134,8 @@ def cover_and_front_matter(edition: dict[str, str], title: str, subtitle: str) -
         r"file \bookcode{LICENSE} of the source repository. The software and this book come without warranty of any kind.",
         r"Source, issues and new editions: \url{https://github.com/alexandre-k/trailgraph}",
     ]
+    if edition["portrait_credit"]:
+        imprint.insert(-1, tex(edition["portrait_credit"]))
     if edition["publisher"]:
         imprint.insert(1, f"Published by {publisher}")
     if edition["isbn"]:
