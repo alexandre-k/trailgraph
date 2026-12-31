@@ -36,9 +36,9 @@ BUILD_DIRECTORY = BOOK_DIRECTORY / "build"
 PDF_NAME = "trailgraph-guide"
 MARKDOWN_READER = "markdown+smart+tex_math_dollars-citations-example_lists-subscript-superscript-fancy_lists"
 MAXIMUM_LATEX_RUNS = 5
-LICENSE_NAME = "Creative Commons Attribution-ShareAlike 4.0 International"  # its text is in book/LICENSE
-LICENSE_SHORT_NAME = "CC BY-SA 4.0"
-LICENSE_URL = "https://creativecommons.org/licenses/by-sa/4.0/"
+LICENSE_NAME = "Creative Commons Attribution 4.0 International"  # its text is in book/LICENSE
+LICENSE_SHORT_NAME = "CC BY 4.0"
+LICENSE_URL = "https://creativecommons.org/licenses/by/4.0/"
 
 
 def run(command: list[str], **options) -> subprocess.CompletedProcess:
@@ -139,8 +139,8 @@ def cover_and_front_matter(edition: dict[str, str], title: str, subtitle: str) -
         rf"\bookcode{{{edition['commit']}}} of the text, dated {edition['date']}.",
         rf"Copyright \textcopyright\ {tex(edition['copyright'])}",
         rf"The text and the figures of this book are licensed under the {LICENSE_NAME} License ({LICENSE_SHORT_NAME}): "
-        r"you may copy, share and adapt them for any purpose, as long as you credit the author, link to the licence, say "
-        r"what you changed, and share your version under the same licence. "
+        r"you may copy, share and adapt them for any purpose, as long as you credit the author, link to the licence and "
+        r"say what you changed. "
         rf"\url{{{LICENSE_URL}}}",
         rf"To credit it: {tex(describe_credit(edition, title))}",
         r"The program code in the book is also available under the MIT License of the TrailGraph software, in the file "

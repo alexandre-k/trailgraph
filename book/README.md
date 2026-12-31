@@ -49,7 +49,7 @@ pip install matplotlib numpy pillow fonttools   # Python 3.11 or newer
 
 ## Licence
 
-The text and the figures are under CC BY-SA 4.0, whose text is in [`LICENSE`](LICENSE). The code in the book and the scripts in this folder are also under the MIT License of the repository. `build.py` holds the licence's name and address, and `edition.toml` the credit for the map data.
+The text and the figures are under CC BY 4.0, whose text is in [`LICENSE`](LICENSE). The code in the book and the scripts in this folder are also under the MIT License of the repository. `build.py` holds the licence's name and address, and `edition.toml` the credit for the map data.
 
 ## Fonts and pictures
 

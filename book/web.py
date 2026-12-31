@@ -222,7 +222,7 @@ def write_pages(site: Path, pages: list[Page], edition: dict[str, str], title: s
 <div><h1>{html.escape(name)}<span>{html.escape(kind)}</span></h1><p class="subtitle">{html.escape(subtitle)}</p>{author}
 <p class="actions"><a class="button" href="{pages[0].file_name}">Start reading</a> {download}</p>
 <p class="edition">Describes TrailGraph {edition["version"]}, revision {edition["commit"]}, {edition["date"]}. Copyright © {html.escape(edition["copyright"])}.</p>
-<p class="edition">Free to copy, share and adapt under <a href="{LICENSE_URL}">{LICENSE_SHORT_NAME}</a>: credit the author, say what you changed, and share your version under the same licence. The program code is also under the MIT License.</p>
+<p class="edition">Free to copy, share and adapt under <a href="{LICENSE_URL}">{LICENSE_SHORT_NAME}</a>: credit the author, link to the licence and say what you changed. The program code is also under the MIT License.</p>
 <p class="edition">To credit it: {html.escape(describe_credit(edition, title))}</p>
 <p class="edition">{html.escape(source_credits)}</p></div></section>
 <h2>Contents</h2>{contents(pages, None, True)}</main>"""

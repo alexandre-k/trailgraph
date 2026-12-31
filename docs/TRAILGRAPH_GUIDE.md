@@ -9,7 +9,7 @@ subtitle: "Geometry, computer vision, graph algorithms and satellite positioning
 
 This is the one document about how TrailGraph works. It replaces the five earlier notes: `transposition-math.md`, `MATH_FOR_10YO.md`, `MATH_FOR_DEVELOPERS.md`, `MATH_FOR_UNDERGRAD.md` and `skeleton.md`. Everything they said is here. Where the code has moved on since they were written, the guide describes the code as it is today and records what changed in the [History](#history-the-roads-not-taken) chapter, so nothing is silently lost. [`ARCHITECTURE.md`](../ARCHITECTURE.md) remains the module-by-module reference and [`STATUS.md`](../STATUS.md) the dated change log; this guide explains *why* the modules do what they do.
 
-The text and the figures are © 2026 Alexandre Krispin and free to copy, share and adapt under [CC BY-SA 4.0](../book/LICENSE), with credit and under the same licence.
+The text and the figures are © 2026 Alexandre Krispin and free to copy, share and adapt under [CC BY 4.0](../book/LICENSE), with credit.
 
 ## How to read this guide
 
