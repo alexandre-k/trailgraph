@@ -1,5 +1,5 @@
 # What the guide itself does not say. Anything left empty is left out of the book.
-author = ""      # on the cover, the title page and in the PDF's properties
+author = "Alexandre Krispin"  # on the cover, the title page and in the PDF's properties
 publisher = ""   # on the title page and the copyright page
 isbn = ""        # on the copyright page
 # on the copyright page and on the front page of the web edition
